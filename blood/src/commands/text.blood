@@ -169,11 +169,10 @@ priv fn echo_command(w: Vec<str>) -> Reply {
     let newline = true
     while start < w.len() && w[start].starts_with("-") && w[start].len() > 1 {
         let flag = w[start]
-        let valid = true
-        for i in 1..flag.len() {
+        let valid = for i in 1..flag.len() {
             let c = flag.byte(i)
-            if c != 'n' && c != 'e' && c != 'E' { valid = false; break }
-        }
+            if c != 'n' && c != 'e' && c != 'E' { break false }
+        } else { true }
         if !valid { break }
         for i in 1..flag.len() {
             if flag.byte(i) == 'n' { newline = false }

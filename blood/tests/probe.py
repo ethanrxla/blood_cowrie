@@ -40,6 +40,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             split = a.index(b"\xce") + 1
             for data in (a[:split], a[split:], b):
+                if data == a[split:]:
+                    self.server.first_send = NOW()
                 self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
                 self.wfile.flush()
                 if data == a[split:]:
@@ -60,6 +62,7 @@ def fixture():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.seen = []
     server.peers = set()
+    server.first_send = 0
     server.final_send = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -111,11 +114,12 @@ def check(exe, n):
             assert not server.seen
             print(f"warm whoami x{n}: p50={statistics.median(local):.3f} ms "
                   f"p95={sorted(local)[int(.95*(n-1))]:.3f} ms, model calls=0", flush=True)
-            streamed, finished, buffered = [], [], []
+            streamed, finished, buffered, forwarded = [], [], [], []
             for _ in range(5):
                 text, end, first, start, at = exchange(p, b"fixture-command")
                 assert text == "αb\n" and end["status"] == 0, (text, end)
                 assert first < server.final_send, "worker buffered the complete response"
+                forwarded.append((first - server.first_send)/1e6)
                 streamed.append((first - start)/1e6)
                 finished.append((at - start)/1e6)
                 # Match the hackathon's stream:false contract with the same fixture delay.
@@ -129,6 +133,7 @@ def check(exe, n):
                     h.close()
             print("model fixture x5, median ms: buffered={:.2f} first={:.2f} complete={:.2f}".format(
                 *map(statistics.median, [buffered, streamed, finished])), flush=True)
+            print(f"first record send to data frame, median={statistics.median(forwarded):.3f} ms", flush=True)
             assert len(server.peers) == 1, "streaming requests did not reuse the connection"
             assert "Command: fixture-command (exit 0)" in server.seen[-1]["prompt"]
             error, end, *_ = exchange(p, b"fail-request now")

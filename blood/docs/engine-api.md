@@ -7,3 +7,13 @@ Use one Session {} per authenticated channel in namespace cowrie. Serialize call
 * For the seed worker, run_line owns emission, model fallback and bounded context. With --frames, read zero or more JSON data records with text, then one end record with status, stop, source and nanosecond timings relative to line dispatch. EOF before end is a worker failure. Do not mix channels on one worker.
 
 Keep transport authentication, event logging, timeouts and input framing outside dispatch. Never pass input or generated text to a host shell.
+
+## Streaming worker
+
+From the blood directory, use `python tools/build.py -o <output-path>` for the full framed streaming worker. Use `blood build cowrie.worker.main -o <output-path>` for the compact fixture. Its arguments match the seed, including `--frames --ollama MODEL --port LOCAL_PORT`. Job A owns main.blood. The default seed entry still uses the buffering ClientFetch provider. Keep one Client.Reactor provider around the entire connection loop when wiring the default entry. The worker grants cleartext and private addresses only for the fixed loopback Ollama URL. Keep operator control of the port.
+
+The generate function in stream.blood is the backend selection point. An adapter receives Config, Session, the unsupported command and a mutable Output. Return true only after a complete response. Emit each sanitized delta through emit and set out.sent at dispatch. The caller handles a false result, updates status and retains at most six command/status turns. Never replay model output as commands. The current Ollama adapter caps connect time at 500 ms, headers and idle at 5 s and total at 15 s. It limits the body to 512 KiB, records to 32 KiB each, and displayed output to 64 KiB.
+
+Run `python tests/probe.py <worker-path>` with the streaming entry. The local fixture asserts that five requests share one TCP connection, sends a split UTF-8 scalar, delays the final record by 160 ms and checks fallback after HTTP 503. Its local measurement spans writing a command and reading the end frame. Model first-byte timing ends on the first complete data frame. These figures exclude SSH and a real inference service.
+
+For session-aware displays, supply clock_text and uptime_text before dispatch. The last command needs login_text, boot_text and peer_text. Set interfaces to an operator-configured synthetic display for ifconfig. Defaults leave last and ifconfig unsupported. No host network or clock information is read by dispatch.

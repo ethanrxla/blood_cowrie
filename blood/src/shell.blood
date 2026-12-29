@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-priv struct Reply { text: str = "", status: u8 = 0, stop: bool = false }
-priv struct Session { history: Vec<str> = [], vars: Vec<VFile> = [], fs: Vfs = Vfs {}, status: u8 = 0, turns: Vec<str> = [] }
+priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
+priv struct Session {
+    history: Vec<str> = []
+    vars: Vec<VFile> = []
+    fs: Vfs = Vfs {}
+    status: u8 = 0
+    turns: Vec<str> = []
+    // Transport-supplied display values. No wall clock or peer lookup in dispatch.
+    clock_text: str = "00:00:00"
+    uptime_text: str = "1 min"
+    login_text: str = ""
+    boot_text: str = ""
+    peer_text: str = ""
+    interfaces: str = ""
+}
 
 priv fn error_reply(msg: str, status: u8) -> Reply {
     Reply { text: "$msg\n", status }
@@ -24,9 +37,12 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     }
     match cmd {
         "history" => {
+            if n == 2 && words[1] == "-c" { s.history.clear(); return .Some(Reply {}) }
             let text = ""
             for i in 0..s.history.len() {
-                let row = "    ${i+1}  ${s.history[i]}\n"
+                let row = ""
+                std.text.push_u64_pad_start(mut row, i + 1, 5, std.text.Char(32))
+                row.push("  ${s.history[i]}\n")
                 if text.len() + row.len() > OUTPUT_LIMIT { break }
                 text.push(row)
             }
@@ -44,7 +60,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
                 else { return .Some(error_reply("id: unsupported argument", 1)) }
             .Some(Reply { text })
         }
-        "hostname" => .Some(Reply { text: "lab\n" })
+        "hostname" => .Some(Reply { text: if n == 1 { "lab\n" } else { "hostname: you must be root to change the host name\n" } })
         "uname" => {
             let value = if n == 1 || words[1] == "-s" { "Linux" }
                 else if words[1] == "-m" { "x86_64" }
@@ -217,6 +233,10 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                     return .Some(error_reply("output limit", 1))
                 }
                 out.push(r.text)
+            }
+            if depth == 0 && !r.diagnostic.is_empty() {
+                if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
+                out.push(r.diagnostic)
             }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }

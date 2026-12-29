@@ -45,7 +45,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--honeyfs", type=Path)
     parser.add_argument("--full", action="store_true", help="include large and site-specific fixtures locally")
+    parser.add_argument("--output", type=Path, help="destination in a disposable build tree")
     args = parser.parse_args()
+    if args.full and not args.output:
+        parser.error("use --output in a disposable tree for full images")
     dirs, contents, links = {}, {}, {}
 
     def visit(path, node):
@@ -110,7 +113,23 @@ def main():
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef):
                 continue
-            option = {"help": "help", "message_help": "help", "show_help": "help",
+            if source.stem in {"perl", "python", "chpasswd", "service", "shutdown", "unzip"}:
+                for assign in ast.walk(fn):
+                    if not isinstance(assign, ast.Assign) or not isinstance(assign.targets[0], ast.Name) or assign.targets[0].id != "output":
+                        continue
+                    try:
+                        literal = ast.literal_eval(assign.value)
+                    except (ValueError, TypeError):
+                        continue
+                    if isinstance(literal, (list, tuple)) and all(isinstance(x, str) for x in literal):
+                        text = "\\n".join(literal) + "\\n"
+                        flag = {"version": "--version", "status_all": "--status-all"}.get(fn.name, "--help")
+                        commands[source.stem + " " + flag] = text
+                    elif isinstance(literal, str) and literal.startswith("UnZip 6.00"):
+                        commands["unzip"] = literal
+                    elif isinstance(literal, str) and literal.startswith("Usage: service"):
+                        commands["service --help"] = literal + "\\n"
+            option = {"lspci_out": "output", "print_usage_error": "help", "help": "help", "message_help": "help", "show_help": "help",
                       "do_help": "help", "uname_help": "help", "display_help": "help",
                       "print_help_message": "help", "print_version": "version",
                       "do_version": "version", "version": "version", "show_version": "version"}.get(fn.name)
@@ -123,19 +142,24 @@ def main():
                     parts.append(stmt.value.value)
                 elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
                     call = stmt.value
-                    if (isinstance(call.func, ast.Attribute) and call.func.attr == "write"
+                    if (isinstance(call.func, ast.Attribute) and call.func.attr in ("write", "errorWrite")
                             and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)):
                         parts.append(call.args[0].value)
             if parts and all(isinstance(x, str) for x in parts):
                 text = "".join(parts)
                 if len(text) > 50 and not text.startswith("\\nCopyright"):
-                    commands[f"{source.stem} --{option}"] = text
+                    key = source.stem if option == "output" else f"{source.stem} --{option}"
+                    commands.setdefault(key, text)
         for node in ast.walk(tree):
+            if source.stem == "ssh" and isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "OUTPUT":
+                commands["ssh"] = "\\n".join(ast.literal_eval(node.value)) + "\\n"
             if not isinstance(node, ast.Assign) or not isinstance(node.targets[0], ast.Name):
                 continue
             if not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, str):
                 continue
             name = node.targets[0].id
+            if source.stem == "kill" and name in {"BASH_USAGE", "KILL_TABLE"}:
+                commands["kill usage" if name == "BASH_USAGE" else "kill table"] = node.value.value
             if name == "USAGE" and source.stem in {"at", "ps", "sed", "top", "read"}:
                 commands[source.stem + " --help"] = node.value.value
             if name in {"TRY_HELP", "FINGER_HELP", "APP_VERSION"}:
@@ -153,7 +177,7 @@ def main():
     for name, data in (("image_dir", {k: "\n".join(sorted(v)) for k, v in dirs.items()}),
                        ("image_content", contents), ("image_link", links), ("image_command", commands)):
         out += table(name, data) + "\n"
-    target = ROOT / "src/commands/image.blood"
+    target = args.output or ROOT / "src/commands/image.blood"
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(out.encode())
     print(len(dirs), "directories,", len(contents), "text files,", len(links), "links,", len(commands), "responses")

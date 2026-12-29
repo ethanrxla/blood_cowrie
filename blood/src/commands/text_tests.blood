@@ -61,3 +61,15 @@ test "cat diagnostics and echo escape handling follow Cowrie" {
     let assert .Some(b) = dispatch(mut s, "cat -Z")
     assert b.text == "cat: invalid option -- 'Z'\nTry 'cat --help' for more information.\n" && b.status == 1
 }
+
+test "transport display fields and bounded stream diagnostics" {
+    let s = Session { login_text: "Monday", boot_text: "Sunday", clock_text: "12:34:56", interfaces: "lo\n" }
+    let assert .Some(a) = dispatch(mut s, "uptime; last; ifconfig")
+    assert a.text.starts_with("12:34:56") && a.text.contains("Monday") && a.text.ends_with("Sunday\nlo\n")
+    let assert .Some(b) = dispatch(mut s, r"echo $(echo abc | dd bs=1 count=2)")
+    assert b.text == "ab\n"
+    let assert .Some(c) = dispatch(mut s, "history -c; history")
+    assert s.history.is_empty() && c.text.is_empty()
+    let assert .Some(d) = dispatch(mut s, "service --status-all")
+    assert d.text.contains("acpid")
+}
