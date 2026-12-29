@@ -220,11 +220,19 @@ priv fn variable(s: Session, key: str) -> str {
 priv fn parameter(s: Session, token: str) -> str {
     if token.byte(1) != 123 { return variable(s, token[1..]) }
     let expr = token[2..token.len()-1].clone()
-    if expr.starts_with("#") {
+    if expr.len() > 1 && expr.starts_with("#") {
         let value = variable(s, expr[1..])
         let count: u64 = 0
         for _ in value.chars() { count += 1 }
         return "$count"
+    }
+    let k: u64 = 0
+    while k < expr.len() && name_byte(expr.byte(k)) { k += 1 }
+    if k > 0 && k < expr.len() && (expr.byte(k) == 35 || expr.byte(k) == 37) {
+        let suffix = expr.byte(k) == 37
+        let longest = k+1 < expr.len() && expr.byte(k+1) == expr.byte(k)
+        let a = if longest { k+2 } else { k+1 }
+        return trim_pattern(variable(s, expr[..k]), expr[a..], suffix, longest)
     }
     for op in [":-", ":+", "-", "+"] {
         let parts = std.text.splitn(expr, op, 2)
@@ -370,7 +378,9 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
                 uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
             session.piped = piped || !st.source.is_empty()
             let ready = read.status == 0
-            let r = if !ready { read } else if st.group is .Some(g) {
+            let r = if !ready { read } else if st.choice is .Some(choice) {
+                case_run(mut session, choice, depth)
+            } else if st.group is .Some(g) {
                 group_run(mut session, g, read.text, depth)
             } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
