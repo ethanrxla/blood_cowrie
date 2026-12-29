@@ -12,13 +12,23 @@ priv struct LocalEvent {
 }
 
 priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
-    needs { std.sys.Stdio, std.sys.Clock } {
-    if policy.json_stderr {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if policy.json_stderr || policy.discord {
         let stamp = std.time.Timestamp { ns: std.time.wall_ns() }
         let event = LocalEvent { eventid: eventid.clone(), sequence, status,
             session: policy.session.clone(), timestamp: std.time.format_rfc3339(stamp),
             protocol: policy.protocol.clone() }
-        std.sys.Stdio.eprintln(std.json.encode(event))
+        let encoded = std.json.encode(event)
+        if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
+        if policy.discord {
+            let data = std.bytes.Bytes.new()
+            data.push_str_range(encoded, 0, encoded.len())
+            let path = "${policy.spool}/${stamp.ns}-${policy.session}-$sequence-$eventid.pending"
+            std.sys.Fs.write_atomic(path, data.view_of()) ?? {
+                std.sys.Stdio.eprintln("discord spool failed")
+                if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
+            }
+        }
     }
 }
 
@@ -43,7 +53,7 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
 
 // The bridge emits fixed one-byte notifications only. EOF closes the session
 // even if no shell was opened or authentication failed.
-priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let buf = std.bytes.Bytes.with_capacity(256)
     record_local(policy, "cowrie.session.connect", 0, 0)
     while true {

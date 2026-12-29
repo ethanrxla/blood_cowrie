@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run from blood/ with the path to the local worker. No network."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -44,6 +45,17 @@ with tempfile.TemporaryDirectory() as directory:
         records.append((op, direction, raw[24:24+size]))
         raw = raw[24+size:]
     assert records == [(1, 0, b""), (3, 2, b"/home/guest\n"), (2, 0, b"")], records
+    spool = Path(directory) / "queue"
+    spool.mkdir()
+    profile.write_text(sample.replace("[discord]\nenabled = false", "[discord]\nenabled = true")
+                       .replace('spool = ""', f'spool = "{spool.as_posix()}"'))
+    assert run(profile, b"echo private-marker\n").returncode == 0
+    pending = list(spool.glob("*.pending"))
+    assert len(pending) == 3 and all("private-marker" not in f.read_text() for f in pending)
+    offline = subprocess.run([sys.argv[1], "--config", str(profile), "--discord"],
+                             env={k:v for k,v in os.environ.items() if k.upper() != "COWRIE_DISCORD_WEBHOOK"},
+                             timeout=5)
+    assert offline.returncode == 2 and all(f.exists() for f in pending)
     state = Path(directory) / "state.json"
     profile.write_text(sample.replace('"UserDB"', '"AuthRandom"').replace('"2,5,10"', '"2,2,10"')
                        .replace('auth_state = ""', f'auth_state = "{state.as_posix()}"'))

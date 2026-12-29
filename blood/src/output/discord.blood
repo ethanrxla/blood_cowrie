@@ -30,31 +30,24 @@ priv fn post_alert(url: str, content: str) -> bool needs { http.Client } {
     status >= 200 && status < 300
 }
 
-priv fn discord_sink() -> u8 needs { std.sys.Env, std.sys.Stdio, http.Client } {
+priv fn discord_sink(policy: LocalPolicy) -> u8 needs { std.sys.Env, std.sys.Fs, http.Client } {
     let url = std.sys.Env.var("COWRIE_DISCORD_WEBHOOK") ?? return 2
     let parts = std.text.split(url, "/")
     if parts.len() != 7 || parts[0] != "https:" || parts[1] != "" || parts[2] != "discord.com" ||
         parts[3] != "api" || parts[4] != "webhooks" || parts[5].is_empty() || parts[6].is_empty() { return 2 }
-    let buf = std.bytes.Bytes.with_capacity(4096)
-    let line: Vec<u8> = []
-    while true {
-        buf.clear()
-        let n = std.sys.Stdio.read_in(mut buf) ?? return 1
-        if n == 0 { break }
-        for i in 0..n {
-            let c = buf.view_of()[i]
-            if c == 10 {
-                let text = line.to_str() ?? return 1
-                let .Some(msg) = alert_text(text) else { return 1 }
-                if !post_alert(url, msg) { return 1 }
-                line.clear()
-            } else {
-                if line.len() >= 8192 { return 1 }
-                line.push(c)
-            }
-        }
+    let lock = std.sys.Fs.open("${policy.spool}/consumer.lock", .Append) ?? return 1
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? return 1
+    let files = std.sys.Fs.list(policy.spool) ?? return 1
+    for file in files {
+        if !file.name.ends_with(".pending") { continue }
+        let path = "${policy.spool}/${file.name}"
+        let text = std.sys.Fs.read_text(path) ?? return 1
+        let .Some(msg) = alert_text(text) else { return 1 }
+        if !post_alert(url, msg) { return 1 }
+        std.sys.Fs.rename(path, "$path.sent") ?? return 1
     }
-    if line.is_empty() { 0 } else { 1 }
+    0
 }
 
 test "alert fields are restricted to event IDs and numbers" {

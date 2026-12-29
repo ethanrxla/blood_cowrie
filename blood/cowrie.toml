@@ -34,3 +34,4 @@ model = ""
 port = 11434
 [discord]
 enabled = false
+spool = ""
