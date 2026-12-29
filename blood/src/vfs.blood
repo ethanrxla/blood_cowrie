@@ -9,6 +9,7 @@ priv const VFS_OUTPUT: u64 = 32768
 
 priv struct VFile { path: str, data: str }
 priv struct Vfs {
+    previous: str = ""
     cwd: str = "/home/guest"
     dirs: Vec<str> = ["/", "/bin", "/dev", "/etc", "/home", "/home/guest", "/tmp", "/usr", "/var"]
     files: Vec<VFile> = [
@@ -245,8 +246,15 @@ priv fn vfs_command(mut fs: Vfs, words: Vec<str>, stdin: str) -> Option<Reply> {
         "cd" => {
             if words.len() > 2 { return .Some(vfs_error(cmd, "", "Too many arguments")) }
             let path = if words.len() == 1 { VFS_HOME.clone() } else { vfs_path(fs.cwd, words[1]) }
-            if !fs.dirs.contains(path) { return .Some(vfs_error(cmd, path, "No such directory")) }
+            let back = words.len() == 2 && words[1] == "-"
+            if back {
+                if fs.previous.is_empty() { return .Some(error_reply("bash: cd: OLDPWD not set", 1)) }
+                path = fs.previous.clone()
+            }
+            if !fs.dirs.contains(path) { return .Some(error_reply("bash: cd: ${words[1]}: No such file or directory", 1)) }
+            fs.previous = fs.cwd.clone()
             fs.cwd = move path
+            if back { return .Some(Reply { text: "${fs.cwd}\n" }) }
             .Some(Reply {})
         }
         "ls" => {

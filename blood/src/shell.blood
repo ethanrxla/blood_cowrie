@@ -2,7 +2,7 @@
 namespace cowrie
 
 priv struct Reply { text: str = "", status: u8 = 0, stop: bool = false }
-priv struct Session { fs: Vfs = Vfs {}, status: u8 = 0, turns: Vec<str> = [] }
+priv struct Session { history: Vec<str> = [], vars: Vec<VFile> = [], fs: Vfs = Vfs {}, status: u8 = 0, turns: Vec<str> = [] }
 
 priv fn error_reply(msg: str, status: u8) -> Reply {
     Reply { text: "$msg\n", status }
@@ -12,6 +12,17 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     let cmd = words[0]
     let n = words.len()
     match cmd {
+        "history" => {
+            let text = ""
+            for i in 0..s.history.len() {
+                let row = "    ${i+1}  ${s.history[i]}\n"
+                if text.len() + row.len() > OUTPUT_LIMIT { break }
+                text.push(row)
+            }
+            .Some(Reply { text })
+        }
+        "export" => .Some(assign_vars(mut s, words, 1))
+        _ if cmd.contains("=") => .Some(assign_vars(mut s, words, 0))
         "exit" | "logout" => .Some(Reply { stop: true, status: s.status })
         "true" | ":" => .Some(Reply {})
         "false" => .Some(Reply { status: 1 })
@@ -68,9 +79,68 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     }
 }
 
+priv fn assign_vars(mut s: Session, words: Vec<str>, start: u64) -> Reply {
+    for i in start..words.len() {
+        let pos = std.text.find(words[i], "=") ?? return error_reply("invalid assignment", 1)
+        let key = words[i][..pos].clone()
+        if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
+        for j in 0..key.len() { if !name_byte(key.byte(j)) { return error_reply("invalid assignment", 1) } }
+        s.vars.retain(|v| v.path != key)
+        if s.vars.len() >= 64 { return error_reply("environment limit", 1) }
+        s.vars.push(VFile { path: key, data: words[i][pos+1..].clone() })
+    }
+    Reply {}
+}
+
+priv fn variable(s: Session, key: str) -> str {
+    for v in s.vars { if v.path == key { return v.data.clone() } }
+    match key {
+        "?" => "${s.status}",
+        "HOME" => VFS_HOME.clone(),
+        "USER" | "LOGNAME" => "guest",
+        "HOSTNAME" => "lab",
+        "PWD" => s.fs.cwd.clone(),
+        "OLDPWD" => s.fs.previous.clone(),
+        "SHELL" => "/bin/bash",
+        "PATH" => "/usr/local/bin:/usr/bin:/bin",
+        _ => "",
+    }
+}
+
+// Control byte 1 cannot occur in input. Insert values once, never tokenize them.
+priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
+    if values.is_empty() { return .Some(word.clone()) }
+    let text = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < word.len() {
+        if word.byte(i) == 1 {
+            text.push(word[start..i])
+            i += 1
+            let index = word.byte(i).to_u64() - 1
+            if index >= values.len() || text.len() + values[index].len() > LINE_LIMIT { return .None }
+            text.push(values[index])
+            start = i + 1
+        }
+        i += 1
+    }
+    text.push(word[start..])
+    .Some(text)
+}
+
+priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+    if !line.is_empty() && line.len() <= LINE_LIMIT {
+        if session.history.len() == 64 { session.history = session.history.slice(1, 64) }
+        session.history.push(line.clone())
+    }
+    let result = execute(mut session, line, 0)
+    if result is .Some(r) { session.status = r.status }
+    result
+}
+
 // None is reserved for a single unsupported, side-effect-free dispatch.
 // Never replay an already partially executed compound line via the model.
-priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
     let .Some(stages) = parse_line(line) else {
         session.status = 2
         return .Some(error_reply("syntax error or input limit", 2))
@@ -81,18 +151,43 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     let run = true
     for st in stages {
         if run {
-            let r = match builtin(mut session, st.words, pipe) {
+            let values: Vec<str> = []
+            let size: u64 = 0
+            for token in st.substitutions {
+                let value = ""
+                if token.byte(0) == 96 || token.byte(1) == 40 {
+                    if depth >= 4 { return .Some(error_reply("nesting limit", 2)) }
+                    let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
+                    let child = session.clone()
+                    let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
+                        return .Some(error_reply("command not found", 127))
+                    }
+                    let end = reply.text.len()
+                    while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
+                    value = reply.text[..end].clone()
+                } else { value = variable(session, token[1..]) }
+                size += value.len()
+                if size > LINE_LIMIT { return .Some(error_reply("expansion limit", 2)) }
+                values.push(move value)
+            }
+            let words: Vec<str> = []
+            for w in st.words { words.push(expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))) }
+            let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
+            let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
+            let read = if st.source.is_empty() { Reply { text: pipe.clone() } }
+                else { vfs_read(session.fs, ["cat", source.clone()], "") }
+            let r = if read.status != 0 { read } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
                 .None => {
-                    if stages.len() == 1 && st.redirect.is_empty() { return .None }
-                    error_reply("${st.words[0]}: command not found", 127)
+                    if stages.len() == 1 && st.redirect.is_empty() && st.source.is_empty() && st.substitutions.is_empty() { return .None }
+                    error_reply("${words[0]}: command not found", 127)
                 },
-            }
+            } }
             pipe = ""
             if !st.redirect.is_empty() && r.status == 0 {
-                if vfs_redirect(mut session.fs, st.redirect, r.text, st.append) {
+                if vfs_redirect(mut session.fs, dest, r.text, st.append) {
                     r.text = ""
-                } else { r = error_reply("${st.redirect}: cannot write", 1) }
+                } else { r = error_reply("${dest}: cannot write", 1) }
             }
             session.status = r.status
             if st.after == "|" && !r.stop { pipe = r.text.clone() }
@@ -129,4 +224,36 @@ test "parse errors precede even simulated writes" {
     assert r.status == 2
     let assert .Some(missing) = dispatch(mut s, "cat note")
     assert missing.status != 0
+}
+
+test "deferred expansion, child isolation, input and history" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"X='a; b'; echo '$X' $X > memo; false; echo $?; cat < memo")
+    assert r.text == "1\n$$X a; b\n"
+    let assert .Some(q) = dispatch(mut s, r"echo $(cd /tmp; pwd) `whoami` $(echo $(echo ok)); pwd")
+    assert q.text == "/tmp guest ok\n/home/guest\n"
+    let assert .Some(d) = dispatch(mut s, r"cd /tmp; cd -; echo $OLDPWD")
+    assert d.text == "/home/guest\n/tmp\n"
+    let assert .Some(h) = dispatch(mut s, "history")
+    assert h.text.contains("cd -") && h.text.ends_with("history\n")
+    assert dispatch(mut s, "echo bad > bad; echo $(echo |)").is_some()
+    assert vfs_test(mut s.fs, ["cat", "bad"]).status != 0
+}
+
+test "generated parser and canonical path invariants" {
+    for a in ["", "'", "echo ", "a/", "..", "|", "é", r"$(", "<", "\\", "`"] {
+        for b in ["", "/", " ", "../", "&&", ")", "'", ">", "\t", "β"] {
+            for c in ["", "x", "||", "a", "..", "/", "\n", "`"] {
+                let line = "$a$b$c"
+                if parse_line(line) is .Some(stages) {
+                    assert stages.len() <= 32
+                    for stage in stages { assert !stage.words.is_empty() && stage.words.len() <= 128 }
+                }
+                let path = vfs_path("/tmp", line)
+                if !path.is_empty() {
+                    assert path.starts_with("/") && !path.contains("//") && vfs_path("/", path) == path
+                }
+            }
+        }
+    }
 }
