@@ -5,10 +5,12 @@ max_connections = 16
 per_ip = 4
 [output]
 json_stderr = false
+json_file = ""
 tty_dir = ""
 
 # Listeners require explicit opt-in and a readable lab userdb.
 [honeypot]
+sensor_name = "blood-cowrie"
 hostname = "svr04"
 auth_class = "UserDB"
 auth_class_parameters = "2,5,10"

@@ -15,6 +15,7 @@ priv struct LocalEvent {
     width: u32 = 0
     height: u32 = 0
     version: str = ""
+    fingerprint: str = ""
     arch: str = ""
     src_ip: str = ""
     src_port: u16 = 0
@@ -23,6 +24,9 @@ priv struct LocalEvent {
     shasum: str = ""
     size: u64 = 0
     duration: u64 = 0
+    duration_ms: u64 = 0
+    sensor: str = ""
+    message: str = ""
 }
 
 priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
@@ -30,20 +34,59 @@ priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u
     write_event(policy, eventid, sequence, status, "", 0, 0)
 }
 
+// Serialize sibling worker writes. Keep the lock separate from the JSONL
+// file so readers can tail it while a session is active on Windows.
+priv fn append_event(path: str, encoded: str) -> bool needs { std.sys.Fs } {
+    let lock = std.sys.Fs.open("$path.lock", .Append) ?? return false
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .Exclusive) ?? return false
+    let fd = std.sys.Fs.open(path, .Append) ?? return false
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let line = std.bytes.Bytes.new()
+    line.push_str_range(encoded, 0, encoded.len())
+    line.push_byte(10)
+    std.sys.Fs.write_all(fd, line.view_of()) ?? return false
+    true
+}
+
+priv fn event_message(e: LocalEvent) -> str {
+    match e.eventid {
+        "cowrie.session.connect" => "New connection: ${e.src_ip}:${e.src_port} (${e.dst_ip}:${e.dst_port}) [session: ${e.session}]",
+        "cowrie.session.closed" => "Connection lost after ${e.duration_ms} milliseconds",
+        "cowrie.client.size" => "Terminal Size: ${e.width} ${e.height}",
+        "cowrie.client.version" => "Remote SSH version: ${e.version}",
+        "cowrie.telnet.option" => "Telnet ${e.command} ${e.option_name}",
+        "cowrie.session.params" => "",
+        "cowrie.login.success" => "Login succeeded",
+        "cowrie.login.failed" => "Login failed",
+        "cowrie.command.input" => "Command received",
+        "cowrie.command.failed" => "Command failed",
+        "cowrie.direct-tcpip.request" => "Direct TCP forwarding refused",
+        "cowrie.session.file_upload" => "Upload quarantined (${e.shasum})",
+        _ => e.eventid.clone(),
+    }
+}
+
 priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8,
-    digest: str, size: u64, duration: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    if policy.json_stderr || policy.discord {
+    digest: str, size: u64, duration_ms: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if policy.json_stderr || policy.discord || !policy.json_file.is_empty() {
         let stamp = std.time.Timestamp { ns: std.time.wall_ns() }
         let event = LocalEvent { eventid: eventid.clone(), sequence, status,
             session: policy.session.clone(), timestamp: std.time.format_rfc3339(stamp),
-            protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration,
+            protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration: duration_ms / 1000,
+            duration_ms, sensor: policy.sensor.clone(),
             src_ip: if policy.protocol == "stdio" { "" } else { policy.peer.clone() },
             dst_ip: if policy.protocol == "stdio" { "" } else { "127.0.0.1" },
             option_name: policy.option_name.clone(), option_byte: policy.option_byte,
-            command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(),
+            command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
             src_port: policy.peer_port, dst_port: policy.local_port }
+        event.message = event_message(event)
         let encoded = std.json.encode(event)
+        if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
+            std.sys.Stdio.eprintln("JSON log append failed")
+            if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
+        }
         if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
         if policy.discord {
             let data = std.bytes.Bytes.new()
@@ -98,6 +141,11 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
                         let .Ok(text) = try std.json.decode<str>(raw) else { return 1 }
                         if !opened { tty_record(policy, 1, ""); opened = true }
                         tty_record(policy, 3, text)
+                    } else if writing == 'K' {
+                        if !raw.starts_with("SHA256:") || raw.len() > 96 { return 1 }
+                        let event = policy.clone()
+                        event.fingerprint = raw.clone()
+                        record_local(event, "cowrie.client.fingerprint", 0, 0)
                     } else if writing == 'V' {
                         let .Ok(version) = try std.json.decode<str>(raw) else { return 1 }
                         let event = policy.clone()
@@ -119,7 +167,7 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
                 }
                 continue
             }
-            if byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
+            if byte == 'K' || byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
             let name = match byte {
                 'D' => "cowrie.direct-tcpip.request",
                 'E' => "cowrie.client.var",
@@ -130,6 +178,6 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
         }
     }
     if opened { tty_record(policy, 2, "") }
-    write_event(policy, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000000)
+    write_event(policy, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000)
     0
 }

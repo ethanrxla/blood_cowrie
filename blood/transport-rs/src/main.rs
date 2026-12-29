@@ -152,6 +152,19 @@ impl server::Handler for Bridge {
         self.events.write_all(message.as_bytes()).await?;
         Ok(())
     }
+    async fn auth_publickey_offered(
+        &mut self,
+        _: &str,
+        offer: server::PublicKeyOffer<'_>,
+    ) -> Result<Auth> {
+        // The simulation has no authorized keys. Only the computed SHA-256
+        // fingerprint crosses this pipe, never a key blob or signature.
+        let fingerprint = offer.public_key.fingerprint(russh::keys::HashAlg::Sha256);
+        self.events
+            .write_all(format!("K{fingerprint}\n").as_bytes())
+            .await?;
+        Ok(Auth::reject())
+    }
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth> {
         self.login(user, password).await
     }

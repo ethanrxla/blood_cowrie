@@ -197,7 +197,7 @@ priv fn telnet(policy: LocalPolicy) -> u8 needs { http.Client, std.sys.Net, std.
         terminal_session(fd, current, db)
         tty_record(current, 2, "")
         std.sys.Net.close_quiet(move fd)
-        write_event(current, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000000)
+        write_event(current, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000)
     }
     0
 }

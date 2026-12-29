@@ -152,9 +152,12 @@ pub fn main() -> u8 {
             }
             if policy.protocol != "ssh" { record_local(policy, "cowrie.session.connect", 0, 0) }
             tty_record(policy, 1, "")
+            let started = std.sys.Clock.now()
             let status = serve(cfg, policy)
             tty_record(policy, 2, "")
-            if policy.protocol != "ssh" { record_local(policy, "cowrie.session.closed", 0, status) }
+            if policy.protocol != "ssh" {
+                write_event(policy, "cowrie.session.closed", 0, status, "", 0, (std.sys.Clock.now() - started) / 1000000)
+            }
             status
         }
     }

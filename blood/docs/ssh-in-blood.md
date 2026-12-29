@@ -45,7 +45,7 @@ COWRIE_LOCAL_PORT come from the accepted socket. Diagnostics and optional JSON g
 | Mode | Input and result |
 | --- | --- |
 | --ssh-settings | Prints port, auth and idle seconds, upload bytes and seconds, total and per-IP limits and the playback flag. Two more lines give identification and host key path. A zero byte cap disables uploads. |
-| --transport-events | One pipe per connection. D, E and S denote denied forwarding, environment and session start. W carries two space-separated dimensions, V a JSON client version and T a JSON output string. These three payloads end with LF. EOF closes playback and the session. |
+| --transport-events | One pipe per connection. D, E and S denote denied forwarding, environment and session start. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. |
 | --auth | One JSON object with user and password via stdin, bounded to 4096 bytes. Exit 0 accepts, 1 rejects, 2 signals bad input or config. |
 | --frames | One LF-delimited command per line. JSON data frames carry text. The final end frame carries status, stop, source and timing. |
 | --upload | One complete binary payload via stdin. Exit 0 means Blood atomically wrote the SHA-256 named file. No remote path or mode is passed. |
@@ -66,10 +66,10 @@ unsupported. Unknown fields in some sections are ignored.
 * honeypot.auth_class defaults to UserDB. userdb supports comments, empty
   passwords, literals, wildcards, ! denial, duplicate replacement and byte
   searches delimited by / with optional ASCII i flag. Supported expressions
-  include anchors, alternatives, groups, character classes, common escapes
-  and repetition. Limits are 256 pattern bytes, 12 group levels, 512 input
+  include absolute and line anchors, word boundaries, alternatives, groups,
+  character classes, hex escapes, repetition and positive or negative lookahead. Limits are 256 pattern bytes, 12 group levels, 512 input
   bytes and a per-expression evaluation budget. Unsupported syntax such as
-  lookaround and backreferences fails closed. Missing account files deny login.
+  lookbehind and backreferences fails closed. Missing account files deny login.
 * AuthRandom requires a private auth_state path. auth_class_parameters supplies
   the distinct-attempt range and FIFO cache capacity. The locked state file
   stores sensitive pair digests, up to 1024 peers and 8 MiB. Existing single-peer
@@ -83,10 +83,16 @@ unsupported. Unknown fields in some sections are ignored.
   accepts sequential writes to one open handle. Legacy SCP supports a single
   C record. No directory recursion, reads or remote metadata changes. Set an
   external disk quota. No automatic retention or aggregate quota is provided.
-* output.json_stderr emits eventid, session, timestamp, protocol, sequence,
-  status, endpoints, transfer digest and size, duration, version, dimensions
+* output.json_file appends one JSON object per line in a private directory.
+  A sibling lock file serializes worker writes. If the append fails the worker
+  reports the error and falls back to stderr. output.json_stderr enables an
+  independent copy on stderr. honeypot.sensor_name sets the sensor label.
+  Fields include eventid, session, timestamp, protocol, sequence, message,
+  status, endpoints, transfer digest and size, duration_ms, version, dimensions
   and architecture. Fields without data have empty or zero values. Version
-  is reported after SSH authentication. Events omit credentials and command
+  is reported after SSH authentication. Key offers are rejected. A
+  cowrie.client.fingerprint event records only the SHA-256 fingerprint of the
+  offered public key, without the key blob or signature. Events omit credentials and command
   text. Independent SSH event and command writers can emit out of order.
   This stream covers a subset of Cowrie events.
 * output.tty_dir enables UML output records. Use an existing private directory.
@@ -110,6 +116,8 @@ unsupported. Unknown fields in some sections are ignored.
   This allows HTTP connection reuse without changing the shell decoder.
 * arch is emitted with session parameters. hostname and kernel_version remain
   shell integration settings.
+  Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line
+  and backspace removes one UTF-8 scalar. Running commands are synchronous.
   The simulated PTY acknowledges dimensions and env requests without applying
   them. It uses a fixed prompt. The algorithm list follows the compiled russh defaults.
   There is no Debian OpenSSH fingerprint parity or timing emulation.

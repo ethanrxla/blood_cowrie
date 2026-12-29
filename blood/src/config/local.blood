@@ -26,6 +26,7 @@ priv struct LocalPolicy {
     ssh_version: str = "SSH-2.0-BloodCowrie"
     host_key: str = ""
     version: str = ""
+    fingerprint: str = ""
     option_name: str = ""
     option_byte: u8 = 0
     command: str = ""
@@ -40,6 +41,8 @@ priv struct LocalPolicy {
     idle_seconds: u64 = 180
     userdb: str = ""
     line_bytes: u64 = LINE_LIMIT
+    sensor: str = "blood-cowrie"
+    json_file: str = ""
     json_stderr: bool = false
 }
 
@@ -89,6 +92,11 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                 limit = true
             }
             "[output]" => {
+                if key == "json_file" {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.json_file = portion(value, 1, value.len()-1)
+                    continue
+                }
                 if key == "tty_dir" {
                     if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
                     policy.tty_dir = portion(value, 1, value.len()-1)
@@ -128,10 +136,18 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                 }
             }
             "[honeypot]" => {
+                if key == "sensor_name" {
+                    if value.len() < 3 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.sensor = portion(value, 1, value.len()-1)
+                }
                 if key == "idle_timeout" || key == "authentication_timeout" {
                     let seconds = std.num.parse_u64(value) ?? return .None
                     if seconds == 0 || seconds > 3600 { return .None }
-                    if key == "idle_timeout" { policy.idle_seconds = seconds }
+                    if key == "sensor_name" {
+                    if value.len() < 3 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.sensor = portion(value, 1, value.len()-1)
+                }
+                if key == "idle_timeout" { policy.idle_seconds = seconds }
                     else { policy.auth_seconds = seconds }
                 }
                 if key == "download_limit_size" {

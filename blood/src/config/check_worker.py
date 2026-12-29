@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run from blood/ with the path to the local worker. No network."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory() as directory:
     events = [json.loads(row) for row in result.stderr.splitlines()]
     assert all(set(e) == {"eventid", "sequence", "status", "protocol", "timestamp", "session",
                           "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch",
-                          "command", "option_byte", "option_name"} for e in events)
+                          "command", "option_byte", "option_name", "duration_ms", "sensor", "message", "fingerprint"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
     assert events[0]["eventid"] == "cowrie.session.connect"
@@ -47,6 +48,20 @@ with tempfile.TemporaryDirectory() as directory:
         records.append((op, direction, raw[24:24+size]))
         raw = raw[24+size:]
     assert records == [(1, 0, b""), (3, 2, b"/home/guest\n"), (2, 0, b"")], records
+    logfile = Path(directory) / "sessions.jsonl"
+    profile.write_text(sample.replace('json_file = ""', f'json_file = "{logfile.as_posix()}"')
+                       .replace('sensor_name = "blood-cowrie"', 'sensor_name = "test-sensor"'))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        runs = list(pool.map(lambda _: run(profile, b"echo private-marker\n"), range(12)))
+    assert all(not r.stderr and r.returncode == 0 for r in runs)
+    rows = [json.loads(row) for row in logfile.read_bytes().splitlines()]
+    assert len(rows) == 36 and b"private-marker" not in logfile.read_bytes()
+    assert all(row["sensor"] == "test-sensor" for row in rows)
+    assert sum(r["eventid"] == "cowrie.session.closed" for r in rows) == 12
+    profile.write_text(sample.replace('json_file = ""', f'json_file = "{logfile.as_posix()}/bad"'))
+    fallback = run(profile, b"pwd\n")
+    assert fallback.returncode == 0 and b"JSON log append failed" in fallback.stderr
+    assert b"cowrie.session.closed" in fallback.stderr
     spool = Path(directory) / "queue"
     spool.mkdir()
     profile.write_text(sample.replace("[discord]\nenabled = false", "[discord]\nenabled = true")

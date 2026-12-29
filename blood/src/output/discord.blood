@@ -14,7 +14,7 @@ priv fn alert_text(line: str) -> Option<str> {
         "cowrie.command.input" | "cowrie.command.failed" |
         "cowrie.session.file_upload" | "cowrie.direct-tcpip.request" |
         "cowrie.telnet.option" | "cowrie.telnet.error" |
-        "cowrie.session.params" | "cowrie.client.version" | "cowrie.client.size" | "cowrie.client.var" => {},
+        "cowrie.session.params" | "cowrie.client.version" | "cowrie.client.fingerprint" | "cowrie.client.size" | "cowrie.client.var" => {},
         _ => return .None,
     }
     .Some("Session $id - ${e.eventid} - sequence ${e.sequence} - status ${e.status}")

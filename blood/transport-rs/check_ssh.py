@@ -28,6 +28,10 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
     playback.mkdir()
     key = root / "lab_key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, timeout=10)
+    test_identity = root / "client_key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", test_identity], check=True, timeout=10)
+    expected_fingerprint = subprocess.check_output(
+        ["ssh-keygen", "-l", "-E", "sha256", "-f", str(test_identity) + ".pub"], text=True).split()[1]
     db.write_text("guest:x:fixture\n")
     profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
                        .replace('host_key = ""', f'host_key = "{key.as_posix()}"')
@@ -64,6 +68,9 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     "-o", "NumberOfPasswordPrompts=1", "-o", "PreferredAuthentications="+method,
                     *args], input=payload, capture_output=True, env=env, timeout=12)
             assert ssh("password", "other@127.0.0.1", "pwd").returncode == 255
+            rejected_key = ssh("publickey", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                               "-i", test_identity.as_posix(), "guest@127.0.0.1", "pwd")
+            assert rejected_key.returncode == 255, rejected_key
             denied = ssh("password", "-W", f"127.0.0.1:{port}", "guest@127.0.0.1")
             assert denied.returncode != 0
             assert Path(str(key) + ".pub").read_text().split()[1] in (root / "hosts").read_text()
@@ -119,6 +126,8 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             events = audit.read()
             assert "fixture" not in events
             rows = [json.loads(line) for line in events.splitlines()]
+            assert any(r["eventid"] == "cowrie.client.fingerprint" and r["fingerprint"] == expected_fingerprint for r in rows)
+            assert Path(str(test_identity) + ".pub").read_text().split()[1] not in events
             assert any(r["eventid"] == "cowrie.client.version" and r["version"].startswith("SSH-") for r in rows)
             assert any(r["eventid"] == "cowrie.session.params" and r["arch"] == "linux-x64-lsb" for r in rows)
             assert any(r["eventid"] == "cowrie.client.size" for r in rows)
