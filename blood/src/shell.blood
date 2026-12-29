@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
+priv struct Reply { archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
     capture: bool = false
     functions: Vec<Compound> = []
@@ -83,6 +83,8 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             let code = if n == 1 { s.status } else { ((std.num.parse_u64(words[1]) ?? 2) % 256).to_u8() }
             .Some(Reply { status: code })
         }
+        "tar" if n >= 3 => .Some(archive_command(mut s.fs, words))
+        "unzip" if n >= 2 => .Some(archive_command(mut s.fs, words))
         "top" => .Some(top_command(mut s, words))
         "yes" => {
             let row = if n == 1 { "y" } else { std.text.join(words.slice(1, n), " ") }
@@ -403,7 +405,10 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
                 r.diagnostic = ""
             }
             if !st.redirect.is_empty() && ready {
-                if vfs_redirect(mut session.fs, dest, r.text, true) { r.text = "" }
+                if vfs_redirect(mut session.fs, dest, r.text, true) {
+                    if !st.append && r.archive is .Some(index) { attach_archive(mut session.fs, dest, index) }
+                    r.text = ""
+                }
                 else { r = error_reply("$dest: cannot write", 1) }
             }
             if invert && st.after != "|" { r.status = if r.status == 0 { 1 } else { 0 } }

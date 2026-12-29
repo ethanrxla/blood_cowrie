@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Exercise the full-image Blood worker over stdin without network access."""
+import base64
+import io
 import json
+import tarfile
+import zipfile
 import subprocess
 import sys
 import time
@@ -18,6 +22,34 @@ def exchange(proc, line):
             return "".join(data), frame
         assert frame["kind"] == "data"
         data.append(frame["text"])
+
+
+def check_archives(proc):
+    def load(name, data):
+        encoded = base64.b64encode(data.getvalue()).decode()
+        assert exchange(proc, f"echo {encoded} | base64 -d > {name}")[1]["status"] == 0
+
+    content = b"never executed"
+    data = io.BytesIO()
+    with tarfile.open(mode="w:gz", fileobj=data) as archive:
+        entry = tarfile.TarInfo("nested/tool")
+        entry.mode = 0o755
+        entry.size = len(content)
+        archive.addfile(entry, io.BytesIO(content))
+    load("demo.tgz", data)
+    assert exchange(proc, "tar xvf demo.tgz")[0] == "nested/tool\n"
+    listing = exchange(proc, "ls -l nested/tool")[0]
+    assert listing.startswith("-rwxr-xr-x") and " 14 " in listing, listing
+    assert exchange(proc, "cat nested/tool")[0] == ""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("folder/", b"")
+        archive.writestr("folder/sample", content)
+    load("demo.zip", data)
+    assert "inflating: folder/sample" in exchange(proc, "unzip demo")[0]
+    assert exchange(proc, "ls -ld folder")[0].startswith("drwxr-xr-x")
+    assert " 14 " in exchange(proc, "ls -l folder/sample")[0]
+    assert exchange(proc, "echo replacement > demo.tgz; tar xf demo.tgz")[1]["status"] == 2
 
 
 def check(worker):
@@ -51,6 +83,7 @@ def check(worker):
         assert exchange(proc, "whoami")[0] == "guest\n"
         for editor in ("nano", "vi", "vim"):
             assert exchange(proc, editor)[0] == "E558: Terminal entry not found in terminfo\n"
+        check_archives(proc)
         start = time.monotonic()
         assert exchange(proc, "sleep 1")[1]["status"] == 0
         delay = time.monotonic() - start

@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct Member { name: str, dir: bool, size: u64, mode: u64 }
+priv struct ArchiveIndex { zipped: bool = false, bytes: u64, members: Vec<Member> = [] }
+
+priv fn safe_member(name: str) -> bool {
+    if name.is_empty() || name.len() > 512 || name.starts_with("/") || name.contains("\\") || name.contains(":") { return false }
+    for i in 0..name.len() { if name.byte(i) < 32 || name.byte(i) == 127 { return false } }
+    for part in name.split("/") { if part == ".." { return false } }
+    true
+}
+
+priv fn archive_entry(mut fs: Vfs, entry: Member) -> bool {
+    if !safe_member(entry.name) { return false }
+    let path = vfs_path(fs.cwd, entry.name)
+    if entry.dir && path == fs.cwd { return true }
+    if !vfs_writable(path) || image_link(path).is_some() { return false }
+    if entry.dir {
+        if file_data(fs, path).is_some() && vfs_change(mut fs, "rm", path, false).status != 0 { return false }
+        if !vfs_mkdir(mut fs, path, true) { return false }
+    } else {
+        if is_dir(fs, path) && vfs_change(mut fs, "rmdir", path, false).status != 0 { return false }
+        if !vfs_mkdir(mut fs, vfs_parent(path), true) || !vfs_write(mut fs, path, "", false) { return false }
+        let i = vfs_index(fs, path)
+        if i >= fs.files.len() { return false }
+        fs.files[i].size = entry.size
+    }
+    let mode = "${entry.mode / 64 % 8}${entry.mode / 8 % 8}${entry.mode % 8}"
+    change_mode(mut fs, ["chmod", mode, path]).status == 0
+}
+
+priv fn archive_command(mut fs: Vfs, w: Vec<str>) -> Reply {
+    let zipped = w[0] == "unzip"
+    let name = if zipped { w[1].clone() } else { w[2].clone() }
+    let path = vfs_path(fs.cwd, name)
+    if zipped && file_data(fs, path).is_none() { path = vfs_path(fs.cwd, "$name.zip") }
+    let missing = "unzip:  cannot find or open $name, $name.zip or $name.ZIP.\n"
+    if file_data(fs, path).is_none() {
+        if zipped { return Reply { text: missing } }
+        return Reply { status: 2, text: "tar: $name: Cannot open: No such file or directory\ntar: Error is not recoverable: exiting now\ntar: Child returned status 2\ntar: Error exit delayed from previous errors\n" }
+    }
+    let i = vfs_index(fs, path)
+    let bad = if zipped {
+        Reply { text: "  End-of-central-directory signature not found.  Either this file is not\n  a zipfile, or it constitutes one disk of a multi-part archive.  In the\n  latter case the central directory and zipfile comment will be found on\n  the last disk(s) of this archive.\n$missing" }
+    } else { Reply { status: 2, text: "tar: this does not look like a tar archive\ntar: skipping to next header\ntar: error exit delayed from previous errors\n" } }
+    if i >= fs.files.len() { return bad }
+    let index = fs.files[i].archive.clone() ?? return bad
+    if index.zipped != zipped { return bad }
+    let text = if zipped { "Archive:  $name\n" } else { "" }
+    let status: u8 = 0
+    for item in index.members {
+        if zipped { text.push("  inflating: ${item.name}\n") }
+        else if w[1].contains("v") { text.push("${item.name}\n") }
+        if zipped || w[1].contains("x") {
+            if !archive_entry(mut fs, item) {
+                status = 2
+                text.push("${w[0]}: ${item.name}: Cannot open: File exists\n")
+            }
+        }
+        if text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    }
+    if !zipped && status != 0 { text.push("tar: Exiting with failure status due to previous errors\n") }
+    Reply { text, status }
+}
+
+test "archive members create only virtual metadata within the overlay" {
+    let fs = Vfs {}
+    let member = Member { name: "dir/tool", dir: false, size: 123, mode: 493 }
+    assert archive_entry(mut fs, member)
+    assert metadata(fs, "/home/guest/dir/tool").mode == "-rwxr-xr-x"
+    assert metadata(fs, "/home/guest/dir/tool").size == "123"
+    assert file_data(fs, "/home/guest/dir/tool") == .Some("")
+    for bad in ["../escape", "/tmp/bad", "dir/../../bad", "a\\b", "a\nb"] { assert !safe_member(bad) }
+}
+
+priv fn copy_index(mut fs: Vfs, src: str, dest: str) {
+    let a = vfs_index(fs, src)
+    let b = vfs_index(fs, dest)
+    if a < fs.files.len() && b < fs.files.len() {
+        let index = fs.files[a].archive.clone()
+        let size = fs.files[a].size
+        fs.files[b].archive = move index
+        fs.files[b].size = size
+    }
+}
+
+priv fn attach_archive(mut fs: Vfs, name: str, index: ArchiveIndex) {
+    let path = vfs_path(fs.cwd, name)
+    if !vfs_writable(path) { return }
+    let i = vfs_index(fs, path)
+    if i < fs.files.len() {
+        fs.files[i].size = index.bytes
+        fs.files[i].archive = .Some(index.clone())
+    }
+}

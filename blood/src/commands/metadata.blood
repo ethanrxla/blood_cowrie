@@ -19,7 +19,8 @@ priv fn metadata(fs: Vfs, path: str) -> Metadata {
     if vfs_writable(path) || path == VFS_HOME { m.owner = "guest"; m.group = "guest" }
     let name = vfs_name(path)
     let i = vfs_index(fs, path)
-    if i < fs.files.len() { m.size = "${fs.files[i].data.len()}" }
+    if i < fs.files.len() && fs.files[i].size > 0 { m.size = "${fs.files[i].size}" }
+    else if i < fs.files.len() { m.size = "${fs.files[i].data.len()}" }
     else if image_metadata(image_path(vfs_parent(path))) is .Some(rows) {
         for row in rows.lines() {
             if !row.starts_with("$name\t") { continue }

@@ -152,6 +152,7 @@ priv fn finish_download(mut s: Session, dir: str, limit: u64) -> Reply
         else { fetch_http(d.url, limit) ?? return failed }
     s.artifact = quarantine(dir, data, limit) ?? return failed
     if d.dest != "-" && !vfs_redirect(mut s.fs, d.dest, "", false) { return vfs_error(d.tool, d.dest, "Permission denied") }
+    if d.dest != "-" && archive_index(data) is .Some(index) { attach_archive(mut s.fs, d.dest, index) }
     s.status = 0
     if d.quiet || d.tool == "curl" || d.tool == "tftp" { return Reply {} }
     Reply { text: "'${d.dest}' saved [${data.len()}]\n" }

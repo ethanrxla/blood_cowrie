@@ -79,6 +79,7 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         if flags.contains("d") {
             let compact = std.text.join(std.text.split_whitespace(data), "")
             let raw = std.enc.base64_decode_vec(std.bytes.of_str(compact).view_of(), .Standard) ?? return error_reply("base64: invalid input", 1)
+            if archive_index(raw) is .Some(index) { return Reply { archive: .Some(index) } }
             return Reply { text: raw.to_str() ?? return error_reply("base64: invalid input", 1) }
         }
         let encoded = std.enc.base64_str(std.bytes.of_str(data).view_of(), .Standard)

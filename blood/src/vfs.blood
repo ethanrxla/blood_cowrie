@@ -7,7 +7,7 @@ priv const VFS_LIMIT: u64 = 128
 priv const VFS_BYTES: u64 = 8192
 priv const VFS_OUTPUT: u64 = 32768
 
-priv struct VFile { path: str, data: str }
+priv struct VFile { path: str, data: str, size: u64 = 0, archive: Option<ArchiveIndex> = .None }
 priv struct Vfs {
     host: HostProfile = HostProfile {}
     process: ProcessView = ProcessView {}
@@ -121,9 +121,10 @@ priv fn vfs_write(mut fs: Vfs, path: str, text: str, append: bool) -> bool {
         fs.files.push(VFile { path: path.clone(), data })
     } else if append {
         if fs.files[i].data.len() + text.len() > VFS_BYTES { return false }
+        if !text.is_empty() { fs.files[i].size = 0; fs.files[i].archive = .None }
         fs.files[i].data.push(text)
     } else {
-        fs.files[i].data = text.clone()
+        fs.files[i] = VFile { path: path.clone(), data: text.clone() }
     }
     true
 }
@@ -276,6 +277,7 @@ priv fn vfs_copy(mut fs: Vfs, words: Vec<str>) -> Reply {
     if is_dir(fs, dest) { dest = vfs_path(dest, vfs_name(src)) }
     if src == dest { return vfs_error(cmd, src, "Same file") }
     if !vfs_write(mut fs, dest, data, false) { return vfs_error(cmd, dest, "Cannot write file") }
+    copy_index(mut fs, src, dest)
     if cmd == "mv" { return vfs_change(mut fs, "rm", src, false) }
     Reply {}
 }

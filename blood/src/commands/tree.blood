@@ -42,6 +42,7 @@ priv fn copy_tree(mut fs: Vfs, source: str, destination: str, moving: bool) -> R
             if is_dir(fs, old) { queue.push(old.clone()); continue }
             let data = file_data(fs, old) ?? return vfs_error(cmd, old, "Permission denied")
             if !vfs_write(mut next, path, data, false) { return vfs_error(cmd, path, "Cannot write file") }
+            copy_index(mut next, old, path)
             for m in fs.modes {
                 if m.path == old {
                     next.modes.retain(|item| item.path != path)
