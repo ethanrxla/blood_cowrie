@@ -81,6 +81,7 @@ priv const UNCHANGED: str = "passwd: Authentication token manipulation error\npa
 priv fn abort_prompt(mut s: Session) -> Reply {
     let step = s.prompt.step.clone()
     s.prompt = Dialogue {}
+    if step == "top" { return Reply { status: 130 } }
     if step == "su" { return error_reply("su: Authentication failure", 1) }
     let prefix = if step == "current" { "" } else { "Password change has been aborted.\n" }
     Reply { text: "$prefix$UNCHANGED", status: 10 }
@@ -112,6 +113,11 @@ priv fn answer(mut s: Session, line: str) -> Reply {
     let p = s.prompt.clone()
     s.prompt = Dialogue {}
     let name = p.target.name.clone()
+    if p.step == "top" {
+        let keys = std.text.split_whitespace(line)
+        if keys.len() != 1 || (keys[0] != "q" && keys[0] != "Q") { s.prompt = move p }
+        return Reply {}
+    }
     if p.step == "su" {
         s.parents.push(Login { user: s.user.clone(), cwd: s.fs.cwd.clone(), previous: s.fs.previous.clone(), vars: s.vars.clone() })
         s.user = p.target.clone()

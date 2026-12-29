@@ -74,20 +74,20 @@ priv fn process_list(s: Session, w: Vec<str>) -> Reply {
     for i in start..3 {
         let tty = if i == 0 { "?" } else { "pts/0" }
         if full || user {
-            std.text.push_pad_end(mut text, s.user.name, 8, std.text.Char(32))
+            std.text.push_pad_end(mut text, if i == 0 { "root" } else { s.user.name.clone() }, 8, std.text.Char(32))
             text.push(" ")
         }
         std.text.push_u64_pad_start(mut text, pids[i], 7, std.text.Char(32))
         text.push(" ")
-        if user { text.push(" 0.0  0.1  10512  4096 ") }
+        if user { text.push(if i == 0 { " 0.0  0.1  14904  8960 " } else if i == 1 { " 0.0  0.1   8168  4864 " } else { " 0.0  0.1  10512  4096 " }) }
         else if full {
             std.text.push_u64_pad_start(mut text, parents[i], 7, std.text.Char(32))
-            text.push("  0 ${std.time.format_civil(std.time.utc(std.time.Timestamp { ns: s.now_ns }), "%H:%M")} ")
+            text.push("  0 ${std.time.format_civil(std.time.utc(std.time.Timestamp { ns: if i == 2 { s.now_ns } else { s.login_ns } }), "%H:%M")} ")
         }
         std.text.push_pad_end(mut text, tty, 8, std.text.Char(32))
         if user {
             let state = if i == 2 { "R+" } else { "S " }
-            let time = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: s.now_ns }), "%H:%M")
+            let time = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: if i == 2 { s.now_ns } else { s.login_ns } }), "%H:%M")
             text.push(" $state   $time   0:00 ${args[i]}\n")
         } else {
             let name = if full { args[i].clone() } else { names[i].clone() }

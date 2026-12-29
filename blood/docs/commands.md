@@ -31,7 +31,7 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 | tar, unzip | Partial | Usage and help only. The text filesystem cannot represent arbitrary binary archives. |
 | apt, yum, shutdown | Partial | Help, versions, lock errors, apt moo, simulated reboot and shutdown. No package install progress or confirmation dialogue. |
 | du, locate, enable, ulimit, nohup | Partial | Default du, bundled locate data, builtin listing and validation, core limit and local command forwarding. No detachment or full options. |
-| top | Partial | Usage and version text. Live frame rendering and key handling remain open. |
+| top | Partial | Batch and interactive frames, q/Q, filters, memory and session processes. Batch output is bounded by 64 KiB and returned together after the requested delays. No TTY detection. |
 | txtcmds | Partial | The full build imports files by basename, merging duplicate sync. As in the seed, nano, vi and vim show E558. Terminal control bytes are stripped on emission. |
 
 ## Filesystem and build

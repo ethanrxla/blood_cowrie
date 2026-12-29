@@ -68,6 +68,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             s.positional = s.positional.slice(count, s.positional.len())
             .Some(Reply {})
         }
+        "top" => .Some(top_command(mut s, words))
         "yes" => {
             let row = if n == 1 { "y" } else { std.text.join(words.slice(1, n), " ") }
             let text = ""

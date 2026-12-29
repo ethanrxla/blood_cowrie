@@ -20,13 +20,15 @@ For session-aware displays, supply clock_text and uptime_text before dispatch. T
 
 ## Interactive input
 
-Set s.user (Identity with name, uid, gid and home strings) and s.fs.cwd together at channel creation. After dispatch, while s.prompt.step is nonempty, disable echo, omit the shell prompt and feed the next line directly into dispatch. On EOF or interruption call abort_prompt(mut s) and restore echo. Never add these lines to model context. The adapter reads s.context, which dispatch maintains separately from the seed worker's legacy turns. Password changes are simulated per channel. No host accounts are accessed. Nested su shells restore the caller on exit. The streaming worker sets hidden on end frames while it expects a private answer. The default seed entry still needs direct PTY integration.
+Set s.user (Identity with name, uid, gid and home strings) and s.fs.cwd together at channel creation. After dispatch, while s.prompt.step is nonempty, disable echo, omit the shell prompt and feed the next line directly into dispatch. On EOF or interruption call abort_prompt(mut s) and restore echo. Never add these lines to model context. The adapter reads s.context, which dispatch maintains separately from the seed worker's legacy turns. For interactive top the same hidden-input flag suppresses shell echo and prompts. Feed q or Q to quit or call abort_prompt on interruption. Batch top returns complete frames together under the output limit. Password changes are simulated per channel. No host accounts are accessed. Nested su shells restore the caller on exit. The streaming worker sets hidden on end frames while it expects a private answer. The default seed entry still needs direct PTY integration.
 
 ## Quarantine
 
 With downloads enabled, inspect s.pending after dispatch. If present, replace the provisional failure reply with finish_download(mut s, directory, max_bytes) exactly once before emission. Provide http.Call.FromClient over an isolated http.ClientFetch with allow_http true and allow_private_ips false, never the Ollama provider. Supply an existing private quarantine directory from configuration, never from command input. The maximum is 1 MiB and the network deadline is 15 seconds. Read s.artifact for the lower-case SHA-256 event field before the next call. The store uses an atomic file with mode 0600. Only an empty placeholder enters the virtual filesystem. No downloaded bytes enter dispatch, a host shell, or the model. The standalone streaming worker enables downloads only with --quarantine DIR. The end frame includes sha256 (empty when no artifact was saved). The default seed entry leaves downloads disabled.
 
 Supported requests are standalone HTTP(S) GET and TFTP octet reads (-g -r file [-l local] public-IPv4). TFTP requires an IPv4 literal and port 69, also accepts -c get file, pins the response peer after block one, and retries timeouts or duplicate blocks up to three times within the overall deadline. No redirects, pipe, compound, stdout payload or TFTP upload support.
+
+Run `python tools/check_tftp.py` to build a disposable test entry and verify transfer, duplicate handling, size limits and source-port checks on ephemeral loopback sockets. The production address policy is unchanged.
 
 ## Time and processes
 

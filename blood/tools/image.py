@@ -128,6 +128,30 @@ def main():
         f"{r['USER']:<8} {r['PID']:7} {r.get('CPU', 0):4.1f} {r.get('MEM', 0):4.1f} "
         f"{r.get('VSZ', 0) // 1024:6} {r.get('RSS', 0) // 1024:5} {r.get('TTY', '?'):<8} "
         f"{r['STAT']:<4} {r['START']:5} {process_time(r)[3:]:>6} {r['COMMAND']}\n" for r in processes)
+    def top_row(row):
+        command = row["COMMAND"].strip()
+        name = (command[1:-1] if command.startswith("[") and command.endswith("]")
+                else command.split()[0].rsplit("/", 1)[-1].lstrip("-").rstrip(":")[:15])
+        state = row.get("STAT") or "S"
+        priority, nice = (0, -20) if "<" in state else (39, 19) if "N" in state else (20, 0)
+        user = row["USER"]
+        label = user if len(user) <= 8 else user[:7] + "+"
+        virt, res = row.get("VSZ", 0) // 1024, row.get("RSS", 0) // 1024
+        spent = float(row.get("TIME", 0))
+        seconds = min(59, round((spent - int(spent)) * 100))
+
+        def kib(n):
+            return f"{n / 1048576:.1f}g" if n > 9999999 else str(n)
+
+        prefix = (f"{row['PID']:7} {label:<8} {priority:3} {nice:3} {kib(virt):>7} "
+                  f"{kib(res):>6} {kib(res * 3 // 4):>6} {state[0]} "
+                  f"{row.get('CPU', 0):5.1f} {row.get('MEM', 0):5.1f} "
+                  f"{int(spent):3}:{seconds:02}.00 ")
+        return "\t".join((str(row["PID"]), user, state[0], prefix, name, command))
+
+    if args.full:
+        commands["top rows"] = "\n".join(top_row(row) for row in sorted(
+            processes, key=lambda r: (-r.get("CPU", 0), r["PID"])))
     if not args.full:
         # Keep site-specific data and large generated tables out of Git.
         dirs = {k: v for k, v in dirs.items() if k in ("/", "/etc", "/proc", "/usr", "/var", "/home")}
