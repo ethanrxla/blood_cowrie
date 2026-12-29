@@ -76,7 +76,7 @@ struct Engine {
     line_bytes: usize,
     seconds: u64,
     peer: std::net::SocketAddr,
-    local_port: u16,
+    local: std::net::SocketAddr,
     playback: bool,
     session: u64,
     exe: String,
@@ -86,8 +86,9 @@ impl Engine {
     fn spawn(&self, mode: &str) -> Result<Child> {
         Ok(Command::new(&self.exe)
             .env("COWRIE_PEER", self.peer.ip().to_string())
+            .env("COWRIE_LOCAL_IP", self.local.ip().to_string())
             .env("COWRIE_PEER_PORT", self.peer.port().to_string())
-            .env("COWRIE_LOCAL_PORT", self.local_port.to_string())
+            .env("COWRIE_LOCAL_PORT", self.local.port().to_string())
             .env("COWRIE_BRIDGE_ID", self.session.to_string())
             .args(["--config", &self.profile, mode])
             .stdin(Stdio::piped())
@@ -738,7 +739,7 @@ async fn main() -> Result<()> {
         line_bytes: 0,
         seconds: 0,
         peer: ([127, 0, 0, 1], 0).into(),
-        local_port: 0,
+        local: ([127, 0, 0, 1], 0).into(),
         playback: false,
         session: 0,
         exe: args.next().ok_or("expected worker path")?,
@@ -756,7 +757,7 @@ async fn main() -> Result<()> {
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let [
-        port @ (0 | 2322),
+        port @ 0..=65535,
         auth @ 1..=3600,
         idle @ 1..=3600,
         cap @ 0..=10485760,
@@ -783,6 +784,7 @@ async fn main() -> Result<()> {
     for path in key_path.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         config.keys.push(russh::keys::load_secret_key(path, None)?);
     }
+    let address: std::net::Ipv4Addr = lines.next().ok_or("missing listen address")?.parse()?;
     config.preferred = debian_algorithms();
     config.max_auth_attempts = 6;
     config.methods = [
@@ -795,13 +797,20 @@ async fn main() -> Result<()> {
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.inactivity_timeout = Some(Duration::from_secs(idle));
     let config = Arc::new(config);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port as u16)).await?;
+    let listener = tokio::net::TcpListener::bind((address, port as u16)).await?;
     println!("{}", listener.local_addr()?.port());
     let slots = Arc::new(Semaphore::new(total as usize));
     let mut peers =
         std::collections::BTreeMap::<std::net::IpAddr, std::sync::Weak<Semaphore>>::new();
     loop {
-        let (socket, peer) = listener.accept().await?;
+        // A visitor can vanish before we get here. That must not stop the listener.
+        let Ok((socket, peer)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let Ok(local) = socket.local_addr() else {
+            continue;
+        };
         let _ = socket.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
@@ -821,12 +830,14 @@ async fn main() -> Result<()> {
             line_bytes: line_bytes as usize,
             seconds,
             peer,
-            local_port: socket.local_addr()?.port(),
+            local,
             playback: playback == 1,
             session: rand::random(),
             ..(*engine).clone()
         });
-        let mut logger = connection.spawn("--transport-events")?;
+        let Ok(mut logger) = connection.spawn("--transport-events") else {
+            continue;
+        };
         let mut pipe = logger.stdin.take().unwrap();
         let (events, mut reader) = tokio::io::duplex(8192);
         let (hello_tx, hello_rx) = oneshot::channel();

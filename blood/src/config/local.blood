@@ -10,6 +10,7 @@ priv struct LocalPolicy {
     maximum: u64 = 5
     cache_size: u64 = 10
     peer: str = "127.0.0.1"
+    local_address: str = "127.0.0.1"
     offers: Vec<str> = []
     unexpected_kex: u32 = 0
     malformed_length: u32 = 0
@@ -43,6 +44,8 @@ priv struct LocalPolicy {
     arch: str = ""
     ssh_enabled: bool = false
     telnet_enabled: bool = false
+    ssh_address: str = "127.0.0.1"
+    telnet_address: str = "127.0.0.1"
     ssh_port: u16 = 2322
     telnet_port: u16 = 2323
     auth_seconds: u64 = 120
@@ -126,7 +129,12 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                     } else { policy.host_key = raw.clone() }
                     continue
                 }
-                if key == "address" && value != "\"127.0.0.1\"" { return .None }
+                if key == "address" {
+                    if value.len() < 3 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    let ip = std.sys.Ipv4Addr.parse(portion(value, 1, value.len()-1)) ?? return .None
+                    if section == "[ssh]" { policy.ssh_address = ip.text() }
+                    else { policy.telnet_address = ip.text() }
+                }
                 if key == "enabled" {
                     if value != "true" && value != "false" { return .None }
                     if section == "[ssh]" { policy.ssh_enabled = value == "true" }
@@ -135,10 +143,8 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                 if key == "port" {
                     let p = std.num.parse_u16(value) ?? return .None
                     if section == "[ssh]" {
-                        if p != 0 && p != 2322 { return .None }
                         policy.ssh_port = p
                     } else {
-                        if p != 0 && p != 2323 { return .None }
                         policy.telnet_port = p
                     }
                 }
@@ -250,10 +256,13 @@ priv fn model_port_allowed(port: u16) -> bool {
     port != 0 && port != 22 && port != 2222 && port != 22022
 }
 
-test "network profiles reject external binds and reserved ports" {
+test "network profiles accept any IPv4 address and port, and reject bad ones" {
     let base = "[limits]\nline_bytes=100\n[output]\njson_stderr=false\n"
-    for tail in ["[ssh]\nport=22", "[telnet]\nport=2222", "[llm]\nport=22022",
-        "[ssh]\naddress=\"0.0.0.0\"", "[ssh]\nenabled=false\nenabled=true"] {
+    let assert .Some(open) = local_policy("$base[ssh]\naddress=\"0.0.0.0\"\nport=22\n[telnet]\naddress=\"192.0.2.7\"\nport=23")
+    assert open.ssh_address == "0.0.0.0" && open.ssh_port == 22 && !open.ssh_enabled
+    assert open.telnet_address == "192.0.2.7" && open.telnet_port == 23 && !open.telnet_enabled
+    for tail in ["[ssh]\nport=65536", "[telnet]\nport=x", "[llm]\nport=22022",
+        "[ssh]\naddress=\"example.com\"", "[telnet]\naddress=\"::\"", "[ssh]\naddress=0.0.0.0", "[ssh]\nenabled=false\nenabled=true"] {
         assert local_policy("$base$tail").is_none()
     }
 }

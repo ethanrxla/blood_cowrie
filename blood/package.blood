@@ -2,6 +2,7 @@ Package {
     name: "cowrie"
     version: "0.1.0"
     entry: "cowrie.main"
+    ffi: Ffi {}
     deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

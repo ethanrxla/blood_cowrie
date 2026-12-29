@@ -297,32 +297,61 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
     }
 }
 
-priv fn telnet(policy: LocalPolicy) -> u8 needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
-    if !policy.telnet_enabled { return 2 }
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(policy.telnet_port), std.sys.ListenOptions {}) ?? return 2
+priv fn telnet_visit(fd: std.os.Fd, policy: LocalPolicy)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let db = if policy.random_auth { "" } else { std.sys.Fs.read_text(policy.userdb) ?? return }
+    let start = std.sys.Clock.now()
+    record_local(policy, "cowrie.session.connect", 0, 0)
+    let current = policy.clone()
+    current.tty_started = start
+    tty_record(current, 1, "")
+    terminal_session(fd, current, db)
+    tty_record(current, 2, "")
+    write_event(current, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000)
+}
+
+// Each worker accepts and serves one visitor at a time, so max_connections
+// visitors are served at once and later ones wait in the listen queue.
+priv fn telnet_worker(listener: std.os.Fd, policy: LocalPolicy, pool: std.sync.Mutex<Admissions>)
+    needs { http.Client, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    while true {
+        let fd = std.sys.Net.accept(listener) ?? {
+            std.sys.Clock.sleep(std.time.millis(50))
+            continue
+        }
+        defer std.sys.Net.close_quiet(move fd)
+        let bits = std.os.peer_addr(fd) ?? continue
+        let current = policy.clone()
+        current.peer = std.sys.Ipv4Addr.from_bits(bits).text()
+        // Leases are released below. The session has its own deadlines, so none expire here.
+        let slot = pool.with { mut p => admit(mut p, current.peer, 0) }
+        let token = slot ?? continue
+        current.session = "${std.time.wall_ns()}$token"
+        telnet_visit(fd, current)
+        let _ = pool.with { mut p => release_slot(mut p, token) }
+    }
+}
+
+priv fn telnet(policy: LocalPolicy) -> u8
+    needs { http.Client, std.os.Libc, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    if !policy.telnet_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
+    if !policy.random_auth { let _ = std.sys.Fs.read_text(policy.userdb) ?? return 2 }
+    let address = std.sys.SocketAddr.parse_ip(policy.telnet_address, policy.telnet_port) ?? return 2
+    let listener = std.sys.Net.listen(address, std.sys.ListenOptions {}) ?? return 2
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) ?? return 2
     std.sys.Stdio.write_out("$port\n") ?? return 2
-    while true {
-        let fd = std.sys.Net.accept(listener) ?? return 1
-        let db = if policy.random_auth { "" } else { std.sys.Fs.read_text(policy.userdb) ?? {
-            std.sys.Net.close_quiet(move fd)
-            return 2
-        } }
-        let current = policy.clone()
-        current.session = "${std.time.wall_ns()}"
-        current.protocol = "telnet"
-        current.local_port = port
-        let start = std.sys.Clock.now()
-        record_local(current, "cowrie.session.connect", 0, 0)
-        current.tty_started = start
-        tty_record(current, 1, "")
-        terminal_session(fd, current, db)
-        tty_record(current, 2, "")
-        std.sys.Net.close_quiet(move fd)
-        write_event(current, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000)
+    let shared = policy.clone()
+    shared.protocol = "telnet"
+    shared.local_port = port
+    shared.local_address = policy.telnet_address.clone()
+    let pool = std.sync.Mutex.new(Admissions { total: policy.max_connections, per_peer: policy.per_ip,
+        auth_seconds: 1, idle_seconds: 1 })
+    std.tasks.for_n_unordered(policy.max_connections, policy.max_connections) { _ =>
+        telnet_worker(listener, shared, pool)
     }
-    0
+    let _ = std.sync.Mutex.into_inner(move pool)
+    1
 }
 
 test "telnet negotiation and CRLF do not leak into commands" {

@@ -168,7 +168,7 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration: duration_ms / 1000,
             duration_ms, sensor: policy.sensor.clone(),
             src_ip: if policy.protocol == "stdio" { "" } else { policy.peer.clone() },
-            dst_ip: if policy.protocol == "stdio" { "" } else { "127.0.0.1" },
+            dst_ip: if policy.protocol == "stdio" { "" } else { policy.local_address.clone() },
             option_name: policy.option_name.clone(), option_byte: policy.option_byte,
             command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },

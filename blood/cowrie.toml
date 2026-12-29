@@ -8,7 +8,8 @@ json_stderr = false
 json_file = ""
 tty_dir = ""
 
-# Listeners require explicit opt-in and a readable lab userdb.
+# Listeners are off until enabled = true and need a readable userdb.
+# address 0.0.0.0 accepts connections from any network. 127.0.0.1 is this machine only.
 [honeypot]
 sensor_name = "blood-cowrie"
 hostname = "svr04"
@@ -28,11 +29,11 @@ kernel_version = "6.1.0-21-amd64"
 ssh_version = "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
 host_key = ""
 enabled = false
-address = "127.0.0.1"
+address = "0.0.0.0"
 port = 2322
 [telnet]
 enabled = false
-address = "127.0.0.1"
+address = "0.0.0.0"
 port = 2323
 [llm]
 backend = "disabled"

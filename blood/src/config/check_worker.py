@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert records == [(1, 0, b""), (3, 2, b"/home/guest\n"), (2, 0, b"")], records
     profile.write_text(profile.read_text().replace("json_stderr = false", "json_stderr = true"))
     for session, tail in enumerate((b"", b"T", b'T"partial', b"E{\n", b"W1 bad\n", b"?", b"Kbad\n"), 100):
-        env = dict(os.environ, COWRIE_BRIDGE_ID=str(session), COWRIE_PEER="127.0.0.1",
+        env = dict(os.environ, COWRIE_BRIDGE_ID=str(session), COWRIE_PEER="127.0.0.1", COWRIE_LOCAL_IP="127.0.0.1",
                    COWRIE_PEER_PORT="43112", COWRIE_LOCAL_PORT="43113")
         result = subprocess.run([sys.argv[1], "--config", str(profile), "--transport-events"],
                                 env=env, input=b'T"ok"\n' + tail, capture_output=True, timeout=5)
@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Use only synthetic worker metadata, without opening alternate endpoints.
     for address, value, code in [("127.0.0.2", "different", 1), ("127.0.0.3", "second", 0),
                                  ("127.0.0.2", "next", 0), ("127.0.0.1", "second", 0)]:
-        peer_env = dict(os.environ, COWRIE_BRIDGE_ID="123", COWRIE_PEER=address,
+        peer_env = dict(os.environ, COWRIE_BRIDGE_ID="123", COWRIE_PEER=address, COWRIE_LOCAL_IP="127.0.0.1",
                         COWRIE_PEER_PORT="41000", COWRIE_LOCAL_PORT="2322")
         auth = subprocess.run([sys.argv[1], "--config", str(profile), "--auth"], env=peer_env,
                               input=json.dumps(dict(user="guest", password=value)).encode(),

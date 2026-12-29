@@ -119,6 +119,12 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             for cipher in ("aes128-gcm@openssh.com", "aes256-ctr"):
                 keyed = ssh("password", "-c", cipher, "guest@127.0.0.1", "pwd")
                 assert keyed.returncode == 0, (cipher, keyed)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+                route.connect(("192.0.2.1", 9))  # Picks a route. Sends nothing.
+                lan = route.getsockname()[0]
+            assert not lan.startswith("127."), "this check needs a network interface"
+            keyed = ssh("password", "guest@" + lan, "pwd")
+            assert keyed.returncode == 0 and keyed.stdout == b"/home/guest\n", keyed
             typed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoamx\x7fi\rexit\r")
             assert b"$ whoamx\x08 \x08i\r\nguest\r\n$ exit\r\n" in typed.stdout, typed
             rejected_key = ssh("publickey", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
@@ -231,7 +237,8 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                        and r["value"] == "C" for r in rows)
             assert any(r["name"] == "TEST_MARKER" and r["value"] == "[redacted]" for r in rows)
             assert "private-marker" not in events
-            assert all(r["src_ip"] == "127.0.0.1" and r["src_port"] > 0 for r in rows)
+            assert {r["src_ip"] for r in rows} == {"127.0.0.1", lan} and all(r["src_port"] > 0 for r in rows)
+            assert any(r["eventid"] == "cowrie.login.success" and r["src_ip"] == r["dst_ip"] == lan for r in rows)
             assert all(r["dst_port"] == port for r in rows if r["eventid"] != "cowrie.direct-tcpip.request")
             for event in rows:
                 if event["eventid"] == "cowrie.session.file_upload":

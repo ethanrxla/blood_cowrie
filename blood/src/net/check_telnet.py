@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                        .replace('model = ""', 'model = "fixture"')
                        .replace('port = 11434', f'port = {model.server_port}')
                        .replace('tty_dir = ""', f'tty_dir = "{root.as_posix()}"')
+                       .replace('address = "0.0.0.0"', 'address = "127.0.0.1"')
                        .replace("port = 2323", "port = 0").replace("idle_timeout = 180", "idle_timeout = 1"))
     with tempfile.TemporaryFile(mode="w+") as audit, subprocess.Popen([sys.argv[1], "--config", profile, "--telnet"], stdout=subprocess.PIPE, stderr=audit) as server:
         try:
@@ -129,4 +130,69 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
         for event in closed:
             assert (root / event["ttylog"]).stat().st_size == event["size"]
         assert any(e["eventid"] == "cowrie.session.closed" and e["duration_ms"] >= 950 for e in rows)
-print("Telnet login, negotiation, Ctrl-C, command, idle timeout, reconnect, streaming, fallback and playback passed")
+
+
+def lan_address():
+    """This machine's own LAN address. A UDP connect picks a route and sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe_socket:
+        probe_socket.connect(("192.0.2.1", 9))
+        return probe_socket.getsockname()[0]
+
+
+# Open listener: real source address, idle visitors don't block others, caps hold and recover.
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    profile, db, log = root / "open.toml", root / "userdb.txt", root / "events.json"
+    db.write_text("guest:x:fixture\n")
+    text = (Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+            .replace("[telnet]\nenabled = false", "[telnet]\nenabled = true")
+            .replace('json_file = ""', f'json_file = "{log.as_posix()}"')
+            .replace("max_connections = 16", "max_connections = 3").replace("per_ip = 4", "per_ip = 2")
+            .replace("port = 2323", "port = 0"))
+    assert '[telnet]\nenabled = true\naddress = "0.0.0.0"' in text
+    profile.write_text(text)
+    lan = lan_address()
+    assert not lan.startswith("127."), "this check needs a network interface"
+    with subprocess.Popen([sys.argv[1], "--config", profile, "--telnet"], stdout=subprocess.PIPE) as server:
+        try:
+            port = int(server.stdout.readline())
+
+            def visit(host):
+                sock = socket.create_connection((host, port), timeout=3)
+                try:
+                    return sock, sock.recv(100)
+                except ConnectionError:
+                    return sock, b""
+
+            idle, hello = visit("127.0.0.1")
+            assert hello == b"login: "
+            outside, hello = visit(lan)
+            assert hello == b"login: ", "an idle visitor blocked the next one"
+            outside.sendall(b"guest\r\nfixture\r\npwd\r\nexit\r\n")
+            data = bytearray()
+            while chunk := outside.recv(1024):
+                data.extend(chunk)
+            assert b"/home/guest\r\n" in data, data
+            outside.close()
+            second, hello = visit("127.0.0.1")
+            assert hello == b"login: "
+            refused, hello = visit("127.0.0.1")
+            assert hello == b"", "per-address cap ignored"
+            refused.close()
+            other, hello = visit(lan)
+            assert hello == b"login: ", "a full address blocked another one"
+            for sock in (idle, second, other):
+                sock.close()
+            time.sleep(0.5)
+            again, hello = visit("127.0.0.1")
+            assert hello == b"login: ", "slot was not released"
+            again.close()
+        finally:
+            server.kill()
+            server.wait()
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    won = [r for r in rows if r["eventid"] == "cowrie.login.success"]
+    assert [(r["src_ip"], r["dst_port"]) for r in won] == [(lan, port)], won
+    assert {r["src_ip"] for r in rows} == {"127.0.0.1", lan}
+
+print("Telnet login, negotiation, Ctrl-C, command, idle timeout, reconnect, streaming, fallback playback, open listener and caps passed")

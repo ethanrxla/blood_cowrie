@@ -83,7 +83,11 @@ priv fn check_peer(mut book: AuthBook, peer: str, pair: str, required: u64, capa
         if book.peers[i].peer == peer { index = i; break }
     }
     if index == book.peers.len() {
-        if index >= 1024 { return false }
+        // Bounded table: a new visitor replaces the oldest one, so a scan cannot lock out logins.
+        if index >= 1024 {
+            let _ = book.peers.remove(0) ?? return false
+            index -= 1
+        }
         book.peers.push(PeerAuth { peer: peer.clone(), state: RandomState { required } })
     }
     if book.cache.len() > capacity {
@@ -114,4 +118,11 @@ test "independent peers, shared cache, eviction and returning visitor" {
     assert !check_peer(mut b, "four", "b", 2, 1)
     assert check_peer(mut b, "one", "b", 2, 1)
     assert !check_peer(mut b, "five", "c", 2, 0)
+}
+
+test "a full peer table forgets the oldest visitor instead of refusing new ones" {
+    let b = AuthBook {}
+    for i in 0..1024 { let _ = check_peer(mut b, "p$i", "x", 9, 0) }
+    assert check_peer(mut b, "new", "y", 1, 0)
+    assert b.peers.len() == 1024 && b.peers[0].peer == "p1"
 }

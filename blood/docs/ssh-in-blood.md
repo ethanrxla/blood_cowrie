@@ -1,6 +1,7 @@
 # Blood transport lab
 
-This branch runs an isolated IPv4 loopback simulation. Use synthetic credentials.
+This is an IPv4 SSH and Telnet honeypot. The listeners are off by default. Once
+enabled they accept connections from any network unless address is 127.0.0.1.
 Neither transport opens a real PTY or invokes a host shell. The unchanged Python
 Cowrie remains the reference implementation.
 
@@ -19,10 +20,10 @@ only the intended transport and choose port 0 to allocate an ephemeral port.
   line and defaults to the stock Debian 13 value. host_key accepts several paths
   separated by commas. Use an RSA, an ECDSA and an Ed25519 key, as Debian does.
 * Telnet runs as `WORKER --config PROFILE --telnet`. It prints its port too.
-  It serves one client at a time. Negotiation emits cowrie.telnet.option
+  It serves max_connections clients at once, up to 64. Later ones wait. Negotiation emits cowrie.telnet.option
   with command, option_name and option_byte. NAWS reports width and height
   through cowrie.client.size. Invalid or oversized subnegotiation frames
-  emit cowrie.telnet.error and end the connection. Do not expose plaintext Telnet externally.
+  emit cowrie.telnet.error and end the connection.
 * Stdio runs as `WORKER --config PROFILE --frames`. Omit --frames for plain text.
 
 Run these fixtures from blood/ with absolute executable paths. They create
@@ -60,8 +61,8 @@ unsupported. Unknown fields in some sections are ignored.
 
 * limits.line_bytes sets the command ceiling from 1 through 4096. The bridge enforces
   the configured ceiling on exec requests and shell input before dispatch. ssh and telnet split listen_endpoints into
-  address and port. Only localhost with port 0 or 2322 (SSH) or 2323 (Telnet)
-  is accepted. SSH allows one channel per connection. limits.max_connections
+  address and port. address takes any IPv4 address of this machine, 0.0.0.0 for
+  all of them, or 127.0.0.1 for local testing. Any port is accepted. SSH allows one channel per connection. limits.max_connections
   and limits.per_ip default to 16 total and 4 per address and accept 1 to 256. authentication_timeout and idle_timeout are seconds. SSH also has
   a one-hour session ceiling. Telnet uses a completed-line idle deadline.
 * honeypot.auth_class defaults to UserDB. userdb supports comments, empty
@@ -81,9 +82,10 @@ unsupported. Unknown fields in some sections are ignored.
   the distinct-attempt range and FIFO cache capacity. The locked state file
   stores sensitive pair digests, up to 1024 peers and 8 MiB. Existing single-peer
   Blood state migrates to loopback on the next attempt. Python state import
-  is unsupported. SSH uses the socket source. The Blood Net API does not expose
-  the accepted peer for Telnet, so that listener shares one loopback identity
-  and reports source port zero.
+  is unsupported. A new visitor replaces the oldest of the
+  1024 peers. Both listeners log the visitor's real address. Blood exposes the
+  peer address but not its port, so Telnet reports source port zero. When Telnet
+  listens on 0.0.0.0 its events carry 0.0.0.0 as dst_ip.
 * honeypot.quarantine_dir must be an existing private, non-executable storage
   directory. Empty disables uploads. download_limit_size allows up to 10 MiB
   per file. download_idle_timeout is a transfer deadline in seconds. SFTP
