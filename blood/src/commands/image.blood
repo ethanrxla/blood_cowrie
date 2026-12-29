@@ -147,3 +147,16 @@ priv fn image_command(key: str) -> Option<str> {
     .None
 }
 
+priv fn image_metadata_0(key: str) -> Option<str> {
+    match key {
+        "/" => .Some("root\tdrwx------\t0\t0\t4096\tJun 12  2024\nopt\tdrwxr-xr-x\t0\t0\t4096\tJun 12  2024\ndev\tdrwxr-xr-x\t0\t0\t340\tMay 04  2026\nproc\tdr-xr-xr-x\t0\t0\t0\tMay 04  2026\nrun\tdrwxr-xr-x\t0\t0\t4096\tMay 04  2026\nboot\tdrwxr-xr-x\t0\t0\t4096\tJan 28  2024\nmedia\tdrwxr-xr-x\t0\t0\t4096\tJun 12  2024\nsrv\tdrwxr-xr-x\t0\t0\t4096\tJun 12  2024\nvar\tdrwxr-xr-x\t0\t0\t4096\tJun 12  2024\nbin\tlrwxrwxrwx\t0\t0\t7\tJun 12  2024\nhome\tdrwxr-xr-x\t0\t0\t4096\tJan 28  2024\nusr\tdrwxr-xr-x\t0\t0\t4096\tJun 12  2024\nlib\tlrwxrwxrwx\t0\t0\t7\tJun 12  2024\ntmp\tdrwxrwxrwt\t0\t0\t4096\tMay 04  2026\nsys\tdr-xr-xr-x\t0\t0\t0\tMay 04  2026\netc\tdrwxr-xr-x\t0\t0\t4096\tMay 04  2026\nmnt\tdrwxr-xr-x\t0\t0\t4096\tJun 12  2024\nlib64\tlrwxrwxrwx\t0\t0\t9\tJun 12  2024\nsbin\tlrwxrwxrwx\t0\t0\t8\tJun 12  2024"),
+        "/home" => .Some("guest\tdrwxr-xr-x\t1000\t1000\t4096\tJun 23  2026"),
+        _ => .None,
+    }
+}
+
+priv fn image_metadata(key: str) -> Option<str> {
+    if key <= "/home" { return image_metadata_0(key) }
+    .None
+}
+

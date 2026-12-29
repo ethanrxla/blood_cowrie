@@ -18,6 +18,8 @@ priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
         ok = match w[i] {
             "-n" => !v.is_empty(),
             "-z" => v.is_empty(),
+            "-x" => (is_dir(fs, p) || file_data(fs, p).is_some()) && metadata(fs, p).mode.contains("x"),
+            "-w" => vfs_writable(p) && (is_dir(fs, p) || file_data(fs, p).is_some()),
             "-d" => is_dir(fs, p),
             "-f" => file_data(fs, p).is_some(),
             "-s" => !(file_data(fs, p) ?? "").is_empty(),

@@ -3,7 +3,7 @@ namespace cowrie
 
 // Both URL authority and prompt template belong to the operator. A command is
 // never a URL, an executable, an argument, a tool call or a local file path.
-priv struct Config { frames: bool = false, model: str = "", port: u16 = 11434 }
+priv struct Config { directory: str = "", frames: bool = false, model: str = "", port: u16 = 11434 }
 @derive(std.Json)
 priv struct Generate { model: str, prompt: str, stream: bool = true, options: Budget = Budget {} }
 @derive(Copy, std.Json)
@@ -24,6 +24,8 @@ priv struct Output {
 @derive(std.Json)
 priv struct Finish {
     kind: str = "end"
+    hidden: bool = false
+    sha256: str = ""
     status: u8
     stop: bool
     source: str
@@ -123,10 +125,22 @@ test "model chunks keep Unicode and refuse errors and terminal controls" {
     assert consume_record(mut d).is_none()
 }
 
-// The transport can also supply another http.Client implementation.
-pub fn serve_worker(args: Vec<str>) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock } {
-    let .Some(cfg) = options(args) else { return 2 }
-    serve(cfg)
+// Explicit operator opt-in. The model endpoint is independent of download policy.
+pub fn serve_worker(args: Vec<str>) -> u8 needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let directory = ""
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--quarantine" {
+            i += 1
+            if i == args.len() || args[i].is_empty() { return 2 }
+            directory = args[i].clone()
+        } else { rest.push(args[i].clone()) }
+        i += 1
+    }
+    let .Some(cfg) = options(rest) else { return 2 }
+    cfg.directory = move directory
+    worker_loop(cfg)
 }
 
 // Keep the wire protocol and model-specific decoder behind this boundary.

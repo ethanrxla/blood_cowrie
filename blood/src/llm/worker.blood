@@ -5,8 +5,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let pool = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
             .with_max_conns_per_host(1).with_max_idle_per_host(1)
-        provide { http.DnsLookup, http.Client.Reactor(pool) } {
-            cowrie.serve_worker(std.os.args())
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: false }), http.Call.FromClient } {
+            provide { http.Client.Reactor(pool) } {
+                cowrie.serve_worker(std.os.args())
+            }
         }
     }
 }

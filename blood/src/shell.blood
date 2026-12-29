@@ -3,6 +3,11 @@ namespace cowrie
 
 priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    now_ns: i64 = 0
+    login_ns: i64 = 0
+    delay_ms: u64 = 0
+    shell_pid: u64 = 28104
+    next_pid: u64 = 28105
     pending: Option<Download> = .None
     artifact: str = ""
     user: Identity = Identity {}
@@ -95,6 +100,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             s.pending = download_request(words)
             .Some(error_reply("$cmd: transfer failed", 1))
         }
+        "cd" if n == 1 => vfs_command(mut s.fs, ["cd", s.user.home.clone()], input)
         "echo" => .Some(echo_command(words))
         "cat" => .Some(cat_command(s.fs, words, input))
         "wc" => .Some(wc_command(s.fs, words, input))
@@ -113,7 +119,11 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             }
             .Some(Reply { text: input.clone() })
         }
-        "ps" if n == 2 && words[1] == "-e" => .Some(Reply { text: image_command("ps -e") ?? "    PID TTY          TIME CMD\n      1 ?        00:00:00 systemd\n" })
+        "ps" => .Some(process_list(s, words))
+        "date" => .Some(date_command(s, words))
+        "sleep" => .Some(sleep_command(mut s, words))
+        "w" | "who" => .Some(login_display(s, cmd))
+        "clear" | "reset" => .Some(Reply {})
         _ => system_command(mut s, words, input)
     }
 }
@@ -134,6 +144,8 @@ priv fn assign_vars(mut s: Session, words: Vec<str>, start: u64) -> Reply {
 priv fn variable(s: Session, key: str) -> str {
     for v in s.vars { if v.path == key { return v.data.clone() } }
     match key {
+        "$$" => "${s.shell_pid}",
+        "PPID" => "${s.shell_pid - 1}",
         "?" => "${s.status}",
         "HOME" => s.user.home.clone(),
         "USER" | "LOGNAME" => s.user.name.clone(),
@@ -183,6 +195,7 @@ priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
 }
 
 priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+    session.delay_ms = 0
     if !session.prompt.step.is_empty() {
         let r = if line.len() > LINE_LIMIT { abort_prompt(mut session) } else { answer(mut session, line) }
         session.status = r.status
@@ -236,9 +249,12 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                 values.push(move value)
             }
             let words: Vec<str> = []
-            for w in st.words {
+            for index in 0..st.words.len() {
+                let w = st.words[index]
                 let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
-                if w.len() == 2 && w.byte(0) == 1 {
+                if st.globs.contains(index) {
+                    if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                } else if w.len() == 2 && w.byte(0) == 1 {
                     for field in std.text.split_whitespace(value) { words.push(field.clone()) }
                 } else { words.push(move value) }
                 if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
@@ -248,6 +264,8 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
             let read = if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
+            if session.next_pid >= 4194303 { session.next_pid = session.shell_pid + 1 }
+            session.next_pid += 1
             let r = if read.status != 0 { read } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
                 .None => {

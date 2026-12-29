@@ -9,10 +9,12 @@ priv const VFS_OUTPUT: u64 = 32768
 
 priv struct VFile { path: str, data: str }
 priv struct Vfs {
+    modes: Vec<VFile> = []
+    stamp: str = "Jun 12  2024"
     removed: Vec<str> = []
     previous: str = ""
     cwd: str = "/home/guest"
-    dirs: Vec<str> = ["/", "/bin", "/dev", "/etc", "/home", "/home/guest", "/tmp", "/usr", "/var"]
+    dirs: Vec<str> = ["/", "/bin", "/dev", "/etc", "/home", "/home/guest", "/root", "/tmp", "/usr", "/var"]
     files: Vec<VFile> = [
         VFile { path: "/dev/null", data: "" },
         VFile { path: "/etc/hostname", data: "lab\n" },
@@ -273,6 +275,7 @@ priv fn vfs_change(mut fs: Vfs, cmd: str, path: str, flag: bool) -> Reply {
         for f in fs.files { if f.path.starts_with(prefix) { return vfs_error(cmd, path, "Directory not empty") } }
         if !is_dir(fs, path) { return vfs_error(cmd, path, "No such directory") }
         fs.dirs.retain(|dir| dir != path)
+        fs.modes.retain(|item| item.path != path)
     } else {
         let i = vfs_index(fs, path)
         if is_dir(fs, path) { return vfs_error(cmd, path, "Is a directory") }
@@ -287,6 +290,7 @@ priv fn vfs_change(mut fs: Vfs, cmd: str, path: str, flag: bool) -> Reply {
                 fs.removed.push(path.clone())
             }
         }
+        fs.modes.retain(|item| item.path != path)
         if i < fs.files.len() { let _ = fs.files.swap_remove(i) ?? return vfs_error(cmd, path, "No such file") }
     }
     Reply {}
@@ -311,15 +315,8 @@ priv fn vfs_command(mut fs: Vfs, words: Vec<str>, stdin: str) -> Option<Reply> {
             if back { return .Some(Reply { text: "${fs.cwd}\n" }) }
             .Some(Reply {})
         }
-        "ls" => {
-            let dir = fs.cwd.clone()
-            let hidden = false
-            for i in 1..words.len() {
-                if words[i].starts_with("-") { hidden = hidden || words[i].contains("a") }
-                else { dir = vfs_path(fs.cwd, words[i]) }
-            }
-            .Some(vfs_listing(fs, dir, hidden))
-        }
+        "ls" => .Some(list_command(fs, words))
+        "chmod" => .Some(change_mode(mut fs, words))
         "cat" | "head" | "tail" => .Some(vfs_read(fs, words, stdin))
         "cp" | "mv" => .Some(vfs_copy(mut fs, words))
         "touch" | "mkdir" | "rm" | "rmdir" => {

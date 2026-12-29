@@ -66,21 +66,12 @@ priv fn quarantine(dir: str, data: Vec<u8>, limit: u64) -> Option<str> needs { s
     .Some(name)
 }
 
-priv fn fetch_http(url: str, cap: u64) -> Option<Vec<u8>> needs { http.Client } {
+priv fn fetch_http(url: str, cap: u64) -> Option<Vec<u8>> needs { http.Call } {
     let req = http.ClientRequest.get(url).with_max_response_bytes(cap)
         .with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 5000, total_ms: 15000, idle_ms: 5000 })
-    let opened = http.Client.open(req) ?? return .None
-    let (status, _, handle) = http.OpenedResponse.into_parts(move opened)
-    defer http.Client.close_body_quiet(move handle)
-    if status < 200 || status >= 300 { return .None }
-    let data: Vec<u8> = []
-    while true {
-        let chunk = http.Client.read_body(mut handle, 8192) ?? return .None
-        if data.len() + chunk.data.len() > cap || (chunk.data.is_empty() && !chunk.done) { return .None }
-        for b in chunk.data { data.push(b) }
-        if chunk.done { break }
-    }
-    .Some(data)
+    let response = http.Call.execute(req) ?? return .None
+    if !response.is_ok() || response.body.len() > cap { return .None }
+    .Some(response.body.clone())
 }
 
 priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
@@ -129,7 +120,7 @@ priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net
 // Consume the pending request exactly once. The model's loopback client must
 // never service a user-selected URL.
 priv fn finish_download(mut s: Session, dir: str, limit: u64) -> Reply
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Call } {
     let d = s.pending.clone() ?? return Reply { status: 1 }
     s.pending = .None
     s.status = 1

@@ -27,3 +27,15 @@ test "transfers are explicit, single-use and never delegated to the model" {
     let assert .Some(t) = s.pending
     assert t.remote == "sample"
 }
+
+test "download client refuses private addresses even inside the model reactor" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pool = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: false }), http.Call.FromClient } {
+            provide { http.Client.Reactor(pool) } {
+                let result = try http.Call.execute(http.ClientRequest.get("http://127.0.0.1:2323/example"))
+                assert result is .Err(.Request { kind: .PrivateAddress, .. })
+            }
+        }
+    }
+}

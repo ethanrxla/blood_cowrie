@@ -4,6 +4,8 @@ import argparse
 import ast
 import json
 import pickle
+import stat
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +53,18 @@ def main():
         parser.error("use --output in a disposable tree for full images")
     dirs, contents, links = {}, {}, {}
 
+    metadata = {}
+
     def visit(path, node):
+        if path != "/":
+            parent, _, name = path.rpartition("/")
+            parent = parent.replace("/home/phil", "/home/guest") or "/"
+            if parent == "/home" and name == "phil":
+                name = "guest"
+            stamp = datetime.fromtimestamp(node[6], timezone.utc).strftime("%b %d  %Y")
+            metadata.setdefault(parent, []).append(
+                f"{name}\t{stat.filemode(node[5])}\t{node[2]}\t{node[3]}\t{node[4]}\t{stamp}")
+
         if node[1] == 1:
             names = []
             for child in node[7]:
@@ -99,8 +112,22 @@ def main():
     commands = {f.name: f.read_bytes().decode(errors="replace")
                 for f in sorted((DATA / "txtcmds").rglob("*")) if f.is_file()}
     processes = json.loads((DATA / "cmdoutput.json").read_bytes())["command"]["ps"]
-    commands["ps -e"] = "    PID TTY          TIME CMD\n" + "".join(
-        f"{row['PID']:7} {row.get('TTY', '?'):<8} 00:00:00 {row['COMMAND']}\n" for row in processes)
+    def process_time(row):
+        seconds = int(row.get("TIME", 0))
+        return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+
+    def comm(row):
+        return row["COMMAND"].split()[0].rsplit("/", 1)[-1].strip("[]")
+
+    commands["ps -e"] = "".join(
+        f"{r['PID']:7} {r.get('TTY', '?'):<8} {process_time(r)} {comm(r)}\n" for r in processes)
+    commands["ps -ef"] = "".join(
+        f"{r['USER']:<8} {r['PID']:7} {r.get('PPID', 0):7}  0 {r['START']:5} "
+        f"{r.get('TTY', '?'):<8} {process_time(r)} {r['COMMAND']}\n" for r in processes)
+    commands["ps aux"] = "".join(
+        f"{r['USER']:<8} {r['PID']:7} {r.get('CPU', 0):4.1f} {r.get('MEM', 0):4.1f} "
+        f"{r.get('VSZ', 0) // 1024:6} {r.get('RSS', 0) // 1024:5} {r.get('TTY', '?'):<8} "
+        f"{r['STAT']:<4} {r['START']:5} {process_time(r)[3:]:>6} {r['COMMAND']}\n" for r in processes)
     if not args.full:
         # Keep site-specific data and large generated tables out of Git.
         dirs = {k: v for k, v in dirs.items() if k in ("/", "/etc", "/proc", "/usr", "/var", "/home")}
@@ -177,6 +204,8 @@ def main():
     for name, data in (("image_dir", {k: "\n".join(sorted(v)) for k, v in dirs.items()}),
                        ("image_content", contents), ("image_link", links), ("image_command", commands)):
         out += table(name, data) + "\n"
+    out += table("image_metadata", {k: "\n".join(v) for k, v in metadata.items()
+                                   if args.full or k in {"/", "/home", "/home/guest"}}) + "\n"
     target = args.output or ROOT / "src/commands/image.blood"
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(out.encode())

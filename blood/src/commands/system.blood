@@ -117,8 +117,6 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "atrm" if n == 1 => .Some(Reply { text: image_command("at --help") ?? "", status: 1 })
         "atrm" => .Some(error_reply("at: unknown jobid: $arg", 1))
         "crontab" if arg == "-l" => .Some(Reply { text: "no crontab for guest\n" })
-        "sleep" if n == 1 => .Some(usage("sleep", "missing operand"))
-        "sleep" if arg == "0" => .Some(Reply {})
         "du" if n == 1 => .Some(Reply { text: "28K     .\n" })
         "wget" | "dget" if n == 1 => .Some(Reply { text: "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options.\n", status: 1 })
         "busybox" if n > 1 => {
