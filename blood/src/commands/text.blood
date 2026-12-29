@@ -162,3 +162,85 @@ priv fn print_format(w: Vec<str>) -> Reply {
     }
     Reply { text: out }
 }
+
+priv fn echo_command(w: Vec<str>) -> Reply {
+    let start: u64 = 1
+    let escapes = false
+    let newline = true
+    while start < w.len() && w[start].starts_with("-") && w[start].len() > 1 {
+        let flag = w[start]
+        let valid = true
+        for i in 1..flag.len() {
+            let c = flag.byte(i)
+            if c != 'n' && c != 'e' && c != 'E' { valid = false; break }
+        }
+        if !valid { break }
+        for i in 1..flag.len() {
+            if flag.byte(i) == 'n' { newline = false }
+            else { escapes = flag.byte(i) == 'e' }
+        }
+        start += 1
+    }
+    let out = ""
+    for j in start..w.len() {
+        if j > start { out.push(" ") }
+        let word = w[j]
+        let slash = false
+        for c in word.chars() {
+            if slash {
+                slash = false
+                match c {
+                    'n' => out.push("\n"),
+                    't' => out.push("\t"),
+                    'r' => out.push("\r"),
+                    'c' => return Reply { text: out },
+                    92 => out.push("\\"),
+                    _ => { out.push("\\"); std.text.push_scalar(mut out, c) }
+                }
+            } else if escapes && c == 92 { slash = true }
+            else { std.text.push_scalar(mut out, c) }
+        }
+        if slash { out.push("\\") }
+    }
+    if newline { out.push("\n") }
+    Reply { text: out }
+}
+
+priv fn cat_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let start: u64 = 1
+    let numbered = false
+    let nonblank = false
+    while start < w.len() && w[start].starts_with("-") && w[start] != "-" {
+        let flag = w[start]
+        if flag == "--" { start += 1; break }
+        if flag == "-n" || flag == "--number" { numbered = true }
+        else if flag == "-b" || flag == "--number-nonblank" { numbered = true; nonblank = true }
+        else if flag.starts_with("--") { return usage("cat", "unrecognized option '$flag'") }
+        else { return usage("cat", "invalid option -- '${flag[1..]}'") }
+        start += 1
+    }
+    let out = ""
+    let status: u8 = 0
+    let number: u64 = 0
+    let bol = true
+    for i in start..std.num.max(start + 1, w.len()) {
+        let name = if i == w.len() { "-" } else { w[i].clone() }
+        let r = vfs_read(fs, ["cat", name.clone()], input)
+        if r.status != 0 { status = 1 }
+        if !numbered || r.status != 0 { out.push(r.text) }
+        else {
+            for c in r.text.chars() {
+                if bol && (!nonblank || c != 10) {
+                    number += 1
+                    std.text.push_u64_pad_start(mut out, number, 6, std.text.Char(32))
+                    out.push("\t")
+                }
+                std.text.push_scalar(mut out, c)
+                bol = c == 10
+                if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+            }
+        }
+        if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+    }
+    Reply { text: out, status }
+}

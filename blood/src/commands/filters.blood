@@ -29,8 +29,9 @@ priv fn wc_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
             bytes = total_bytes
             chars = total_chars
         } else {
-            let data = if name.is_empty() || name == "-" { input.clone() }
-                else { file_data(fs, vfs_path(fs.cwd, name)) ?? return vfs_error("wc", name, "No such file or directory") }
+            let use_stdin = name.is_empty() || name == "-"
+            let file = if use_stdin { "" } else { file_data(fs, vfs_path(fs.cwd, name)) ?? return vfs_error("wc", name, "No such file or directory") }
+            let data = if use_stdin { input[..] } else { file[..] }
             bytes = data.len()
             for c in data.chars() {
                 chars += 1
@@ -80,11 +81,10 @@ priv fn transform(w: Vec<str>, input: str) -> Reply {
     let out = ""
     for c in input.chars() {
         let pos: u64 = 0
-        let found = false
-        for x in from.chars() {
-            if x == c { found = true; break }
+        let found = for x in from.chars() {
+            if x == c { break true }
             pos += 1
-        }
+        } else { false }
         if !found { std.text.push_scalar(mut out, c) }
         else if !remove {
             let last = c

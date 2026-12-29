@@ -51,3 +51,13 @@ test "system observations agree with the image" {
     let assert .Some(b) = dispatch(mut s, "busybox echo yes; nproc --ignore=999")
     assert b.text == "yes\n1\n"
 }
+
+test "cat diagnostics and echo escape handling follow Cowrie" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"echo -e 'a\nb' | cat -n")
+    assert r.text == "     1\ta\n     2\tb\n"
+    let assert .Some(m) = dispatch(mut s, r"cat nonExisting /etc/hostname; echo $?")
+    assert m.text == "cat: nonExisting: No such file or directory\nlab\n1\n"
+    let assert .Some(b) = dispatch(mut s, "cat -Z")
+    assert b.text == "cat: invalid option -- 'Z'\nTry 'cat --help' for more information.\n" && b.status == 1
+}

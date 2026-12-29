@@ -54,17 +54,8 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
                 else { return .Some(error_reply("uname: unsupported option", 1)) }
             .Some(Reply { text: "$value\n" })
         }
-        "echo" => {
-            let no_lf = n > 1 && words[1] == "-n"
-            let start: u64 = if no_lf { 2 } else { 1 }
-            let out = ""
-            for i in start..n {
-                if i > start { out.push(" ") }
-                out.push(words[i])
-            }
-            if !no_lf { out.push("\n") }
-            .Some(Reply { text: out })
-        }
+        "echo" => .Some(echo_command(words))
+        "cat" => .Some(cat_command(s.fs, words, input))
         "wc" => .Some(wc_command(s.fs, words, input))
         "tr" => .Some(transform(words, input))
         "cut" | "awk" => .Some(select_fields(s.fs, words, input))
@@ -114,14 +105,29 @@ priv fn variable(s: Session, key: str) -> str {
     }
 }
 
-// Control byte 1 cannot occur in input. Insert values once, never tokenize them.
+priv fn parameter(s: Session, token: str) -> str {
+    if token.byte(1) != 123 { return variable(s, token[1..]) }
+    let expr = token[2..token.len()-1].clone()
+    if expr.starts_with("#") {
+        let value = variable(s, expr[1..])
+        let count: u64 = 0
+        for _ in value.chars() { count += 1 }
+        return "$count"
+    }
+    let parts = std.text.splitn(expr, ":-", 2)
+    let value = variable(s, parts[0])
+    if value.is_empty() && parts.len() == 2 { return parts[1].clone() }
+    value
+}
+
+// Markers 1 and 2 cannot occur in input. Insert values once, never tokenize as shell code.
 priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
     if values.is_empty() { return .Some(word.clone()) }
     let text = ""
     let start: u64 = 0
     let i: u64 = 0
     while i < word.len() {
-        if word.byte(i) == 1 {
+        if word.byte(i) == 1 || word.byte(i) == 2 {
             text.push(word[start..i])
             i += 1
             let index = word.byte(i).to_u64() - 1
@@ -172,13 +178,20 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                     let end = reply.text.len()
                     while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
                     value = reply.text[..end].clone()
-                } else { value = variable(session, token[1..]) }
+                } else { value = parameter(session, token) }
                 size += value.len()
                 if size > LINE_LIMIT { return .Some(error_reply("expansion limit", 2)) }
                 values.push(move value)
             }
             let words: Vec<str> = []
-            for w in st.words { words.push(expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))) }
+            for w in st.words {
+                let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
+                if w.len() == 2 && w.byte(0) == 1 {
+                    for field in std.text.split_whitespace(value) { words.push(field.clone()) }
+                } else { words.push(move value) }
+                if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
+            }
+            if words.is_empty() { words.push(":") }
             let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
             let read = if st.source.is_empty() { Reply { text: pipe.clone() } }
@@ -269,4 +282,14 @@ test "generated parser and canonical path invariants" {
         }
     }
     assert parsed > 0 && parsed < 880 && paths > 0 && paths < 880
+}
+
+test "Cowrie bashparse variable and quoting examples" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, r"X='a b'; echo ${X}x ${#X} ${EMPTY:-ok} ~/dir")
+    assert a.text == "a bx 3 ok /home/guest/dir\n"
+    let assert .Some(b) = dispatch(mut s, "printf '%s\\n' $$X $$EMPTY \"$$X\"")
+    assert b.text == "a\nb\na b\n"
+    let assert .Some(c) = dispatch(mut s, "echo \"a\\nb\"")
+    assert c.text == "a\\nb\n"
 }
