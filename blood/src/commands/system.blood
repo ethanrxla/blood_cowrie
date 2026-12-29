@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn cpu_count(fs: Vfs, w: Vec<str>) -> Reply {
+    let ignore: u64 = 0
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        if arg == "--all" { i += 1; continue }
+        let number = ""
+        if arg == "--ignore" {
+            i += 1
+            if i == w.len() { return usage("nproc", "option '--ignore' requires an argument") }
+            number = w[i].clone()
+        } else if arg.starts_with("--ignore=") { number = arg[9..].clone() }
+        else if arg.starts_with("--") { return usage("nproc", "unrecognized option '$arg'") }
+        else { return usage("nproc", "extra operand '$arg'") }
+        ignore = std.num.parse_u64(number) ?? return error_reply("nproc: invalid number: '$number'", 1)
+        i += 1
+    }
+    let data = file_data(fs, "/proc/cpuinfo") ?? ""
+    let count: u64 = 0
+    for line in data.lines() { if line.starts_with("processor") { count += 1 } }
+    let result = if count > ignore { count - ignore } else { 1 }
+    Reply { text: "$result\n" }
+}
+
+priv fn memory_stat(data: str, key: str) -> u64 {
+    for line in data.lines() {
+        if line.starts_with("$key:") {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() > 1 { return std.num.min(std.num.parse_u64(fields[1]) ?? 0, 1000000000000) }
+        }
+    }
+    0
+}
+
+priv fn memory_row(label: str, values: Vec<u64>, unit: u64) -> str {
+    let out = label.clone()
+    for i in 0..values.len() {
+        if i > 0 { out.push(" ") }
+        std.text.push_u64_pad_start(mut out, values[i] * 1024 / unit, 11, std.text.Char(32))
+    }
+    out.push("\n")
+    out
+}
+
+priv fn free_command(fs: Vfs, w: Vec<str>) -> Reply {
+    let data = file_data(fs, "/proc/meminfo") ?? return error_reply("free: Memory information file /proc/meminfo does not exist", 1)
+    let unit: u64 = 1024
+    for i in 1..w.len() {
+        unit = match w[i] { "-b" => 1, "-m" => 1048576, "-g" => 1073741824, _ => 1024 }
+    }
+    let total = memory_stat(data, "MemTotal")
+    let free = std.num.min(total, memory_stat(data, "MemFree"))
+    let avail = memory_stat(data, "MemAvailable")
+    if avail == 0 || avail > total { avail = free }
+    let cache = memory_stat(data, "Buffers") + memory_stat(data, "Cached") + memory_stat(data, "SReclaimable")
+    let swap = memory_stat(data, "SwapTotal")
+    let unused = std.num.min(swap, memory_stat(data, "SwapFree"))
+    let out = "               total        used        free      shared  buff/cache   available\n"
+    out.push(memory_row("Mem:     ", [total, total-avail, free, memory_stat(data, "Shmem"), cache, avail], unit))
+    out.push(memory_row("Swap:    ", [swap, swap-unused, unused], unit))
+    Reply { text: out }
+}
+
+priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply> {
+    let cmd = w[0]
+    let n = w.len()
+    let arg = if n > 1 { w[1].clone() } else { "" }
+    match cmd {
+        "free" => .Some(free_command(s.fs, w))
+        "nproc" => .Some(cpu_count(s.fs, w))
+        "git" if arg == "--version" => .Some(Reply { text: "git version 2.34.1\n" })
+        "git" if arg == "clone" && n == 2 => .Some(Reply { text: "fatal: You must specify a repository to clone.\n" })
+        "python" if arg == "-V" || arg == "--version" => .Some(Reply { text: "Python 2.7.11+\n" })
+        "php" if arg == "-v" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-v" { "php --version" } else { "php --help" }) ?? "" })
+        "su" if arg == "--version" => .Some(Reply { text: "su from util-linux 2.38.1\n" })
+        "atq" if n == 1 => .Some(Reply {})
+        "atrm" if n == 1 => .Some(Reply { text: image_command("at --help") ?? "", status: 1 })
+        "atrm" => .Some(error_reply("at: unknown jobid: $arg", 1))
+        "crontab" if arg == "-l" => .Some(Reply { text: "no crontab for guest\n" })
+        "sleep" if n == 1 => .Some(usage("sleep", "missing operand"))
+        "sleep" if arg == "0" => .Some(Reply {})
+        "du" if n == 1 => .Some(Reply { text: "28K     .\n" })
+        "wget" | "dget" if n == 1 => .Some(Reply { text: "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options.\n", status: 1 })
+        "busybox" if n > 1 => {
+            let args = w.slice(1, n)
+            if arg == "busybox" || arg.contains("/") { return .Some(error_reply("$arg: applet not found", 1)) }
+            .Some(builtin(mut s, args, input) ?? error_reply("$arg: applet not found", 1))
+        }
+        _ => {
+            if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }
+            shell_commands(mut s, w, input)
+        }
+    }
+}

@@ -28,3 +28,26 @@ test "Cowrie test, environment, executable names and fixture options" {
     let assert .Some(x) = dispatch(mut s, "command -v cd; which cat; [ -f /etc/passwd ]")
     assert x.text == "cd\n/usr/bin/cat\n" && x.status == 0
 }
+
+test "file and pipe field selection and Unicode counts" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"echo 'one:two' | cut -d: -f2 | tr a-z A-Z")
+    assert r.text == "TWO\n"
+    let assert .Some(a) = dispatch(mut s, r"echo a b | awk '{print $2}'")
+    assert a.text == "b\n"
+    let assert .Some(c) = dispatch(mut s, "echo é > text; wc -m text; wc -c < text")
+    assert c.text == "2 text\n3\n"
+}
+
+test "system observations agree with the image" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, "nproc; grep -c processor /proc/cpuinfo")
+    let counts = r.text.lines()
+    assert counts.len() == 2 && counts[0] == counts[1]
+    let assert .Some(q) = dispatch(mut s, "free -m")
+    assert q.text.contains("Mem:") && q.text.contains("Swap:")
+    let assert .Some(p) = dispatch(mut s, "grep guest /etc/passwd")
+    assert p.text.contains("/home/guest")
+    let assert .Some(b) = dispatch(mut s, "busybox echo yes; nproc --ignore=999")
+    assert b.text == "yes\n1\n"
+}

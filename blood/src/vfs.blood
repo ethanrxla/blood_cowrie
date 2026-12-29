@@ -93,7 +93,7 @@ priv fn file_data(fs: Vfs, path: str) -> Option<str> {
     if i < fs.files.len() { return .Some(fs.files[i].data.clone()) }
     if path.is_empty() || fs.removed.contains(path) || path == "/etc/shadow" { return .None }
     let actual = image_path(path)
-    if actual.is_empty() { return .None }
+    if actual.is_empty() || actual == "/etc/shadow" { return .None }
     if image_content(actual) is .Some(data) { return .Some(data) }
     let names = image_dir(vfs_parent(actual)) ?? return .None
     if names.lines().contains(vfs_name(actual)) && image_dir(actual).is_none() { return .Some("") }
@@ -163,9 +163,10 @@ priv fn vfs_listing(fs: Vfs, dir: str, hidden: bool) -> Reply {
             if hidden || !name.starts_with(".") { names.push(name) }
         }
     }
+    let overlay = names.clone()
     if image_dir(image_path(dir)) is .Some(entries) {
         for name in entries.lines() {
-            if !name.is_empty() && (hidden || !name.starts_with(".")) && !names.contains(name) &&
+            if !name.is_empty() && (hidden || !name.starts_with(".")) && !overlay.contains(name) &&
                 !fs.removed.contains(vfs_path(dir, name)) { names.push(name.clone()) }
         }
     }
@@ -235,7 +236,8 @@ priv fn vfs_read(fs: Vfs, words: Vec<str>, stdin: str) -> Reply {
             vfs_append_read(mut data, stdin, count, cmd)
         } else {
             let path = vfs_path(fs.cwd, name)
-            if is_dir(fs, path) { return vfs_error(cmd, path, "Is a directory") }
+            if is_dir(fs, path) { return vfs_error(cmd, name, "Is a directory") }
+            if path == "/etc/shadow" { return vfs_error(cmd, name, "Permission denied") }
             let body = file_data(fs, path) ?? return vfs_error(cmd, name, "No such file or directory")
             vfs_append_read(mut data, body, count, cmd)
         }

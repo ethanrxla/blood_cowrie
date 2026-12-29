@@ -65,16 +65,9 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             if !no_lf { out.push("\n") }
             .Some(Reply { text: out })
         }
-        "wc" if n == 2 => {
-            let count = if words[1] == "-c" { input.len() }
-                else if words[1] == "-l" {
-                    let lines: u64 = 0
-                    for i in 0..input.len() { if input.byte(i) == 10 { lines += 1 } }
-                    lines
-                } else if words[1] == "-w" { std.text.split_whitespace(input).len() }
-                else { return .Some(error_reply("wc: unsupported option", 1)) }
-            .Some(Reply { text: "$count\n" })
-        }
+        "wc" => .Some(wc_command(s.fs, words, input))
+        "tr" => .Some(transform(words, input))
+        "cut" | "awk" => .Some(select_fields(s.fs, words, input))
         "grep" | "uniq" | "sort" | "base64" => .Some(line_filter(s.fs, words, input))
         "printf" => .Some(print_format(words))
         "basename" | "dirname" => .Some(path_command(words))
@@ -89,10 +82,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             .Some(Reply { text: input.clone() })
         }
         "ps" if n == 2 && words[1] == "-e" => .Some(Reply { text: image_command("ps -e") ?? "    PID TTY          TIME CMD\n      1 ?        00:00:00 systemd\n" })
-        _ => {
-            if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }
-            shell_commands(mut s, words, input)
-        }
+        _ => system_command(mut s, words, input)
     }
 }
 

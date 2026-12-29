@@ -65,6 +65,17 @@ def main():
 
     with (DATA / "fs.pickle").open("rb") as stream:
         visit("/", TreeReader(stream).load())
+    # Match the seed session identity across passwd, group and home entries.
+    for group in (dirs, contents, links):
+        for key in list(group):
+            if key == "/home/phil" or key.startswith("/home/phil/"):
+                group["/home/guest" + key[len("/home/phil"):]] = group.pop(key)
+    if "phil" in dirs.get("/home", []):
+        dirs["/home"].remove("phil")
+        dirs["/home"].append("guest")
+    for path in ("/etc/passwd", "/etc/group"):
+        if path in contents:
+            contents[path] = contents[path].replace("Phil California", "Guest").replace("phil", "guest")
     if args.honeyfs:
         if not args.full or not args.honeyfs.is_dir():
             parser.error("--honeyfs requires --full and a directory")
@@ -95,13 +106,39 @@ def main():
         commands = {k: v for k, v in commands.items() if k in ("nproc", "make", "nano", "vim", "vi", "sync", "getconf", "pico", "emacs", "locate")}
     # Only literal output constants, never import or execute command modules.
     for source in sorted((DATA.parent / "commands").glob("*.py")):
-        for node in ast.parse(source.read_text(encoding="utf8")).body:
+        tree = ast.parse(source.read_text(encoding="utf8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            option = {"help": "help", "message_help": "help", "show_help": "help",
+                      "do_help": "help", "uname_help": "help", "display_help": "help",
+                      "print_help_message": "help", "print_version": "version",
+                      "do_version": "version", "version": "version", "show_version": "version"}.get(fn.name)
+            if not option:
+                continue
+            # Keep only unconditional, literal writes or returns.
+            parts = []
+            for stmt in fn.body:
+                if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Constant):
+                    parts.append(stmt.value.value)
+                elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                    call = stmt.value
+                    if (isinstance(call.func, ast.Attribute) and call.func.attr == "write"
+                            and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)):
+                        parts.append(call.args[0].value)
+            if parts and all(isinstance(x, str) for x in parts):
+                text = "".join(parts)
+                if len(text) > 50 and not text.startswith("\\nCopyright"):
+                    commands[f"{source.stem} --{option}"] = text
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Assign) or not isinstance(node.targets[0], ast.Name):
                 continue
             if not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, str):
                 continue
             name = node.targets[0].id
-            if name in {"TRY_HELP", "FINGER_HELP"}:
+            if name == "USAGE" and source.stem in {"at", "ps", "sed", "top", "read"}:
+                commands[source.stem + " --help"] = node.value.value
+            if name in {"TRY_HELP", "FINGER_HELP", "APP_VERSION"}:
                 continue
             option = name.split("_")[-1]
             if option not in {"HELP", "VERSION"}:
