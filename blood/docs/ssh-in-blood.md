@@ -88,7 +88,7 @@ unsupported. Unknown fields in some sections are ignored.
   This stream covers a subset of Cowrie events.
 * output.tty_dir enables UML output records. Use an existing private directory.
   SSH records the rendered payload, including prompts, CRLF and model deltas.
-  Telnet records post-login prompts and local output. Stdio records local
+  Telnet records post-login prompts, local replies and streamed model output. Stdio records local
   replies. Input is excluded. Output can contain sensitive text. An abrupt
   process exit can omit a close record.
 * discord.enabled requires a private discord.spool directory. Sessions enqueue
@@ -100,7 +100,8 @@ unsupported. Unknown fields in some sections are ignored.
   There is no automatic scheduler, ordering guarantee or receipt cleanup.
 * llm.backend selects disabled or ollama. Set llm.model and llm.port for the
   loopback endpoint. --ollama and --port override these in stdio mode. SSH
-  uses the framed worker. Telnet currently dispatches local commands only.
+  and Telnet use the same command dispatcher, streaming model and fallback.
+  Telnet converts each output chunk to CRLF before sending and recording.
   The reactor streams incrementally. FinishModelBody drains up to two 4 KiB
   reads under the request deadlines after the decoder stops at a done record.
   This allows HTTP connection reuse without changing the shell decoder.

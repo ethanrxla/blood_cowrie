@@ -34,7 +34,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     if result is .Some(reply) {
         s.status = reply.status
         stop = reply.stop
-        tty_record(policy, 3, safe_text(reply.text))
+        if policy.protocol == "stdio" { tty_record(policy, 3, safe_text(reply.text)) }
         if !emit(mut out, safe_text(reply.text)) { return false }
     } else if config.model.is_empty() {
         s.status = 127
@@ -123,7 +123,6 @@ pub fn main() -> u8 {
         }
         if args.len() == 1 && args[0] == "--transport-events" { return transport_events(policy) }
         if args.len() == 1 && args[0] == "--upload" { return quarantine(policy) }
-        if args.len() == 1 && args[0] == "--telnet" { return telnet(policy) }
         if args.len() == 1 && args[0] == "--ssh-settings" {
             if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
             let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
@@ -136,14 +135,15 @@ pub fn main() -> u8 {
             if !policy.discord { return 2 }
             provide { http.DnsLookup, http.Client.Live } { return discord_sink(policy) }
         }
-        let .Some(cfg) = options(args, policy) else {
-            std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
-            return 2
-        }
         let transport = http.ClientReactorConfig.default()
         transport.allow_http = true
         transport.allow_private_ips = true
         provide { http.DnsLookup, http.Client.Reactor(transport), FinishModelBody } {
+            if args.len() == 1 && args[0] == "--telnet" { return telnet(policy) }
+            let .Some(cfg) = options(args, policy) else {
+                std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
+                return 2
+            }
             if policy.protocol != "ssh" { record_local(policy, "cowrie.session.connect", 0, 0) }
             tty_record(policy, 1, "")
             let status = serve(cfg, policy)

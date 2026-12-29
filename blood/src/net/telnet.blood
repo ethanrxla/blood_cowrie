@@ -33,8 +33,23 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
     0
 }
 
+// Only command stdout goes to the accepted socket. Diagnostics still use
+// the outer Stdio service. Echo negotiation and login stay outside this layer.
+priv layer TelnetOutput(fd: std.os.Fd, policy: LocalPolicy): std.sys.Stdio
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.bytes.to_str(bytes) ?? ""
+        let rendered = std.text.replace(text, "\n", "\r\n")
+        let data = std.bytes.Bytes.new()
+        data.push_str_range(rendered, 0, rendered.len())
+        std.sys.Net.send(fd, data.view_of())?
+        tty_record(policy, 3, rendered)
+    }
+    ..
+}
+
 priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    needs { http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let poll = std.sys.Poll.open() ?? return
     defer { std.sys.Poll.close(mut poll) ?? () }
     std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? return
@@ -42,6 +57,7 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
     let buf = std.bytes.Bytes.with_capacity(4096)
     let t = Terminal {}
     let session = Session {}
+    let .Some(config) = options([], policy) else { return }
     let login = ""
     let phase: u8 = 0
     let seq: u64 = 0
@@ -81,13 +97,11 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
             } else {
                 seq += 1
                 record_local(policy, "cowrie.command.input", seq, 0)
-                let reply = dispatch(mut session, line) ?? error_reply("command not found", 127)
-                session.status = reply.status
-                if reply.status != 0 { record_local(policy, "cowrie.command.failed", seq, reply.status) }
-                let rendered = std.text.replace(safe_text(reply.text), "\n", "\r\n")
-                if !telnet_send(fd, rendered) { return }
-                tty_record(policy, 3, rendered)
-                if reply.stop { return }
+                let more = provide { TelnetOutput(fd, policy) } {
+                    run_line(mut session, config, policy, line, false)
+                }
+                if session.status != 0 { record_local(policy, "cowrie.command.failed", seq, session.status) }
+                if !more { return }
             }
             deadline = std.sys.Clock.now() + policy.idle_seconds * 1000000000
             if !telnet_send(fd, "$ ") { return }
@@ -96,7 +110,7 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
     }
 }
 
-priv fn telnet(policy: LocalPolicy) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+priv fn telnet(policy: LocalPolicy) -> u8 needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     if !policy.telnet_enabled { return 2 }
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(policy.telnet_port), std.sys.ListenOptions {}) ?? return 2
     defer std.sys.Net.close_quiet(move listener)
