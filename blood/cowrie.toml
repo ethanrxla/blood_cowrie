@@ -9,6 +9,8 @@ tty_dir = ""
 [honeypot]
 hostname = "svr04"
 auth_class = "UserDB"
+auth_class_parameters = "2,5,10"
+auth_state = ""
 userdb = "etc/userdb.txt"
 idle_timeout = 180
 authentication_timeout = 120
@@ -28,5 +30,7 @@ address = "127.0.0.1"
 port = 2323
 [llm]
 backend = "disabled"
+model = ""
+port = 11434
 [discord]
 enabled = false

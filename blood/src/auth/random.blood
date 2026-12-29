@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Both lab listeners accept only one source address (IPv4 loopback).
+@derive(std.Json)
+priv struct RandomState {
+    required: u64 = 0
+    failed: Vec<str> = []
+    accepted: str = ""
+}
+
+priv fn random_attempt(mut state: RandomState, pair: str) -> bool {
+    if !state.accepted.is_empty() { return state.accepted == pair }
+    for prior in state.failed { if prior == pair { return false } }
+    if state.failed.len() + 1 >= state.required {
+        state.accepted = pair.clone()
+        return true
+    }
+    state.failed.push(pair.clone())
+    false
+}
+
+priv fn random_login(policy: LocalPolicy, a: Attempt) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    let path = policy.state_file
+    if path.is_empty() || a.user.len() > 128 || a.password.len() > 512 { return false }
+    let lock = std.sys.Fs.open("$path.lock", .Append) ?? return false
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .Exclusive) ?? return false
+    let state = RandomState {}
+    let present = std.sys.Fs.exists(path) ?? return false
+    if present {
+        let raw = std.sys.Fs.read_text(path) ?? return false
+        let .Ok(saved) = try std.json.decode<RandomState>(raw) else { return false }
+        state = saved.clone()
+    } else {
+        if policy.maximum < policy.minimum { return false }
+        let width = policy.maximum - policy.minimum + 1
+        if width == 0 { return false }
+        let roll = std.rand.below(std.rand.Bound(width)) ?? return false
+        state.required = policy.minimum + roll
+    }
+    let raw = std.json.encode(a)
+    let input = std.bytes.Bytes.new()
+    input.push_str_range(raw, 0, raw.len())
+    let pair = std.enc.hex_32(std.crypto.sha256(input.view_of()))
+    let allowed = random_attempt(mut state, pair)
+    let text = std.json.encode(state)
+    let data = std.bytes.Bytes.new()
+    data.push_str_range(text, 0, text.len())
+    std.sys.Fs.write_atomic(path, data.view_of()) ?? return false
+    allowed
+}
+
+priv fn check_login(policy: LocalPolicy, db: str, a: Attempt) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    if policy.random_auth { return random_login(policy, a) }
+    userdb_accept(db, a)
+}
+
+test "random auth counts distinct attempts and remembers the winner" {
+    let s = RandomState { required: 2 }
+    assert !random_attempt(mut s, "a")
+    assert !random_attempt(mut s, "a")
+    assert random_attempt(mut s, "b")
+    assert !random_attempt(mut s, "c")
+    assert random_attempt(mut s, "b")
+}

@@ -44,6 +44,15 @@ with tempfile.TemporaryDirectory() as directory:
         records.append((op, direction, raw[24:24+size]))
         raw = raw[24+size:]
     assert records == [(1, 0, b""), (3, 2, b"/home/guest\n"), (2, 0, b"")], records
+    state = Path(directory) / "state.json"
+    profile.write_text(sample.replace('"UserDB"', '"AuthRandom"').replace('"2,5,10"', '"2,2,10"')
+                       .replace('auth_state = ""', f'auth_state = "{state.as_posix()}"'))
+    for value, code in [("first", 1), ("first", 1), ("second", 0), ("third", 1), ("second", 0)]:
+        auth = subprocess.run([sys.argv[1], "--config", str(profile), "--auth"],
+                              input=json.dumps(dict(user="guest", password=value)).encode(),
+                              capture_output=True, timeout=5)
+        assert auth.returncode == code, (code, auth)
+    assert "second" not in state.read_text()
     profile.write_text(sample.replace("4096", "4097"))
     invalid = run(profile, b"pwd\n")
     assert invalid.returncode == 2 and not invalid.stdout

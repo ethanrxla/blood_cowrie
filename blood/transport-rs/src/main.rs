@@ -39,6 +39,7 @@ struct Worker {
 }
 struct Bridge {
     engine: Arc<Engine>,
+    events: tokio::process::ChildStdin,
     ready: Option<oneshot::Sender<()>>,
     worker: Option<Worker>,
     stream: Option<Channel<Msg>>,
@@ -150,6 +151,22 @@ impl server::Handler for Bridge {
         }
         self.login(user, std::str::from_utf8(&answer)?).await
     }
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        _: Channel<Msg>,
+        _: &str,
+        _: u32,
+        _: &str,
+        _: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<()> {
+        reply
+            .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+            .await;
+        self.events.write_all(b"D").await?;
+        Ok(())
+    }
     async fn channel_open_session(
         &mut self,
         c: Channel<Msg>,
@@ -174,6 +191,7 @@ impl server::Handler for Bridge {
         _: &[(Pty, u32)],
         s: &mut Session,
     ) -> Result<()> {
+        self.events.write_all(b"W").await?;
         self.pty = true;
         s.channel_success(id)?;
         Ok(())
@@ -187,6 +205,7 @@ impl server::Handler for Bridge {
         _: u32,
         s: &mut Session,
     ) -> Result<()> {
+        self.events.write_all(b"W").await?;
         s.channel_success(id)?;
         Ok(())
     }
@@ -197,6 +216,7 @@ impl server::Handler for Bridge {
         _: &str,
         s: &mut Session,
     ) -> Result<()> {
+        self.events.write_all(b"E").await?;
         s.channel_success(id)?;
         Ok(())
     }
@@ -343,6 +363,8 @@ async fn main() -> Result<()> {
         &mut rand::rng(),
         russh::keys::Algorithm::Ed25519,
     )?);
+    // OpenSSH starts with a method-discovery request, not a password attempt.
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.inactivity_timeout = Some(Duration::from_secs(idle));
     let config = Arc::new(config);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port as u16)).await?;
@@ -354,13 +376,20 @@ async fn main() -> Result<()> {
             continue;
         };
         let (tx, rx) = oneshot::channel();
+        let connection = Arc::new(Engine {
+            cap: cap as usize,
+            seconds,
+            session: rand::random(),
+            ..(*engine).clone()
+        });
+        let mut logger = connection.spawn("--transport-events")?;
+        let events = logger.stdin.take().unwrap();
+        tokio::spawn(async move {
+            let _ = logger.wait().await;
+        });
         let handler = Bridge {
-            engine: Arc::new(Engine {
-                cap: cap as usize,
-                seconds,
-                session: rand::random(),
-                ..(*engine).clone()
-            }),
+            engine: connection,
+            events,
             ready: Some(tx),
             stream: None,
             transfer: false,

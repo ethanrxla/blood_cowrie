@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
@@ -37,6 +38,8 @@ with tempfile.TemporaryDirectory() as folder:
                     "-o", "NumberOfPasswordPrompts=1", "-o", "PreferredAuthentications="+method,
                     *args], input=payload, capture_output=True, env=env, timeout=12)
             assert ssh("password", "other@127.0.0.1", "pwd").returncode == 255
+            denied = ssh("password", "-W", f"127.0.0.1:{port}", "guest@127.0.0.1")
+            assert denied.returncode != 0
             elapsed = []
             for method in ["password"] * 5 + ["keyboard-interactive"]:
                 start = time.perf_counter()
@@ -55,16 +58,40 @@ with tempfile.TemporaryDirectory() as folder:
                     cwd=root, capture_output=True, env=env, timeout=15)
                 assert (quarantine / hashlib.sha256(payload).hexdigest()).read_bytes() == payload
                 assert result.returncode == 0, result
+            prompts = []
+            for _ in range(5):
+                start = time.perf_counter()
+                with subprocess.Popen([client, "-F", "/dev/null", "-T", "-p", str(port),
+                     "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+(root/"hosts").as_posix(),
+                     "-o", "PreferredAuthentications=password", "guest@127.0.0.1"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as shell:
+                    timer = threading.Timer(10, shell.kill)
+                    timer.start()
+                    try:
+                        assert shell.stdout.read(2) == b"$ "
+                        prompts.append((time.perf_counter()-start)*1000)
+                        shell.communicate(b"exit\n", timeout=5)
+                    finally:
+                        timer.cancel()
+            print("SSH launch to prompt median ms", statistics.median(prompts))
+            print("serial exec connections/s", 5000 / sum(elapsed[:5]))
+            if os.name == "nt":
+                rss = subprocess.check_output(["powershell", "-NoProfile", "-Command",
+                    f"(Get-Process -Id {bridge.pid}).WorkingSet64"])
+                print("bridge working set bytes", int(rss))
             print("password SSH process through pwd median ms", statistics.median(elapsed[:5]))
         finally:
+            time.sleep(0.3)
             bridge.terminate()
             bridge.wait(timeout=5)
             audit.seek(0)
             events = audit.read()
             assert "fixture" not in events
             rows = [json.loads(line) for line in events.splitlines()]
+            assert any(r["eventid"] == "cowrie.direct-tcpip.request" for r in rows)
             assert all(r["protocol"] == "ssh" for r in rows)
-            assert {r["session"] for r in rows if r["eventid"] in ("cowrie.session.closed", "cowrie.session.file_upload")} == {
-                r["session"] for r in rows if r["eventid"] == "cowrie.login.success"}
+            assert {r["session"] for r in rows if r["eventid"] == "cowrie.session.closed"} == {
+                r["session"] for r in rows if r["eventid"] == "cowrie.session.connect"}
+            assert sum(r["eventid"] == "cowrie.session.file_upload" for r in rows) == 2
             assert "cowrie.session.closed" in events
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events

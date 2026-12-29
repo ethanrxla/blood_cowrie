@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-priv fn options(args: Vec<str>) -> Option<Config> {
-    let cfg = Config {}
+priv fn options(args: Vec<str>, policy: LocalPolicy) -> Option<Config> {
+    let cfg = Config { port: policy.model_port }
+    if policy.ollama { cfg.model = policy.model.clone() }
     let i: u64 = 0
     while i < args.len() {
         match args[i] {
@@ -16,7 +17,7 @@ priv fn options(args: Vec<str>) -> Option<Config> {
                 i += 1
                 let p: Option<u16> = try std.num.parse_u16(args[i])
                 cfg.port = p ?? return .None
-                if cfg.port == 0 { return .None }
+                if !model_port_allowed(cfg.port) { return .None }
             }
             _ => return .None,
         }
@@ -113,10 +114,11 @@ pub fn main() -> u8 {
             policy.session = id.clone()
             policy.protocol = "ssh"
         }
+        if args.len() == 1 && args[0] == "--transport-events" { return transport_events(policy) }
         if args.len() == 1 && args[0] == "--upload" { return quarantine(policy) }
         if args.len() == 1 && args[0] == "--telnet" { return telnet(policy) }
         if args.len() == 1 && args[0] == "--ssh-settings" {
-            if !policy.ssh_enabled || policy.userdb.is_empty() { return 2 }
+            if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
             let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
             std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds}\n") ?? return 2
             return 0
@@ -126,7 +128,7 @@ pub fn main() -> u8 {
             if !policy.discord { return 2 }
             provide { http.DnsLookup, http.Client.Live } { return discord_sink() }
         }
-        let .Some(cfg) = options(args) else {
+        let .Some(cfg) = options(args, policy) else {
             std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
             return 2
         }
@@ -134,11 +136,11 @@ pub fn main() -> u8 {
         transport.allow_http = true
         transport.allow_private_ips = true
         provide { http.DnsLookup, http.Client.Reactor(transport) } {
-            record_local(policy, "cowrie.session.connect", 0, 0)
+            if policy.protocol != "ssh" { record_local(policy, "cowrie.session.connect", 0, 0) }
             tty_record(policy, 1, "")
             let status = serve(cfg, policy)
             tty_record(policy, 2, "")
-            record_local(policy, "cowrie.session.closed", 0, status)
+            if policy.protocol != "ssh" { record_local(policy, "cowrie.session.closed", 0, status) }
             status
         }
     }
