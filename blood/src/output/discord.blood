@@ -4,9 +4,31 @@ namespace cowrie
 @derive(std.Json)
 priv struct Notification { content: str }
 
+// Minimize data at rest as well as on the wire.
+@derive(std.Json)
+priv struct QueuedAlert {
+    eventid: str
+    session: str
+    sequence: u64
+    status: u8
+}
+
+priv fn queue_fields(event: LocalEvent) -> QueuedAlert {
+    QueuedAlert { eventid: event.eventid.clone(), session: event.session.clone(),
+        sequence: event.sequence, status: event.status }
+}
+
+priv fn parse_alert(line: str) -> Option<QueuedAlert> {
+    let decoded = try std.json.decode<QueuedAlert>(line)
+    if decoded is .Ok(alert) { return .Some(alert.clone()) }
+    // Receipts queued before the schema change used complete local events.
+    let .Ok(event) = try std.json.decode<LocalEvent>(line) else { return .None }
+    .Some(queue_fields(event))
+}
+
 // Reconstruct from a fixed vocabulary. Never forward raw JSON or terminal data.
 priv fn alert_text(line: str) -> Option<str> {
-    let .Ok(e) = try std.json.decode<LocalEvent>(line) else { return .None }
+    let .Some(e) = parse_alert(line) else { return .None }
     let id = std.num.parse_u64(e.session) ?? return .None
     match e.eventid {
         "cowrie.log.open" | "cowrie.log.closed" |
@@ -42,15 +64,16 @@ priv fn discord_sink(policy: LocalPolicy) -> u8 needs { std.sys.Env, std.sys.Fs,
     defer { std.sys.Fs.close(move lock) ?? () }
     std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? return 1
     let files = std.sys.Fs.list(policy.spool) ?? return 1
+    let failed = false
     for file in files {
         if !file.name.ends_with(".pending") { continue }
         let path = "${policy.spool}/${file.name}"
-        let text = std.sys.Fs.read_text(path) ?? return 1
-        let .Some(msg) = alert_text(text) else { return 1 }
+        let text = std.sys.Fs.read_text(path) ?? { failed = true; continue }
+        let .Some(msg) = alert_text(text) else { failed = true; continue }
         if !post_alert(url, msg) { return 1 }
         std.sys.Fs.rename(path, "$path.sent") ?? return 1
     }
-    0
+    if failed { 1 } else { 0 }
 }
 
 test "alert fields are restricted to event IDs and numbers" {
@@ -58,6 +81,10 @@ test "alert fields are restricted to event IDs and numbers" {
         status: 1, protocol: "ignored", timestamp: "ignored" }
     let assert .Some(msg) = alert_text(std.json.encode(e))
     assert !msg.contains("ignored")
+    let compact = std.json.encode(queue_fields(e))
+    assert !compact.contains("ignored")
+    assert alert_text(compact) == .Some(msg)
+    assert alert_text("bad frame").is_none()
     e.eventid = "other"
     assert alert_text(std.json.encode(e)).is_none()
 }

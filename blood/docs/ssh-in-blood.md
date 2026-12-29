@@ -110,7 +110,10 @@ unsupported. Unknown fields in some sections are ignored.
   replies. Input is excluded. Output can contain sensitive text. An abrupt
   process exit can omit a close record.
 * discord.enabled requires a private discord.spool directory. Sessions enqueue
-  local JSON independently of json_stderr. The consumer sends only numeric
+  only session, event ID, sequence and status, independently of json_stderr.
+  The consumer also reads older full-event entries. Unreadable or malformed
+  entries remain pending and cause a nonzero exit after processing other files.
+  The consumer sends only numeric
   session ID, allowlisted event name, sequence and status. Run --discord with
   COWRIE_DISCORD_WEBHOOK set only for that process. A successful HTTP response
   renames a pending file to a sent receipt. On failure, rerun to retry. A crash

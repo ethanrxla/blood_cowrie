@@ -167,7 +167,8 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
         if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
         if policy.discord {
             let data = std.bytes.Bytes.new()
-            data.push_str_range(encoded, 0, encoded.len())
+            let compact = std.json.encode(queue_fields(event))
+            data.push_str_range(compact, 0, compact.len())
             let path = "${policy.spool}/${stamp.ns}-${policy.session}-$sequence-$eventid.pending"
             std.sys.Fs.write_atomic(path, data.view_of()) ?? {
                 std.sys.Stdio.eprintln("discord spool failed")

@@ -94,6 +94,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert run(profile, b"echo private-marker\n").returncode == 0
     pending = list(spool.glob("*.pending"))
     assert len(pending) == 3 and all("private-marker" not in f.read_text() for f in pending)
+    alerts = [json.loads(f.read_bytes()) for f in pending]
+    assert all(set(a) == {"session", "eventid", "sequence", "status"} for a in alerts)
+    assert {a["eventid"] for a in alerts} == {"cowrie.session.connect", "cowrie.command.input", "cowrie.session.closed"}
     offline = subprocess.run([sys.argv[1], "--config", str(profile), "--discord"],
                              env={k:v for k,v in os.environ.items() if k.upper() != "COWRIE_DISCORD_WEBHOOK"},
                              timeout=5)
