@@ -2,6 +2,16 @@
 namespace cowrie
 
 @derive(std.Json)
+priv struct ChannelMetadata {
+    dst_ip: str = ""
+    dst_port: u32 = 0
+    orig_ip: str = ""
+    orig_port: u32 = 0
+    name: str = ""
+    value: str = ""
+}
+
+@derive(std.Json)
 priv struct LocalEvent {
     eventid: str
     sequence: u64
@@ -20,7 +30,11 @@ priv struct LocalEvent {
     src_ip: str = ""
     src_port: u16 = 0
     dst_ip: str = ""
-    dst_port: u16 = 0
+    dst_port: u32 = 0
+    orig_ip: str = ""
+    orig_port: u32 = 0
+    name: str = ""
+    value: str = ""
     shasum: str = ""
     size: u64 = 0
     duration: u64 = 0
@@ -83,7 +97,17 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             option_name: policy.option_name.clone(), option_byte: policy.option_byte,
             command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
-            src_port: policy.peer_port, dst_port: policy.local_port }
+            src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
+        if eventid == "cowrie.direct-tcpip.request" {
+            event.dst_ip = policy.metadata.dst_ip.clone()
+            event.dst_port = policy.metadata.dst_port
+            event.orig_ip = policy.metadata.orig_ip.clone()
+            event.orig_port = policy.metadata.orig_port
+        }
+        if eventid == "cowrie.client.var" {
+            event.name = policy.metadata.name.clone()
+            event.value = policy.metadata.value.clone()
+        }
         if eventid == "cowrie.log.open" || eventid == "cowrie.log.closed" {
             event.ttylog = "${policy.session}.tty"
         }
@@ -158,6 +182,12 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
                             opened = true
                         }
                         tty_record(playback, 3, text)
+                    } else if writing == 'D' || writing == 'E' {
+                        let .Ok(meta) = try std.json.decode<ChannelMetadata>(raw) else { return 1 }
+                        let event = policy.clone()
+                        event.metadata = meta.clone()
+                        let id = if writing == 'D' { "cowrie.direct-tcpip.request" } else { "cowrie.client.var" }
+                        record_local(event, id, 0, 0)
                     } else if writing == 'K' {
                         if !raw.starts_with("SHA256:") || raw.len() > 96 { return 1 }
                         let event = policy.clone()
@@ -184,10 +214,8 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
                 }
                 continue
             }
-            if byte == 'K' || byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
+            if byte == 'D' || byte == 'E' || byte == 'K' || byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
             let name = match byte {
-                'D' => "cowrie.direct-tcpip.request",
-                'E' => "cowrie.client.var",
                 'S' => "cowrie.session.params",
                 _ => return 1,
             }

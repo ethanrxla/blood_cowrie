@@ -45,7 +45,7 @@ COWRIE_LOCAL_PORT come from the accepted socket. Diagnostics and optional JSON g
 | Mode | Input and result |
 | --- | --- |
 | --ssh-settings | Prints port, auth and idle seconds, upload bytes and seconds, total and per-IP limits and the playback flag. Two more lines give identification and host key path. A zero byte cap disables uploads. |
-| --transport-events | One pipe per connection. D, E and S denote denied forwarding, environment and session start. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. |
+| --transport-events | One pipe per connection. S denotes session start. D and E carry LF-terminated JSON for refused forwarding and environment requests. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. |
 | --auth | One JSON object with user and password via stdin, bounded to 4096 bytes. Exit 0 accepts, 1 rejects, 2 signals bad input or config. |
 | --frames | One LF-delimited command per line. JSON data frames carry text. The final end frame carries status, stop, source and timing. |
 | --upload | One complete binary payload via stdin. Exit 0 means Blood atomically wrote the SHA-256 named file. No remote path or mode is passed. |
@@ -125,8 +125,11 @@ unsupported. Unknown fields in some sections are ignored.
   Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line
   and backspace removes one UTF-8 scalar. Ctrl-D on an empty SSH line
   returns the most recent status to the client. Running commands are synchronous.
-  The simulated PTY acknowledges dimensions and env requests without applying
-  them. It uses a fixed prompt. The bridge uses russh negotiation order with
+  Forwarding is always refused. Its event separates claimed orig_ip and
+  orig_port from the socket peer. The requested destination is never resolved.
+  The simulated PTY acknowledges dimensions and environment requests without
+  applying them. Only bounded TERM, LANG, LC_ALL and LC_CTYPE tokens can
+  appear as environment values. Other values are replaced with [redacted]. It uses a fixed prompt. The bridge uses russh negotiation order with
   ML-KEM-768/X25519 and both sntrup761/X25519 names enabled alongside
   Curve25519. The OpenSSH fixture explicitly negotiates each supported name.
   The lab identification remains distinct from OpenSSH.

@@ -74,6 +74,9 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             denied = ssh("password", "-W", f"127.0.0.1:{port}", "guest@127.0.0.1")
             assert denied.returncode != 0
             assert Path(str(key) + ".pub").read_text().split()[1] in (root / "hosts").read_text()
+            settings = ssh("password", "-o", "SetEnv=LC_CTYPE=C TEST_MARKER=private-marker",
+                           "guest@127.0.0.1", "pwd")
+            assert settings.returncode == 0, settings
             supported = subprocess.check_output([client, "-Q", "kex"], text=True).splitlines()
             for algorithm in ("mlkem768x25519-sha256", "sntrup761x25519-sha512",
                               "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"):
@@ -142,7 +145,12 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             assert any(r["eventid"] == "cowrie.client.version" and r["version"].startswith("SSH-") for r in rows)
             assert any(r["eventid"] == "cowrie.session.params" and r["arch"] == "linux-x64-lsb" for r in rows)
             assert any(r["eventid"] == "cowrie.client.size" for r in rows)
-            assert any(r["eventid"] == "cowrie.direct-tcpip.request" for r in rows)
+            assert any(r["eventid"] == "cowrie.direct-tcpip.request" and r["dst_port"] == port
+                       and r["dst_ip"] == "127.0.0.1" and r["orig_ip"] for r in rows)
+            assert any(r["eventid"] == "cowrie.client.var" and r["name"] == "LC_CTYPE"
+                       and r["value"] == "C" for r in rows)
+            assert any(r["name"] == "TEST_MARKER" and r["value"] == "[redacted]" for r in rows)
+            assert "private-marker" not in events
             assert all(r["src_ip"] == "127.0.0.1" and r["src_port"] > 0 and r["dst_port"] == port for r in rows)
             for event in rows:
                 if event["eventid"] == "cowrie.session.file_upload":

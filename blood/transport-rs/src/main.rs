@@ -153,6 +153,18 @@ impl Bridge {
         Err("worker stopped".into())
     }
 }
+fn address_label(value: &str) -> &str {
+    if value.len() <= 253
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".:-_".contains(&c))
+    {
+        value
+    } else {
+        "[redacted]"
+    }
+}
+
 impl server::Handler for Bridge {
     type Error = Error;
     async fn auth_succeeded(&mut self, session: &mut Session) -> Result<()> {
@@ -201,17 +213,24 @@ impl server::Handler for Bridge {
     async fn channel_open_direct_tcpip(
         &mut self,
         _: Channel<Msg>,
-        _: &str,
-        _: u32,
-        _: &str,
-        _: u32,
+        destination: &str,
+        destination_port: u32,
+        origin: &str,
+        origin_port: u32,
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<()> {
         reply
             .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
             .await;
-        self.events.write_all(b"D").await?;
+        // No DNS or network operation. Claimed origin is never a peer identity.
+        let meta = serde_json::json!({
+            "dst_ip":address_label(destination), "dst_port":destination_port,
+            "orig_ip":address_label(origin), "orig_port":origin_port
+        });
+        self.events
+            .write_all(format!("D{meta}\n").as_bytes())
+            .await?;
         Ok(())
     }
     async fn channel_open_session(
@@ -263,11 +282,26 @@ impl server::Handler for Bridge {
     async fn env_request(
         &mut self,
         id: ChannelId,
-        _: &str,
-        _: &str,
+        name: &str,
+        value: &str,
         s: &mut Session,
     ) -> Result<()> {
-        self.events.write_all(b"E").await?;
+        // Never inherit the remote environment. Only terminal and locale
+        // settings have a value in the event, all others are redacted.
+        let valid_name =
+            name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let visible = matches!(name, "LANG" | "LC_ALL" | "LC_CTYPE" | "TERM")
+            && value.len() <= 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b));
+        let meta = serde_json::json!({
+            "name": if valid_name {name} else {"[redacted]"},
+            "value": if visible {value} else {"[redacted]"}
+        });
+        self.events
+            .write_all(format!("E{meta}\n").as_bytes())
+            .await?;
         s.channel_success(id)?;
         Ok(())
     }
