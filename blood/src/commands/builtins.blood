@@ -115,8 +115,6 @@ priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply>
             }
             .Some(Reply { text: out })
         }
-        "umask" if w.len() == 1 => .Some(Reply { text: "0022\n" })
-        "jobs" | "alias" if w.len() == 1 => .Some(Reply {})
         "read" if w.len() <= 2 => {
             if stdin.is_empty() { return .Some(Reply { status: 1 }) }
             let key = if w.len() == 2 { w[1].clone() } else { "REPLY" }

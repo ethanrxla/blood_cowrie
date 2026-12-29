@@ -116,7 +116,42 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "atq" if n == 1 => .Some(Reply {})
         "atrm" if n == 1 => .Some(Reply { text: image_command("at --help") ?? "", status: 1 })
         "atrm" => .Some(error_reply("at: unknown jobid: $arg", 1))
-        "crontab" if arg == "-l" => .Some(Reply { text: "no crontab for guest\n" })
+        "crontab" => {
+            let user = if n > 2 && arg == "-u" { w[2].clone() } else { s.user.name.clone() }
+            if w.contains("-e") { return .Some(Reply { text: "must be privileged to use -e\n" }) }
+            if w.contains("-l") || w.contains("-r") || w.contains("-i") { return .Some(Reply { text: "no crontab for $user\n" }) }
+            .Some(Reply {})
+        }
+        "service" => .Some(Reply {})
+        "chpasswd" => .Some(change_passwords(input))
+        "git" => .Some(git_command(mut s.fs, w))
+        "gcc" => .Some(compiler_command(mut s, w))
+        "shutdown" | "poweroff" | "halt" | "reboot" => .Some(power_command(mut s, w))
+        "apt" | "apt-get" | "yum" => .Some(package_command(s, w))
+        "ethtool" => {
+            let key = "help"
+            for x in w {
+                if x.starts_with("lo") { key = "lo" }
+                if x.starts_with("eth0") { key = "eth0" }
+                if x.starts_with("eth1") { key = "eth1" }
+            }
+            .Some(Reply { text: image_command("ethtool --$key") ?? "" })
+        }
+        "netstat" if arg == "-V" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-V" { "netstat --version" } else { "netstat --help" }) ?? "" })
+        "python" | "perl" => {
+            if arg == "-h" { return .Some(Reply { text: image_command("$cmd --help") ?? "" }) }
+            if n == 1 || arg.starts_with("-") || file_data(s.fs, vfs_path(s.fs.cwd, arg)).is_some() { return .Some(Reply {}) }
+            if cmd == "python" { return .Some(Reply { text: "python: can't open file '$arg': [Errno 2] No such file or directory\n" }) }
+            .Some(Reply { text: "Can't open perl script \"$arg\": No such file or directory\n" })
+        }
+        "php" => .Some(Reply {})
+        "chattr" => {
+            if n == 1 { return .Some(Reply { text: "Usage: chattr [-RVf] [-+=AacDdeijsSu] [-v version] files...\n" }) }
+            if n == 2 { return .Some(Reply { text: "Must use '-v', =, - or +'\n" }) }
+            let path = vfs_path(s.fs.cwd, w[2])
+            if is_dir(s.fs, path) || file_data(s.fs, path).is_some() { return .Some(Reply {}) }
+            .Some(Reply { text: "chattr: No such file or directory while trying to stat ${w[2]}\n" })
+        }
         "du" if n == 1 => .Some(Reply { text: "28K     .\n" })
         "wget" | "dget" if n == 1 => .Some(Reply { text: "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options.\n", status: 1 })
         "busybox" if n > 1 => {

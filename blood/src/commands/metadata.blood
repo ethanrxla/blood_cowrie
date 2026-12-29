@@ -103,7 +103,7 @@ priv fn list_command(fs: Vfs, w: Vec<str>) -> Reply {
         for name in rows.text.lines() {
             if listing && !all && (name == "." || name == "..") { continue }
             if long {
-                let path = if listing { vfs_path(base, name) } else { base.clone() }
+                let path = vfs_path(if listing { base } else { fs.cwd }, name)
                 let m = metadata(fs, path)
                 let size = std.num.min(std.num.parse_u64(m.size) ?? 0, 1000000000000)
                 if !m.mode.starts_with("l") { blocks += ((size + 4095) / 4096) * 4 }

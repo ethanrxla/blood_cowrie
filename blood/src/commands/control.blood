@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn opens_block(st: Stage) -> bool {
+    if !st.literal_head || st.words.is_empty() { return false }
+    match st.words[0] { "if" | "for" | "while" | "until" => true, _ => false }
+}
+
+priv fn clause(stages: Vec<Stage>, start: u64, end: u64) -> Vec<Stage> {
+    let items = stages.slice(start, end)
+    if items.is_empty() { return items }
+    let first = items[0].words.clone()
+    items[0].words = first.slice(1, first.len())
+    let globs: Vec<u64> = []
+    for i in items[0].globs { if i > 0 { globs.push(i-1) } }
+    items[0].globs = move globs
+    if items[0].words.is_empty() { return items.slice(1, items.len()) }
+    items
+}
+
+priv fn block_part(mut s: Session, stages: Vec<Stage>, depth: u64, mut result: Reply) -> bool {
+    if stages.is_empty() { return true }
+    let r = run_stages(mut s, stages, depth+1) ?? error_reply("${stages[0].words[0]}: command not found", 127)
+    s.pending = .None
+    if result.text.len() + r.text.len() > OUTPUT_LIMIT {
+        result = error_reply("output limit", 1)
+        return false
+    }
+    result.text.push(r.text)
+    result.status = r.status
+    result.stop = r.stop
+    s.status = r.status
+    !r.stop && s.signal.is_empty() && s.prompt.step.is_empty()
+}
+
+priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> Reply {
+    let head = stages[start]
+    let kind = head.words[0]
+    let branch = kind == "if"
+    let begin = if branch { "then" } else { "do" }
+    let closing = if branch { "fi" } else { "done" }
+    let n = stages.len()
+    let mid = n
+    let alt = n
+    let end = n
+    let nested: u64 = 0
+    for i in start+1..n {
+        let st = stages[i]
+        if !st.literal_head { continue }
+        let word = st.words[0]
+        if word == "fi" || word == "done" {
+            if nested > 0 { nested -= 1; continue }
+            if word == closing { end = i }
+            break
+        }
+        if nested == 0 && word == begin && mid == n { mid = i }
+        if nested == 0 && word == "else" && branch { alt = i }
+        if opens_block(st) { nested += 1 }
+        else if (word == "then" || word == "do" || word == "else") && st.words.len() > 1 {
+            let inner = clause(stages, i, i+1)
+            if opens_block(inner[0]) { nested += 1 }
+        }
+    }
+    if mid >= end || end == n || (alt != n && alt <= mid) || stages[end].words.len() != 1 {
+        return error_reply("bash: syntax error: unexpected end of file", 2)
+    }
+    let result = Reply {}
+    if start > 0 && !block_part(mut s, stages.slice(0, start), depth, mut result) { return result }
+    let body = clause(stages, mid, std.num.min(alt, end))
+    let test_part = clause(stages, start, mid)
+    if branch {
+        if !block_part(mut s, test_part, depth, mut result) { return result }
+        if result.status == 0 {
+            if !block_part(mut s, body, depth, mut result) { return result }
+        } else if alt < end {
+            if !block_part(mut s, clause(stages, alt, end), depth, mut result) { return result }
+        } else { result.status = 0 }
+    } else {
+        let entries: Vec<str> = []
+        if kind == "for" {
+            if head.words.len() < 2 || (head.words.len() > 2 && head.words[2] != "in") { return error_reply("bash: syntax error near for", 2) }
+            if head.words.len() == 2 { entries = s.positional.clone() }
+            else {
+                let values: Vec<str> = []
+                for token in head.substitutions {
+                    if token.starts_with(r"$(") || token.starts_with("`") { return error_reply("bash: unsupported list expansion", 2) }
+                    values.push(parameter(s, token))
+                }
+                for i in 3..head.words.len() {
+                    let item = expanded(head.words[i], values) ?? return error_reply("expansion limit", 2)
+                    if head.globs.contains(i) {
+                        if !expand_glob(s.fs, item, mut entries) { return error_reply("expansion limit", 2) }
+                    } else { entries.push(item.clone()) }
+                }
+            }
+        }
+        let last: u8 = 0
+        let index: u64 = 0
+        while true {
+            if s.budget == 0 { return error_reply("bash: command limit", 2) }
+            s.budget -= 1
+            if kind == "for" {
+                if index >= entries.len() { break }
+                let r = assign_vars(mut s, ["${head.words[1]}=${entries[index]}"], 0)
+                if r.status != 0 { return r }
+                index += 1
+            } else {
+                if !block_part(mut s, test_part, depth, mut result) { return result }
+                if s.budget == 0 { return error_reply("bash: command limit", 2) }
+                if (result.status == 0) == (kind == "until") { break }
+            }
+            s.loop_level += 1
+            let more = block_part(mut s, body, depth, mut result)
+            s.loop_level -= 1
+            last = result.status
+            let signal = s.signal.clone()
+            s.signal = ""
+            if signal == "break" { break }
+            if !more && signal != "continue" { return result }
+        }
+        result.status = last
+    }
+    s.status = result.status
+    if end + 1 < n { let _ = block_part(mut s, stages.slice(end+1, n), depth, mut result) }
+    result
+}
+
+test "bounded shell clauses evaluate the selected branch and loop state" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, r"for i in a b c; do echo $i; done; echo end")
+    assert a.text == "a\nb\nc\nend\n"
+    let assert .Some(b) = dispatch(mut s, "if false; then echo bad; else echo good; fi")
+    assert b.text == "good\n"
+    let assert .Some(c) = dispatch(mut s, r"n=0; while test $n -lt 3; do echo $n; n=$((n+1)); done")
+    assert c.text == "0\n1\n2\n"
+    let assert .Some(d) = dispatch(mut s, "while true; do break; done; ! false")
+    assert d.status == 0
+    let assert .Some(e) = dispatch(mut s, "while true; do true; done")
+    assert e.status == 2
+}

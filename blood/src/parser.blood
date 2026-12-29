@@ -6,6 +6,7 @@ priv const OUTPUT_LIMIT: u64 = 65536
 
 priv struct Stage {
     words: Vec<str> = []
+    literal_head: bool = true
     globs: Vec<u64> = []
     source: str = ""
     substitutions: Vec<str> = []
@@ -39,7 +40,8 @@ priv fn sub_end(line: str, start: u64, close: u8, depth: u64) -> Option<u64> {
         else if q == 0 && (c == 34 || c == 39) { q = c }
         else if q != 39 && c == 96 { i = sub_end(line, i + 1, 96, depth + 1) ?? return .None }
         else if q != 39 && c == 36 && i + 1 < line.len() && line.byte(i + 1) == 40 {
-            i = sub_end(line, i + 2, 41, depth + 1) ?? return .None
+            if i + 2 < line.len() && line.byte(i+2) == 40 { i = arithmetic_end(line, i+3) ?? return .None }
+            else { i = sub_end(line, i + 2, 41, depth + 1) ?? return .None }
         }
         i += 1
     }
@@ -82,11 +84,13 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                 dest = 62
             }
         } else if !end && (c == '"' || c == '\'') && (quote == 0 || c == quote) {
+            if part.words.is_empty() { part.literal_head = false }
             quote = if quote == 0 { c } else { 0 }
             started = true
         } else if c == '\\' && quote != '\'' {
             i += 1
             if i >= line.len() || line.byte(i) < 32 || line.byte(i) == 127 { return .None }
+            if part.words.is_empty() { part.literal_head = false }
             let escaped = line.byte(i)
             if quote == 34 && escaped != 36 && escaped != 96 && escaped != 34 && escaped != 92 {
                 word.push_byte(92)
@@ -101,7 +105,9 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
             started = true
         } else if quote != 39 && (c == 96 || c == 36) {
             let start = i
-            if c == 96 || (i + 1 < line.len() && line.byte(i + 1) == 40) {
+            if c == 36 && i + 2 < line.len() && line.byte(i+1) == 40 && line.byte(i+2) == 40 {
+                i = arithmetic_end(line, i+3) ?? return .None
+            } else if c == 96 || (i + 1 < line.len() && line.byte(i + 1) == 40) {
                 let a = if c == 96 { i + 1 } else { i + 2 }
                 i = sub_end(line, a, if c == 96 { 96 } else { 41 }, depth + 1) ?? return .None
                 if parse_depth(line[a..i], depth + 1).is_none() { return .None }

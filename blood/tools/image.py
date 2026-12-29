@@ -137,6 +137,19 @@ def main():
     # Only literal output constants, never import or execute command modules.
     for source in sorted((DATA.parent / "commands").glob("*.py")):
         tree = ast.parse(source.read_text(encoding="utf8"))
+        if source.stem == "enable":
+            value = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                         and node.targets[0].id == "BUILTINS")
+            commands["enable names"] = ast.literal_eval(value.func.value)
+        if source.stem == "sudo":
+            for node in tree.body:
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in {"sudo_shorthelp", "sudo_longhelp"}:
+                    text = ast.literal_eval(node.value.func.value.func.value)
+                    commands["sudo --help" if node.targets[0].id == "sudo_longhelp" else "sudo usage"] = text.strip() + "\n"
+        if source.stem == "base":
+            help_class = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Command_help")
+            commands["help"] = next(n.value for n in ast.walk(help_class)
+                                    if isinstance(n, ast.Constant) and isinstance(n.value, str) and "GNU bash" in n.value)
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef):
                 continue
@@ -149,17 +162,23 @@ def main():
                     except (ValueError, TypeError):
                         continue
                     if isinstance(literal, (list, tuple)) and all(isinstance(x, str) for x in literal):
-                        text = "\\n".join(literal) + "\\n"
+                        text = "\n".join(literal) + "\n"
                         flag = {"version": "--version", "status_all": "--status-all"}.get(fn.name, "--help")
                         commands[source.stem + " " + flag] = text
                     elif isinstance(literal, str) and literal.startswith("UnZip 6.00"):
                         commands["unzip"] = literal
                     elif isinstance(literal, str) and literal.startswith("Usage: service"):
-                        commands["service --help"] = literal + "\\n"
+                        commands["service --help"] = literal + "\n"
             option = {"lspci_out": "output", "print_usage_error": "help", "help": "help", "message_help": "help", "show_help": "help",
                       "do_help": "help", "uname_help": "help", "display_help": "help",
                       "print_help_message": "help", "print_version": "version",
                       "do_version": "version", "version": "version", "show_version": "version"}.get(fn.name)
+            if source.stem == "ethtool" and fn.name.startswith("do_ethtool_"):
+                option = fn.name[11:]
+            if source.stem in {"apt", "yum"} and fn.name in {"do_moo", "do_locked"}:
+                option = fn.name[3:]
+            if source.stem == "git" and fn.name in {"short_usage", "display_usage"}:
+                option = "usage" if fn.name == "short_usage" else "help"
             if not option:
                 continue
             # Keep only unconditional, literal writes or returns.
@@ -174,12 +193,12 @@ def main():
                         parts.append(call.args[0].value)
             if parts and all(isinstance(x, str) for x in parts):
                 text = "".join(parts)
-                if len(text) > 50 and not text.startswith("\\nCopyright"):
+                if text and not text.startswith("\\nCopyright"):
                     key = source.stem if option == "output" else f"{source.stem} --{option}"
                     commands.setdefault(key, text)
         for node in ast.walk(tree):
             if source.stem == "ssh" and isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "OUTPUT":
-                commands["ssh"] = "\\n".join(ast.literal_eval(node.value)) + "\\n"
+                commands["ssh"] = "\n".join(ast.literal_eval(node.value)) + "\n"
             if not isinstance(node, ast.Assign) or not isinstance(node.targets[0], ast.Name):
                 continue
             if not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, str):

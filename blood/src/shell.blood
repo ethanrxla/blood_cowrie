@@ -3,6 +3,8 @@ namespace cowrie
 
 priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    loop_level: u64 = 0
+    signal: str = ""
     budget: u64 = 256
     nesting: u64 = 0
     positional: Vec<str> = []
@@ -42,9 +44,9 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     s.budget -= 1
     let cmd = words[0]
     let n = words.len()
-    if cmd.starts_with("/bin/") || cmd.starts_with("/usr/bin/") {
+    if cmd.starts_with("/bin/") || cmd.starts_with("/usr/bin/") || cmd.starts_with("/sbin/") || cmd.starts_with("/usr/sbin/") {
         let name = vfs_name(cmd)
-        if cmd == "/bin/$name" || cmd == "/usr/bin/$name" {
+        if cmd == "/bin/$name" || cmd == "/usr/bin/$name" || cmd == "/sbin/$name" || cmd == "/usr/sbin/$name" {
             let args = words.clone()
             args[0] = name
             return builtin(mut s, args, input)
@@ -55,6 +57,11 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     }
     match cmd {
         "bash" | "sh" => .Some(child_shell(mut s, words, input))
+        "break" | "continue" => {
+            if s.loop_level == 0 { return .Some(error_reply("bash: $cmd: only meaningful in a loop", 0)) }
+            s.signal = cmd.clone()
+            .Some(Reply {})
+        }
         "shift" => {
             let count = if n == 1 { 1u64 } else { std.num.parse_u64(words[1]) ?? return .Some(error_reply("bash: shift: ${words[1]}: numeric argument required", 1)) }
             if count > s.positional.len() { return .Some(Reply { status: 1 }) }
@@ -67,6 +74,9 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             while text.len() + row.len() + 1 <= VFS_OUTPUT { text.push(row); text.push("\n") }
             .Some(Reply { text })
         }
+        "enable" => .Some(enable_command(words))
+        "chown" | "chgrp" | "killall5" | "do" | "done" | "jobs" | "alias" | "umask" => .Some(Reply {})
+        "ulimit" => .Some(Reply { text: if n == 2 && words[1] == "-c" { "0\n" } else { "" } })
         "history" => {
             if n == 2 && words[1] == "-c" { s.history.clear(); return .Some(Reply {}) }
             let text = ""
@@ -107,7 +117,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             if i < n && n <= 128 {
                 if builtin(mut s, words.slice(i, n), input) is .Some(r) { return .Some(r) }
             }
-            .Some(error_reply("usage: sudo [options] command", 1))
+            .Some(Reply { text: image_command("sudo usage") ?? "" })
         }
         "nano" | "vi" | "vim" => .Some(Reply { text: "E558: Terminal entry not found in terminfo\n" })
         "hostname" => .Some(Reply { text: if n == 1 { "lab\n" } else { "hostname: you must be root to change the host name\n" } })
@@ -255,6 +265,14 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
         session.status = 2
         return .Some(error_reply("syntax error or input limit", 2))
     }
+    run_stages(mut session, stages, depth)
+}
+
+priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Option<Reply> {
+    if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
+    for index in 0..stages.len() {
+        if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
+    }
     if stages.is_empty() { return .Some(Reply { status: session.status }) }
     let out = ""
     let pipe = ""
@@ -266,7 +284,10 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
             let size: u64 = 0
             for token in st.substitutions {
                 let value = ""
-                if token.byte(0) == 96 || token.byte(1) == 40 {
+                if token.starts_with(r"$((") {
+                    let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
+                    value = "$result"
+                } else if token.byte(0) == 96 || token.byte(1) == 40 {
                     if depth >= 4 { return .Some(error_reply("nesting limit", 2)) }
                     let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
                     let child = session.clone()
@@ -293,6 +314,8 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                 } else { words.push(move value) }
                 if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
             }
+            let invert = st.literal_head && !words.is_empty() && words[0] == "!"
+            if invert { words = words.slice(1, words.len()) }
             if words.is_empty() { words.push(":") }
             let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
@@ -333,6 +356,7 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                 if vfs_redirect(mut session.fs, dest, r.text, true) { r.text = "" }
                 else { r = error_reply("$dest: cannot write", 1) }
             }
+            if invert { r.status = if r.status == 0 { 1 } else { 0 } }
             session.status = r.status
             if st.after == "|" && !r.stop { pipe = r.text.clone() }
             else {
@@ -347,6 +371,7 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                 out.push(r.diagnostic)
             }
             if !session.prompt.step.is_empty() { return .Some(Reply { text: out, status: r.status }) }
+            if !session.signal.is_empty() { return .Some(Reply { text: out, status: r.status }) }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }
         piped = st.after == "|"

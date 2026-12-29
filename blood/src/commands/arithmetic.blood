@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn arithmetic_end(line: str, start: u64) -> Option<u64> {
+    let level: u64 = 0
+    for i in start..line.len() {
+        let c = line.byte(i)
+        if c >= 127 || (c < 32 && c != 9) { return .None }
+        if c == 40 { level += 1 }
+        if c == 41 {
+            if level == 0 {
+                if i + 1 < line.len() && line.byte(i+1) == 41 { return .Some(i+1) }
+                return .None
+            }
+            level -= 1
+        }
+    }
+    .None
+}
+
+priv struct Arithmetic { tokens: Vec<str> = [], at: u64 = 0 }
+
+priv fn precedence(op: str) -> u64 {
+    match op {
+        "?" => 1, "||" => 2, "&&" => 3, "|" => 4, "^" => 5, "&" => 6,
+        "==" | "!=" => 7, "<" | ">" | "<=" | ">=" => 8,
+        "<<" | ">>" => 9, "+" | "-" => 10, "*" | "/" | "%" => 11, "**" => 12,
+        _ => 0,
+    }
+}
+
+@overflow(wrap)
+priv fn calculate(a: i64, op: str, b: i64) -> Option<i64> {
+    if op == "/" || op == "%" {
+        if b == 0 { return .None }
+        if b == -1 { return .Some(if op == "/" { -a } else { 0 }) }
+    }
+    let value: i64 = match op {
+        "+" => a+b, "-" => a-b, "*" => a*b, "/" => a/b, "%" => a%b,
+        "|" => a | b, "&" => a & b, "^" => a ^ b,
+        "<<" => a << (b & 63), ">>" => a >> (b & 63),
+        "==" => if a == b { 1 } else { 0 }, "!=" => if a != b { 1 } else { 0 },
+        "<" => if a < b { 1 } else { 0 }, ">" => if a > b { 1 } else { 0 },
+        "<=" => if a <= b { 1 } else { 0 }, ">=" => if a >= b { 1 } else { 0 },
+        "||" => if a != 0 || b != 0 { 1 } else { 0 },
+        "&&" => if a != 0 && b != 0 { 1 } else { 0 },
+        "**" => {
+            if b < 0 { return .None }
+            let acc: i64 = 1
+            let base = a
+            let n = b
+            while n > 0 {
+                if n % 2 == 1 { acc *= base }
+                n /= 2
+                base *= base
+            }
+            acc
+        }
+        _ => return .None,
+    }
+    .Some(value)
+}
+
+@overflow(wrap)
+priv fn arithmetic_number(token: str) -> Option<i64> {
+    let base: i64 = 10
+    let start: u64 = 0
+    let hash: Option<u64> = try std.text.find(token, "#")
+    if hash is .Some(pos) {
+        base = std.num.parse_i64(token[..pos]) ?? return .None
+        if base < 2 || base > 64 { return .None }
+        start = pos + 1
+    } else if token.starts_with("0x") || token.starts_with("0X") { base = 16; start = 2 }
+    else if token.starts_with("0") { base = 8 }
+    if start >= token.len() { return .None }
+    let n: i64 = 0
+    for i in start..token.len() {
+        let c = token.byte(i).to_i64()
+        let d: i64 = if c >= 48 && c <= 57 { c-48 } else if c >= 97 && c <= 122 { c-87 }
+            else if c >= 65 && c <= 90 { if base <= 36 { c-55 } else { c-29 } }
+            else if c == 64 { 62 } else if c == 95 { 63 } else { return .None }
+        if d >= base { return .None }
+        n = n * base + d
+    }
+    .Some(n)
+}
+
+@overflow(wrap)
+priv fn expression(s: Session, mut a: Arithmetic, min: u64, depth: u64, active: bool) -> Option<i64> {
+    if depth > 32 || a.at >= a.tokens.len() { return .None }
+    let token = a.tokens[a.at].clone()
+    a.at += 1
+    let left: i64 = 0
+    if token == "(" {
+        left = expression(s, mut a, 1, depth+1, active) ?? return .None
+        if a.at >= a.tokens.len() || a.tokens[a.at] != ")" { return .None }
+        a.at += 1
+    } else if token == "+" || token == "-" || token == "!" || token == "~" {
+        left = expression(s, mut a, 13, depth+1, active) ?? return .None
+        if token == "-" { left = -left }
+        if token == "!" { left = if left == 0 { 1 } else { 0 } }
+        if token == "~" { left = -1 - left }
+    } else if token.byte(0) >= 48 && token.byte(0) <= 57 {
+        left = arithmetic_number(token) ?? return .None
+    } else if name_byte(token.byte(0)) {
+        let v = variable(s, token)
+        if active && !v.is_empty() { left = std.num.parse_i64(v) ?? return .None }
+    } else { return .None }
+    while a.at < a.tokens.len() {
+        let op = a.tokens[a.at].clone()
+        let rank = precedence(op)
+        if rank < min { break }
+        a.at += 1
+        if op == "?" {
+            let yes = expression(s, mut a, 1, depth+1, active && left != 0) ?? return .None
+            if a.at >= a.tokens.len() || a.tokens[a.at] != ":" { return .None }
+            a.at += 1
+            let no = expression(s, mut a, 1, depth+1, active && left == 0) ?? return .None
+            left = if left == 0 { no } else { yes }
+        } else {
+            let next = if op == "**" { rank } else { rank + 1 }
+            let use_rhs = active && !(op == "&&" && left == 0) && !(op == "||" && left != 0)
+            let rhs = expression(s, mut a, next, depth+1, use_rhs) ?? return .None
+            if active { left = calculate(left, op, rhs) ?? return .None }
+        }
+    }
+    .Some(left)
+}
+
+priv fn arithmetic(s: Session, text: str) -> Option<i64> {
+    let a = Arithmetic {}
+    let i: u64 = 0
+    while i < text.len() {
+        if a.tokens.len() >= 256 { return .None }
+        let c = text.byte(i)
+        if c == 32 || c == 9 { i += 1; continue }
+        if c == 36 { i += 1; if i == text.len() || !name_byte(text.byte(i)) { return .None } }
+        let start = i
+        let name = name_byte(text.byte(i))
+        i += 1
+        if name {
+            while i < text.len() && (name_byte(text.byte(i)) || text.byte(i) == 35 || text.byte(i) == 64) { i += 1 }
+        } else if i < text.len() {
+            let op = text[start..i+1]
+            if op == "++" || op == "--" { return .None }
+            if precedence(op) > 0 { i += 1 }
+        }
+        a.tokens.push(text[start..i].clone())
+    }
+    if a.tokens.is_empty() { return .Some(0) }
+    let value = expression(s, mut a, 1, 0, true) ?? return .None
+    if a.at != a.tokens.len() { return .None }
+    .Some(value)
+}
+
+test "bounded arithmetic honors precedence, signed wrapping and short circuiting" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"n=3; echo $((2**n**2)) $((($n+010)*2)) $((0 ? 1/0 : 16#ff))")
+    assert r.text == "512 22 255\n"
+    assert arithmetic(s, "1 || 1/0") == .Some(1)
+    assert arithmetic(s, "2 << 3") == .Some(16)
+    assert arithmetic(s, "0xffffffffffffffff") == .Some(-1)
+    assert arithmetic(s, "1 / 0").is_none()
+}
