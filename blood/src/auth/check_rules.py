@@ -21,14 +21,16 @@ with tempfile.TemporaryDirectory() as directory:
 
     checks = 0
     for pattern in (r"^a(b|c)+$", r"^([a-z]+|guest)[0-9]{2,3}$", r"^\w+\d?$",
-                    r"[^A-C]\s", r"^a.*c$", r"^(ab){2}$", r"^x\.y$", r"^(a?)*$"):
+                    r"[^A-C]\s", r"^a.*c$", r"^(ab){2}$", r"^x\.y$", r"^(a?)*$", r"\A\w+\Z",
+                    r"\babc\b", r"\Bbc", r"^[\x41-\x5a]+", r"^(?!abc)\w+$", r"a(?=b)c?",
+                    r"(?=([a-z]+)[0-9])\w+", r"^[^\x20]+$"):
         for flag in ("", "i"):
             db.write_text(f"/^lab$/:x:!/{pattern}/{flag}\n*:x:*\n")
             regex = re.compile(pattern.encode(), re.I if flag else 0)
             for value in ("abc", "aBc", "ROOT42", "z ", "abab", "x.y", "A", ""):
                 assert decision(value) == (regex.search(value.encode()) is None), (pattern, flag, value)
                 checks += 1
-    for invalid in ("[", "a{5,1}", "(?=a)", r"(a)\1"):
+    for invalid in ("[", "a{5,1}", "(?<=a)", r"(a)\1"):
         db.write_text(f"lab:x:!/{invalid}/\n*:x:*\n")
         assert not decision("other")
     print(checks, "Python byte-regex comparisons and 4 refusal cases passed")

@@ -26,6 +26,21 @@ priv fn class_byte(code: u8, b: u8) -> bool {
     }
 }
 
+priv fn escape_byte(mut p: RuleParser, code: u8) -> Option<u8> {
+    match code {
+        'a' => .Some(7), 'b' => .Some(8), 'f' => .Some(12),
+        'v' => .Some(11), 'n' => .Some(10), 'r' => .Some(13), 't' => .Some(9),
+        'x' => {
+            if p.index + 2 > p.pattern.len() { return .None }
+            let .Some(hi) = std.enc.hex_nibble(p.pattern.byte(p.index)) else { return .None }
+            let .Some(lo) = std.enc.hex_nibble(p.pattern.byte(p.index+1)) else { return .None }
+            p.index += 2
+            .Some(hi * 16 + lo)
+        }
+        _ => if code == 0 || (class_byte('w', code) && code != '_') { .None } else { .Some(code) },
+    }
+}
+
 priv fn read_mask(mut p: RuleParser) -> Option<Vec<bool>> {
     let mask: Vec<bool> = []
     for i in 0..256 { mask.push(false) }
@@ -47,15 +62,23 @@ priv fn read_mask(mut p: RuleParser) -> Option<Vec<bool>> {
             p.index += 1
             match lo {
                 'w' | 'W' | 's' | 'S' | 'd' | 'D' => category = lo,
-                'n' => lo = 10, 'r' => lo = 13, 't' => lo = 9,
-                _ => if lo == 0 || class_byte('w', lo) { return .None },
+                _ => {
+                    let .Some(literal) = escape_byte(mut p, lo) else { return .None }
+                    lo = literal
+                }
             }
         }
         let hi = lo
         if group && peek_rule(p) == '-' && p.index + 1 < p.pattern.len() && p.pattern.byte(p.index+1) != ']' {
             hi = p.pattern.byte(p.index+1)
-            if category != 0 || hi == '\\' || hi < lo { return .None }
             p.index += 2
+            if hi == '\\' {
+                let code = peek_rule(p)
+                p.index += 1
+                let .Some(literal) = escape_byte(mut p, code) else { return .None }
+                hi = literal
+            }
+            if category != 0 || hi < lo { return .None }
         }
         for i in 0..256 {
             let b = i.to_u8()
@@ -97,22 +120,35 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
             match c {
                 '(' => {
                     p.index += 1
+                    node.kind = '&'
+                    if peek_rule(p) == '?' {
+                        p.index += 1
+                        let mode = peek_rule(p)
+                        if mode == '=' || mode == '!' { node.kind = mode }
+                        else if mode != ':' { return .None }
+                        p.index += 1
+                    }
                     let .Some(inner) = rule_group(mut p, mut nodes, depth+1) else { return .None }
                     if peek_rule(p) != ')' { return .None }
                     p.index += 1
-                    node.kind = '&'
                     node.children.push(inner)
                 }
                 '^' | '$' => { node.kind = c; p.index += 1 }
                 '+' | '*' | '?' | '{' | '}' => return .None,
                 _ => {
-                    let .Some(mask) = read_mask(mut p) else { return .None }
-                    node.mask = mask.clone()
+                    let escaped = if c == '\\' && p.index+1 < p.pattern.len() { p.pattern.byte(p.index+1) } else { 0u8 }
+                    if escaped == 'A' || escaped == 'Z' || escaped == 'b' || escaped == 'B' {
+                        node.kind = escaped
+                        p.index += 2
+                    } else {
+                        let .Some(mask) = read_mask(mut p) else { return .None }
+                        node.mask = mask.clone()
+                    }
                 }
             }
             let q = peek_rule(p)
             if q == '+' || q == '*' || q == '?' || q == '{' {
-                if c == '^' || c == '$' { return .None }
+                if node.kind != 'm' && c != '(' { return .None }
                 p.index += 1
                 node.low = if q == '+' { 1 } else { 0 }
                 node.high = if q == '?' { 1 } else { 513 }
@@ -170,7 +206,28 @@ priv fn advance_rule(nodes: Vec<RuleNode>, index: u64, input: str, from: Vec<boo
                     for i in 0..from.len() { next[i] = next[i] || out[i] }
                 }
             }
-            '^' => next[0] = current[0],
+            '^' | 'A' => next[0] = current[0],
+            'Z' => next[input.len()] = current[input.len()],
+            'b' | 'B' => for i in 0..from.len() {
+                let left = i > 0 && class_byte('w', input.byte(i-1))
+                let right = i < input.len() && class_byte('w', input.byte(i))
+                next[i] = current[i] && ((left != right) == (node.kind == 'b'))
+            },
+            '=' | '!' => {
+                // Each assertion starts at one offset and consumes no bytes.
+                // Its work is charged to the enclosing expression.
+                let origin: Vec<bool> = []
+                for i in 0..from.len() { origin.push(false) }
+                for i in 0..from.len() {
+                    if !current[i] { continue }
+                    origin[i] = true
+                    let .Some(out) = advance_rule(nodes, node.children[0], input, origin, mut budget) else { return .None }
+                    origin[i] = false
+                    let hit = false
+                    for end in out { if end { hit = true; break } }
+                    next[i] = hit == (node.kind == '=')
+                }
+            }
             '$' => {
                 next[input.len()] = current[input.len()]
                 if !input.is_empty() && input.ends_with("\n") { next[input.len()-1] = current[input.len()-1] }
@@ -215,5 +272,11 @@ test "bounded byte rule search handles anchors grouping classes and repetition" 
     assert search_rule("^[^a-c]\\d+\\.?$", "z21.", false) == .Some(true)
     assert search_rule("^(ab){2}$", "ab", false) == .Some(false)
     assert search_rule("(broken", "x", false).is_none()
-    assert search_rule("(?=x)", "x", false).is_none()
+    assert search_rule("(?=x)", "x", false) == .Some(true)
+    assert search_rule("^(?!bad)\\w+\\Z", "bad", false) == .Some(false)
+    assert search_rule("\\b[\\x41-\\x5a]+\\b", "-ABC!", false) == .Some(true)
+    assert search_rule("\\bcat\\b", "cats", false) == .Some(false)
+    assert search_rule("\\Acat\\Z", "cat\n", false) == .Some(false)
+    assert search_rule("a(?=bc)b", "abc", false) == .Some(true)
+    assert search_rule("(?<=x)", "x", false).is_none()
 }
