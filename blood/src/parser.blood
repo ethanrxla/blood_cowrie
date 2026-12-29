@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv const LINE_LIMIT: u64 = 4096
+priv const OUTPUT_LIMIT: u64 = 65536
+
+priv struct Stage {
+    words: Vec<str> = []
+    redirect: str = ""
+    append: bool = false
+    after: str = ""
+}
+
+// The input is data. Do not delegate any grammar or expansion to a system shell.
+priv fn parse_line(line: str) -> Option<Vec<Stage>> {
+    if line.len() > LINE_LIMIT { return .None }
+    let result: Vec<Stage> = []
+    let part = Stage {}
+    let dest = false
+    let word = std.bytes.Bytes.new()
+    let started = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i <= line.len() {
+        let end = i == line.len()
+        let c: u8 = if end { 0 } else { line.byte(i) }
+        if !end && ((c < 32 && c != 9) || c == 127) { return .None }
+        if !end && (c == '"' || c == '\'') && (quote == 0 || c == quote) {
+            quote = if quote == 0 { c } else { 0 }
+            started = true
+        } else if c == '\\' && quote != '\'' {
+            i += 1
+            if i >= line.len() || line.byte(i) < 32 || line.byte(i) == 127 { return .None }
+            word.push_byte(line.byte(i))
+            started = true
+        } else if end || (quote == 0 && (c == ' ' || c == 9 || c == ';' || c == '|' || c == '&' || c == '>')) {
+            if quote != 0 { return .None }
+            if started {
+                let text = word.to_str() ?? return .None
+                if dest {
+                    if text.is_empty() { return .None }
+                    part.redirect = text
+                    dest = false
+                } else {
+                    if part.words.len() >= 128 { return .None }
+                    part.words.push(move text)
+                }
+                word.clear()
+                started = false
+            }
+            if c == '>' {
+                if dest || !part.redirect.is_empty() { return .None }
+                dest = true
+                if i + 1 < line.len() && line.byte(i + 1) == '>' {
+                    part.append = true
+                    i += 1
+                }
+            } else if c != ' ' && c != 9 {
+                if dest { return .None }
+                if part.words.is_empty() {
+                    if end && part.redirect.is_empty() &&
+                        (result.is_empty() || result[result.len() - 1].after == ";") { break }
+                    return .None
+                }
+                if result.len() >= 32 { return .None }
+                if !end {
+                    let start = i
+                    if (c == '&' || c == '|') && i + 1 < line.len() && line.byte(i + 1) == c { i += 1 }
+                    part.after = line[start..i + 1].clone()
+                    if part.after == "&" || (part.after == "|" && !part.redirect.is_empty()) { return .None }
+                }
+                result.push(move part)
+                part = Stage {}
+            }
+        } else {
+            if quote == 0 && (c == '<' || c == 96 || c == '(' || c == ')') { return .None }
+            word.push_byte(c)
+            started = true
+        }
+        i += 1
+    }
+    .Some(result)
+}
+
+test "quotes, escaped bytes and stage grouping" {
+    let assert .Some(s) = parse_line("echo '' 'one|two' café\\ test \"quoted;\" | wc -c && echo ok >> x;")
+    assert s.len() == 3
+    assert s[0].words[1] == "" && s[0].words[2] == "one|two" && s[0].words[3] == "café test"
+    assert s[1].after == "&&" && s[2].append && s[2].redirect == "x"
+    for bad in ["| a", "echo x >", "x &&", "a |", "a &", "echo 'x", "a > x > b", "echo x\nx"] {
+        assert parse_line(bad).is_none()
+    }
+}

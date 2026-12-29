@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn vfs_test(mut fs: Vfs, words: Vec<str>) -> Reply {
+    vfs_command(mut fs, words, "") ?? Reply { status: 127 }
+}
+
+test "VFS preserves state and isolates sessions" {
+    let fs = Vfs {}
+    assert vfs_test(mut fs, ["pwd"]).text == "/home/guest\n"
+    assert vfs_test(mut fs, ["mkdir", "-p", "projects/one"]).status == 0
+    assert vfs_test(mut fs, ["cd", "projects//one/../one"]).status == 0
+    assert fs.cwd == "/home/guest/projects/one"
+    assert vfs_redirect(mut fs, "memo", "one\n", false)
+    assert vfs_redirect(mut fs, "memo", "two\n", true)
+    assert vfs_test(mut fs, ["touch", "memo", "abc", ".dot"]).status == 0
+    assert vfs_test(mut fs, ["ls"]).text == "abc\nmemo\n"
+    assert vfs_test(mut fs, ["ls", "-a"]).text == ".\n..\n.dot\nabc\nmemo\n"
+    assert vfs_test(mut fs, ["cat", "memo"]).text == "one\ntwo\n"
+    let other = Vfs {}
+    assert vfs_test(mut other, ["cat", "projects/one/memo"]).status == 1
+    assert vfs_command(mut fs, ["elsewhere"], "").is_none()
+}
+
+test "VFS file moves and write boundaries" {
+    let fs = Vfs {}
+    assert vfs_test(mut fs, ["cp", "/etc/hostname", "."]).status == 0
+    assert vfs_test(mut fs, ["mv", "hostname", "/tmp/name"]).status == 0
+    assert vfs_test(mut fs, ["cat", "/tmp/name"]).text == "lab\n"
+    assert vfs_test(mut fs, ["cat", "hostname"]).status == 1
+    assert vfs_test(mut fs, ["rm", "/tmp/name"]).status == 0
+    assert vfs_test(mut fs, ["rm", "-f", "/tmp/name"]).status == 0
+    assert !vfs_redirect(mut fs, "/tmp/../../etc/hostname", "new", false)
+    assert vfs_test(mut fs, ["cat", "/etc/hostname"]).text == "lab\n"
+    assert vfs_test(mut fs, ["cd", "../../../../"]).status == 0 && fs.cwd == "/"
+    assert vfs_test(mut fs, ["cd", "~"]).status == 0 && fs.cwd == VFS_HOME
+    assert vfs_test(mut fs, ["mkdir", "t"]).status == 0
+    assert vfs_test(mut fs, ["rmdir", "t"]).status == 0
+    assert vfs_test(mut fs, ["cd", "t"]).status == 1
+}
+
+test "VFS head and tail use line boundaries" {
+    let fs = Vfs {}
+    let .Some(top) = vfs_command(mut fs, ["head", "-n", "1"], "a\nb\n") else { assert false; return }
+    assert top.text == "a\n"
+    let .Some(end) = vfs_command(mut fs, ["tail", "-1"], "a\nb") else { assert false; return }
+    assert end.text == "b"
+    assert vfs_lines("one\nβ\n", 1, false) == "β\n"
+    assert vfs_lines("one\n", 0, true) == ""
+}
+
+test "VFS rejects overlong writes and resource exhaustion" {
+    let fs = Vfs {}
+    let data = ""
+    for _ in 0..1024 { data.push("12345678") }
+    assert vfs_redirect(mut fs, "full", data, false)
+    assert !vfs_redirect(mut fs, "full", "x", true)
+    assert vfs_test(mut fs, ["cat", "full"]).text.len() == VFS_BYTES
+    assert vfs_test(mut fs, ["cat", "full", "full", "full", "full", "full"]).status == 1
+    let space = VFS_LIMIT - fs.files.len() - fs.dirs.len()
+    for i in 0..space { assert vfs_redirect(mut fs, "f$i", "", false) }
+    assert !vfs_redirect(mut fs, "overflow", "", false)
+    assert vfs_redirect(mut fs, "full", "overwrite", false)
+}
+

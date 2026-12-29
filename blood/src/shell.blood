@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct Reply { text: str = "", status: u8 = 0, stop: bool = false }
+priv struct Session { fs: Vfs = Vfs {}, status: u8 = 0, turns: Vec<str> = [] }
+
+priv fn error_reply(msg: str, status: u8) -> Reply {
+    Reply { text: "$msg\n", status }
+}
+
+priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
+    let cmd = words[0]
+    let n = words.len()
+    match cmd {
+        "exit" | "logout" => .Some(Reply { stop: true, status: s.status })
+        "true" | ":" => .Some(Reply {})
+        "false" => .Some(Reply { status: 1 })
+        "whoami" => .Some(Reply { text: "guest\n" })
+        "id" => {
+            let text = if n == 1 { "uid=1000(guest) gid=1000(guest) groups=1000(guest)\n" }
+                else if words[1] == "-un" { "guest\n" } else if words[1] == "-u" || words[1] == "-g" { "1000\n" }
+                else { return .Some(error_reply("id: unsupported argument", 1)) }
+            .Some(Reply { text })
+        }
+        "hostname" => .Some(Reply { text: "lab\n" })
+        "uname" => {
+            let value = if n == 1 || words[1] == "-s" { "Linux" }
+                else if words[1] == "-m" { "x86_64" }
+                else if words[1] == "-n" { "lab" }
+                else if words[1] == "-r" { "6.1.0" }
+                else if words[1] == "-a" { "Linux lab 6.1.0 x86_64 GNU/Linux" }
+                else { return .Some(error_reply("uname: unsupported option", 1)) }
+            .Some(Reply { text: "$value\n" })
+        }
+        "echo" => {
+            let no_lf = n > 1 && words[1] == "-n"
+            let start: u64 = if no_lf { 2 } else { 1 }
+            let out = ""
+            for i in start..n {
+                if i > start { out.push(" ") }
+                out.push(words[i])
+            }
+            if !no_lf { out.push("\n") }
+            .Some(Reply { text: out })
+        }
+        "wc" if n == 2 => {
+            let count = if words[1] == "-c" { input.len() }
+                else if words[1] == "-l" {
+                    let lines: u64 = 0
+                    for i in 0..input.len() { if input.byte(i) == 10 { lines += 1 } }
+                    lines
+                } else if words[1] == "-w" { std.text.split_whitespace(input).len() }
+                else { return .Some(error_reply("wc: unsupported option", 1)) }
+            .Some(Reply { text: "$count\n" })
+        }
+        "grep" if n == 2 => {
+            let out = ""
+            for line in input.lines() {
+                if line.contains(words[1]) {
+                    if out.len() + line.len() + 1 > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
+                    out.push("$line\n")
+                }
+            }
+            let status: u8 = if out.is_empty() { 1 } else { 0 }
+            .Some(Reply { text: out, status })
+        }
+        _ => vfs_command(mut s.fs, words, input)
+    }
+}
+
+// None is reserved for a single unsupported, side-effect-free dispatch.
+// Never replay an already partially executed compound line via the model.
+priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+    let .Some(stages) = parse_line(line) else {
+        session.status = 2
+        return .Some(error_reply("syntax error or input limit", 2))
+    }
+    if stages.is_empty() { return .Some(Reply { status: session.status }) }
+    let out = ""
+    let pipe = ""
+    let run = true
+    for st in stages {
+        if run {
+            let r = match builtin(mut session, st.words, pipe) {
+                .Some(r) => r,
+                .None => {
+                    if stages.len() == 1 && st.redirect.is_empty() { return .None }
+                    error_reply("${st.words[0]}: command not found", 127)
+                },
+            }
+            pipe = ""
+            if !st.redirect.is_empty() && r.status == 0 {
+                if vfs_redirect(mut session.fs, st.redirect, r.text, st.append) {
+                    r.text = ""
+                } else { r = error_reply("${st.redirect}: cannot write", 1) }
+            }
+            session.status = r.status
+            if st.after == "|" && !r.stop { pipe = r.text.clone() }
+            else {
+                if out.len() + r.text.len() > OUTPUT_LIMIT {
+                    session.status = 1
+                    return .Some(error_reply("output limit", 1))
+                }
+                out.push(r.text)
+            }
+            if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
+        }
+        if st.after != "|" {
+            run = (st.after != "&&" || session.status == 0) && (st.after != "||" || session.status != 0)
+        }
+    }
+    .Some(Reply { text: out, status: session.status })
+}
+
+test "local dispatch has no network, process or filesystem capabilities" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, "false && echo skip || echo ok; echo 'a b' | wc -w")
+    assert r.text == "ok\n2\n" && r.status == 0
+    assert dispatch(mut s, "unknown").is_none()
+    let assert .Some(b) = dispatch(mut s, "echo before; unknown; echo after")
+    assert b.text == "before\nunknown: command not found\nafter\n"
+    let assert .Some(e) = dispatch(mut s, "exit; echo after")
+    assert e.stop && e.text.is_empty()
+}
+
+test "parse errors precede even simulated writes" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, "echo bad > note; echo '")
+    assert r.status == 2
+    let assert .Some(missing) = dispatch(mut s, "cat note")
+    assert missing.status != 0
+}
