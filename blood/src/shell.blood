@@ -3,6 +3,10 @@ namespace cowrie
 
 priv struct Reply { archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    cleared_rules: bool = false
+    local_text: str = "192.0.2.20"
+    peer_port: str = "49152"
+    ssh_version: str = "OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018"
     jobs: u64 = 0
     last_job: u64 = 0
     terminal: bool = true

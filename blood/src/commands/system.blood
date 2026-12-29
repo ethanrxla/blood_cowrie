@@ -78,7 +78,8 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "ftpget" if n < 3 => .Some(Reply { text: image_command("ftpget --help") ?? "", status: 1 })
         "nc" | "netcat" if n == 1 || arg == "-h" => .Some(Reply { text: image_command("nc --help") ?? "", status: 1 })
         "scp" if n == 1 => .Some(Reply { text: image_command("scp --help") ?? "", status: 1 })
-        "ssh" | "unzip" if n > 1 => .None
+        "ssh" => .Some(ssh_display(mut s, w))
+        "iptables" => .Some(rule_display(mut s, w))
         "uptime" => .Some(Reply { text: "${s.clock_text}  up ${s.uptime_text},  1 user,  load average: 0.00, 0.00, 0.00\n" })
         "last" if !s.login_text.is_empty() && !s.boot_text.is_empty() => {
             let out = ""
@@ -132,6 +133,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             .Some(Reply { text: image_command("ethtool --$key") ?? "" })
         }
         "netstat" if arg == "-V" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-V" { "netstat --version" } else { "netstat --help" }) ?? "" })
+        "netstat" => .Some(netstat_display(s, w))
         "python" | "perl" => {
             if arg == "-h" { return .Some(Reply { text: image_command("$cmd --help") ?? "" }) }
             if n == 1 || arg.starts_with("-") || file_data(s.fs, vfs_path(s.fs.cwd, arg)).is_some() { return .Some(Reply {}) }

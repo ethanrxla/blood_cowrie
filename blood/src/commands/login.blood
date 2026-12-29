@@ -85,6 +85,7 @@ priv const UNCHANGED: str = "passwd: Authentication token manipulation error\npa
 priv fn abort_prompt(mut s: Session) -> Reply {
     let step = s.prompt.step.clone()
     s.prompt = Dialogue {}
+    if step.starts_with("ssh-") { return Reply { status: 130 } }
     if step == "yum" { return Reply { status: 130 } }
     if step == "document" || step == "more" { return Reply { status: 130 } }
     if step.starts_with("add-") { return Reply { status: 130 } }
@@ -121,6 +122,7 @@ priv fn answer(mut s: Session, line: str) -> Reply {
     let p = s.prompt.clone()
     s.prompt = Dialogue {}
     let name = p.target.name.clone()
+    if p.step.starts_with("ssh-") { return ssh_answer(mut s, p) }
     if p.step == "yum" { return yum_answer(mut s, p.packages) }
     if p.step == "document" { return document_answer(mut s, p, line) }
     if p.step == "more" {

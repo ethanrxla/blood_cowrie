@@ -171,6 +171,12 @@ def main():
     # Only literal output constants, never import or execute command modules.
     for source in sorted((DATA.parent / "commands").glob("*.py")):
         tree = ast.parse(source.read_text(encoding="utf8"))
+        if args.full and source.stem == "netstat":
+            sockets = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                              and isinstance(n.value, str) and n.value.startswith("unix  ")),
+                             key=lambda n: n.lineno)
+            for key, literal in zip(("listen", "all", "normal"), sockets):
+                commands["netstat " + key] = literal.value
         if args.full and source.stem == "dig":
             for node in ast.walk(tree):
                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "mock_dns":
