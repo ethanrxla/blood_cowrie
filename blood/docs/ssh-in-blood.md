@@ -67,9 +67,9 @@ unsupported. Unknown fields in some sections are ignored.
   passwords, literals, wildcards, ! denial, duplicate replacement and byte
   searches delimited by / with optional ASCII i flag. Supported expressions
   include absolute and line anchors, word boundaries, alternatives, groups,
-  character classes, hex escapes, repetition and positive or negative lookahead. Limits are 256 pattern bytes, 12 group levels, 512 input
+  character classes, hex escapes, repetition, lookahead and fixed-width lookbehind. Limits are 256 pattern bytes, 12 group levels, 512 input
   bytes and a per-expression evaluation budget. Unsupported syntax such as
-  lookbehind and backreferences fails closed. Missing account files deny login.
+  variable-width lookbehind and backreferences fails closed. Missing account files deny login.
 * AuthRandom requires a private auth_state path. auth_class_parameters supplies
   the distinct-attempt range and FIFO cache capacity. The locked state file
   stores sensitive pair digests, up to 1024 peers and 8 MiB. Existing single-peer
@@ -117,7 +117,8 @@ unsupported. Unknown fields in some sections are ignored.
 * arch is emitted with session parameters. hostname and kernel_version remain
   shell integration settings.
   Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line
-  and backspace removes one UTF-8 scalar. Running commands are synchronous.
+  and backspace removes one UTF-8 scalar. Ctrl-D on an empty SSH line
+  returns the most recent status to the client. Running commands are synchronous.
   The simulated PTY acknowledges dimensions and env requests without applying
   them. It uses a fixed prompt. The bridge uses russh negotiation order with
   ML-KEM-768/X25519 and both sntrup761/X25519 names enabled alongside

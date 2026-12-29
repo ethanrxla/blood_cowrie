@@ -55,6 +55,8 @@ struct Bridge {
     pending: Vec<u8>,
     cr: bool,
     pty: bool,
+    last_status: u32,
+    closed: bool,
 }
 async fn terminal_data(
     s: &mut Session,
@@ -100,6 +102,20 @@ impl Bridge {
         s.channel_success(id)?;
         Ok(true)
     }
+    async fn finish_shell(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        if let Some(mut worker) = self.worker.take() {
+            drop(worker.child.stdin.take());
+            timeout(Duration::from_secs(2), worker.child.wait()).await??;
+        }
+        s.exit_status_request(id, self.last_status)?;
+        s.eof(id)?;
+        s.close(id)?;
+        Ok(())
+    }
     async fn line(&mut self, id: ChannelId, s: &mut Session, exec: bool) -> Result<bool> {
         let w = self.worker.as_mut().ok_or("no worker")?;
         self.pending.push(b'\n');
@@ -123,16 +139,9 @@ impl Bridge {
                     terminal_data(s, id, &mut self.events, self.engine.playback, &rendered).await?;
                 }
                 Some("end") => {
+                    self.last_status = frame["status"].as_u64().ok_or("bad status")?.try_into()?;
                     if exec || frame["stop"] == true {
-                        // EOF lets Blood emit its close record before kill_on_drop.
-                        drop(w.child.stdin.take());
-                        timeout(Duration::from_secs(2), w.child.wait()).await??;
-                        s.exit_status_request(
-                            id,
-                            frame["status"].as_u64().ok_or("bad status")?.try_into()?,
-                        )?;
-                        s.eof(id)?;
-                        s.close(id)?;
+                        self.finish_shell(id, s).await?;
                         return Ok(false);
                     }
                     terminal_data(s, id, &mut self.events, self.engine.playback, "$ ").await?;
@@ -345,6 +354,7 @@ impl server::Handler for Bridge {
             match b {
                 3 => {
                     self.pending.clear();
+                    self.last_status = 130;
                     // The worker consumes this control record without dispatching a command.
                     let stdin = self
                         .worker
@@ -358,8 +368,7 @@ impl server::Handler for Bridge {
                 21 if self.pty => self.pending.clear(),
                 4 if self.pty && !self.pending.is_empty() => continue,
                 4 => {
-                    s.eof(id)?;
-                    s.close(id)?;
+                    self.finish_shell(id, s).await?;
                     break;
                 }
                 8 | 127 => {
@@ -386,6 +395,15 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        if self.worker.is_some() {
+            if !self.pty && !self.pending.is_empty() && !self.line(id, s, false).await? {
+                return Ok(());
+            }
+            return self.finish_shell(id, s).await;
+        }
         if self.sftp {
             s.exit_status_request(id, 0)?;
             s.eof(id)?;
@@ -491,6 +509,8 @@ async fn main() -> Result<()> {
             pending: vec![],
             cr: false,
             pty: false,
+            last_status: 0,
+            closed: false,
         };
         let cfg = config.clone();
         tokio::spawn(async move {

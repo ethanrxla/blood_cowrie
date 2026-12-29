@@ -108,6 +108,27 @@ priv fn read_count(mut p: RuleParser) -> Option<u64> {
     .Some(n)
 }
 
+// Python byte lookbehind requires equal fixed widths across alternatives.
+// Width is needed only for validation. The matcher intersects end offsets.
+priv fn fixed_width(nodes: Vec<RuleNode>, index: u64) -> Option<u64> {
+    let node = nodes[index]
+    if node.low != node.high { return .None }
+    let width: u64 = 0
+    if node.kind == 'm' { width = 1 }
+    else if node.kind == '&' || node.kind == '|' {
+        let first = true
+        for child in node.children {
+            let .Some(n) = fixed_width(nodes, child) else { return .None }
+            if node.kind == '&' { width += n }
+            else if first { width = n }
+            else if width != n { return .None }
+            first = false
+        }
+    }
+    if width > 65536 { return .None }
+    .Some(width * node.low)
+}
+
 priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> Option<u64> {
     if depth > 12 { return .None }
     let choices = RuleNode { kind: '|' }
@@ -125,12 +146,20 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                         p.index += 1
                         let mode = peek_rule(p)
                         if mode == '=' || mode == '!' { node.kind = mode }
-                        else if mode != ':' { return .None }
+                        else if mode == '<' {
+                            p.index += 1
+                            let sign = peek_rule(p)
+                            if sign != '=' && sign != '!' { return .None }
+                            node.kind = if sign == '=' { '<' } else { '>' }
+                        } else if mode != ':' { return .None }
                         p.index += 1
                     }
                     let .Some(inner) = rule_group(mut p, mut nodes, depth+1) else { return .None }
                     if peek_rule(p) != ')' { return .None }
                     p.index += 1
+                    if node.kind == '<' || node.kind == '>' {
+                        if fixed_width(nodes, inner).is_none() { return .None }
+                    }
                     node.children.push(inner)
                 }
                 '^' | '$' => { node.kind = c; p.index += 1 }
@@ -213,6 +242,12 @@ priv fn advance_rule(nodes: Vec<RuleNode>, index: u64, input: str, from: Vec<boo
                 let right = i < input.len() && class_byte('w', input.byte(i))
                 next[i] = current[i] && ((left != right) == (node.kind == 'b'))
             },
+            '<' | '>' => {
+                let starts: Vec<bool> = []
+                for i in 0..from.len() { starts.push(true) }
+                let .Some(ends) = advance_rule(nodes, node.children[0], input, starts, mut budget) else { return .None }
+                for i in 0..from.len() { next[i] = current[i] && (ends[i] == (node.kind == '<')) }
+            }
             '=' | '!' => {
                 // Each assertion starts at one offset and consumes no bytes.
                 // Its work is charged to the enclosing expression.
@@ -223,8 +258,7 @@ priv fn advance_rule(nodes: Vec<RuleNode>, index: u64, input: str, from: Vec<boo
                     origin[i] = true
                     let .Some(out) = advance_rule(nodes, node.children[0], input, origin, mut budget) else { return .None }
                     origin[i] = false
-                    let hit = false
-                    for end in out { if end { hit = true; break } }
+                    let hit = for end in out { if end { break true } } else { false }
                     next[i] = hit == (node.kind == '=')
                 }
             }
@@ -278,5 +312,9 @@ test "bounded byte rule search handles anchors grouping classes and repetition" 
     assert search_rule("\\bcat\\b", "cats", false) == .Some(false)
     assert search_rule("\\Acat\\Z", "cat\n", false) == .Some(false)
     assert search_rule("a(?=bc)b", "abc", false) == .Some(true)
-    assert search_rule("(?<=x)", "x", false).is_none()
+    assert search_rule("(?<=x)", "x", false) == .Some(true)
+    assert search_rule("(?<=ab|cd)e", "cde", false) == .Some(true)
+    assert search_rule("(?<!ab)e", "abe", false) == .Some(false)
+    assert search_rule("(?<=ab|c)e", "ce", false).is_none()
+    assert search_rule("(?<=a+)b", "ab", false).is_none()
 }
