@@ -40,3 +40,26 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
     defer { std.sys.Fs.close(move fd) ?? () }
     std.sys.Fs.write_all(fd, data.view_of()) ?? std.sys.Stdio.eprintln("tty write failed")
 }
+
+// The bridge emits fixed one-byte notifications only. EOF closes the session
+// even if no shell was opened or authentication failed.
+priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    record_local(policy, "cowrie.session.connect", 0, 0)
+    while true {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) ?? return 1
+        if n == 0 { break }
+        for i in 0..n {
+            let name = match buf.view_of()[i] {
+                'D' => "cowrie.direct-tcpip.request",
+                'E' => "cowrie.client.var",
+                'W' => "cowrie.client.size",
+                _ => return 1,
+            }
+            record_local(policy, name, 0, 0)
+        }
+    }
+    record_local(policy, "cowrie.session.closed", 0, 0)
+    0
+}
