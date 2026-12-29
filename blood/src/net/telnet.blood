@@ -59,6 +59,7 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
     t.cr = byte == 13
     if skip { return 0 }
     if byte == 10 || byte == 13 { return 1 }
+    if byte == 3 { t.line.clear(); return 6 }
     if byte == 4 { return 2 }
     if byte == 8 || byte == 127 {
         if !t.line.is_empty() { let _ = t.line.pop() ?? return 2 }
@@ -112,6 +113,15 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
             let action = telnet_byte(mut t, buf.view_of()[i], limit)
             if action == 0 { continue }
             if action == 2 { return }
+            if action == 6 {
+                if phase != 2 { return }
+                session.status = 130
+                let prompt = "^C\r\n$ "
+                if !telnet_send(fd, prompt) { return }
+                tty_record(policy, 3, prompt)
+                deadline = std.sys.Clock.now() + policy.idle_seconds * 1000000000
+                continue
+            }
             if action == 3 {
                 telnet_option(policy, t)
                 if t.verb == 251 && t.option == 31 {
@@ -211,4 +221,14 @@ test "Telnet NAWS preserves escaped 255 and rejects short frames" {
     let short: Vec<u8> = [255, 250, 31, 0, 255]
     for b in short { assert telnet_byte(mut t, b, 32) == 0 }
     assert telnet_byte(mut t, 240, 32) == 5
+}
+
+test "Telnet interrupt discards partial input before the next command" {
+    let t = Terminal {}
+    assert telnet_byte(mut t, 97, 8) == 0
+    assert telnet_byte(mut t, 3, 8) == 6
+    assert t.line.is_empty()
+    assert telnet_byte(mut t, 98, 8) == 0
+    assert telnet_byte(mut t, 13, 8) == 1
+    assert t.line.len() == 1 && t.line[0] == 98
 }
