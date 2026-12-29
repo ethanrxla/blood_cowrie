@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct Metadata {
+    mode: str = "-rw-r--r--"
+    owner: str = "root"
+    group: str = "root"
+    size: str = "0"
+    stamp: str = ""
+}
+
+priv fn owner_name(id: str) -> str {
+    match id { "0" => "root", "1000" => "guest", _ => id.clone() }
+}
+
+priv fn metadata(fs: Vfs, path: str) -> Metadata {
+    let m = Metadata { stamp: fs.stamp.clone() }
+    if is_dir(fs, path) { m.mode = "drwxr-xr-x"; m.size = "4096" }
+    if vfs_writable(path) || path == VFS_HOME { m.owner = "guest"; m.group = "guest" }
+    let name = vfs_name(path)
+    let i = vfs_index(fs, path)
+    if i < fs.files.len() && fs.files[i].size > 0 { m.size = "${fs.files[i].size}" }
+    else if i < fs.files.len() { m.size = "${fs.files[i].data.len()}" }
+    else if image_metadata(image_path(vfs_parent(path))) is .Some(rows) {
+        for row in rows.lines() {
+            if !row.starts_with("$name\t") { continue }
+            let f = row.split("\t")
+            if f.len() == 6 {
+                m.mode = f[1].clone()
+                m.owner = owner_name(f[2])
+                m.group = owner_name(f[3])
+                m.size = f[4].clone()
+                m.stamp = f[5].clone()
+            }
+            break
+        }
+    }
+    for item in fs.modes { if item.path == path { m.mode = item.data.clone() } }
+    m
+}
+
+priv fn change_mode(mut fs: Vfs, w: Vec<str>) -> Reply {
+    if w.len() < 3 { return usage("chmod", "missing operand") }
+    let bits: Vec<str> = ["---", "--x", "-w-", "-wx", "r--", "r-x", "rw-", "rwx"]
+    for i in 2..w.len() {
+        let path = vfs_path(fs.cwd, w[i])
+        if !is_dir(fs, path) && file_data(fs, path).is_none() { return error_reply("chmod: cannot access '${w[i]}': No such file or directory", 1) }
+        if !vfs_writable(path) { return error_reply("chmod: changing permissions of '${w[i]}': Operation not permitted", 1) }
+        let old = metadata(fs, path).mode.clone()
+        let mode = old[..1].clone()
+        let spec = w[1]
+        if spec == "+x" || spec == "-x" || spec == "a+x" {
+            for j in 0..3 {
+                mode.push(old[1+j*3..3+j*3])
+                mode.push(if spec == "-x" { "-" } else { "x" })
+            }
+        } else {
+            if spec.len() != 3 { return error_reply("chmod: invalid mode: '$spec'", 1) }
+            for j in 0..3 {
+                let c = spec.byte(j)
+                if c < 48 || c > 55 { return error_reply("chmod: invalid mode: '$spec'", 1) }
+                mode.push(bits[c.to_u64()-48])
+            }
+        }
+        fs.modes.retain(|item| item.path != path)
+        if fs.modes.len() >= VFS_LIMIT { return error_reply("chmod: cannot allocate memory", 1) }
+        fs.modes.push(VFile { path, data: mode })
+    }
+    Reply {}
+}
+
+priv fn list_command(fs: Vfs, w: Vec<str>) -> Reply {
+    let long = false
+    let all = false
+    let almost = false
+    let self_only = false
+    let paths: Vec<str> = []
+    for i in 1..w.len() {
+        let arg = w[i]
+        if arg.starts_with("-") {
+            long = long || arg.contains("l")
+            all = all || arg.contains("a")
+            almost = almost || arg.contains("A")
+            self_only = self_only || arg.contains("d")
+        } else { paths.push(arg.clone()) }
+    }
+    if paths.is_empty() { paths.push(".") }
+    let out = ""
+    let status: u8 = 0
+    for label in paths {
+        let base = vfs_path(fs.cwd, label)
+        let directory = is_dir(fs, base)
+        if !directory && file_data(fs, base).is_none() && image_link(base).is_none() {
+            out.push("ls: cannot access '$label': No such file or directory\n")
+            status = 2
+            continue
+        }
+        let listing = directory && !self_only
+        let rows = if listing { vfs_listing(fs, base, all || almost) } else { Reply { text: "$label\n" } }
+        if rows.status != 0 { return rows }
+        if listing && paths.len() > 1 { out.push("$label:\n") }
+        let body = ""
+        let blocks: u64 = 0
+        for name in rows.text.lines() {
+            if listing && !all && (name == "." || name == "..") { continue }
+            if long {
+                let path = vfs_path(if listing { base } else { fs.cwd }, name)
+                let m = metadata(fs, path)
+                let size = std.num.min(std.num.parse_u64(m.size) ?? 0, 1000000000000)
+                if !m.mode.starts_with("l") { blocks += ((size + 4095) / 4096) * 4 }
+                let links = if m.mode.starts_with("d") { "2" } else { "1" }
+                body.push("${m.mode} $links ${m.owner} ${m.group} ${m.size} ${m.stamp} ")
+                body.push(name)
+                if image_link(path) is .Some(target) { body.push(" -> $target") }
+            } else { body.push(name) }
+            body.push("\n")
+            if out.len() + body.len() > VFS_OUTPUT { return error_reply("ls: Output limit exceeded", 1) }
+        }
+        if listing && long { out.push("total $blocks\n") }
+        out.push(body)
+    }
+    Reply { text: out, status }
+}

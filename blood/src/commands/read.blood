@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct ReadSpec { names: Vec<str> = [], raw: bool = false, ifs: str = " \t\n" }
+
+// Byte offsets in the unescaped string keep slicing at scalar boundaries.
+priv fn read_fields(spec: ReadSpec, data: str, mut consumed: u64) -> Vec<str> {
+    let text = ""
+    let marks: Vec<u8> = []
+    let escaped = false
+    for scalar in data.chars() {
+        let ch = ""
+        std.text.push_scalar(mut ch, scalar)
+        consumed += ch.len()
+        if !spec.raw && !escaped && scalar == 92 { escaped = true; continue }
+        if scalar == 10 {
+            if !escaped { break }
+            escaped = false
+            continue
+        }
+        let separator = !escaped && spec.ifs.contains(ch)
+        let mark: u8 = if !separator { 0 } else if scalar == 32 || scalar == 9 { 1 } else { 2 }
+        for _ in 0..ch.len() { marks.push(mark) }
+        text.push(ch)
+        escaped = false
+    }
+    if spec.names.is_empty() { return [text] }
+    let result: Vec<str> = []
+    let n = text.len()
+    let i: u64 = 0
+    while i < n && marks[i] == 1 { i += 1 }
+    while n > i && marks[n-1] == 1 { n -= 1 }
+    for k in 0..spec.names.len() {
+        let a = i
+        while i < n && marks[i] == 0 { i += 1 }
+        let b = i
+        while i < n && marks[i] == 1 { i += 1 }
+        if i < n && marks[i] == 2 {
+            i += 1
+            while i < n && text.byte(i) >= 128 && text.byte(i) < 192 { i += 1 }
+            while i < n && marks[i] == 1 { i += 1 }
+        }
+        if k+1 == spec.names.len() && i < n { b = n }
+        result.push(text[a..b].clone())
+    }
+    result
+}
+
+priv fn read_assign(mut s: Session, spec: ReadSpec, data: str, shared: bool) -> Reply {
+    let consumed: u64 = 0
+    let fields = read_fields(spec, data, mut consumed)
+    if shared { s.shared = .Some(data[consumed..].clone()) }
+    if consumed > LINE_LIMIT+1 { return error_reply("input limit", 1) }
+    let assignments: Vec<str> = []
+    for i in 0..fields.len() {
+        let name = if spec.names.is_empty() { "REPLY" } else { spec.names[i].clone() }
+        assignments.push("$name=${fields[i]}")
+    }
+    let r = assign_vars(mut s, assignments, 0)
+    if consumed == 0 || data.byte(consumed-1) != 10 { r.status = 1 }
+    r
+}
+
+priv fn read_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let spec = ReadSpec {}
+    for v in s.vars { if v.path == "IFS" { spec.ifs = v.data.clone() } }
+    let prompt = ""
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") {
+        let opt = w[i]
+        i += 1
+        if opt == "--" { break }
+        if opt == "-r" { spec.raw = true; continue }
+        if opt == "-p" && i < w.len() { prompt = w[i].clone(); i += 1; continue }
+        let why = if opt == "-p" { "option requires an argument" } else { "invalid option" }
+        return Reply { text: "-bash: read: $opt: $why\n${image_command("read --help") ?? ""}", status: 2 }
+    }
+    while i < w.len() {
+        let name = w[i]
+        let bad = error_reply("-bash: read: `$name': not a valid identifier", 1)
+        if name.is_empty() || name.len() > 128 || (name.byte(0) >= 48 && name.byte(0) <= 57) { return bad }
+        for j in 0..name.len() { if !name_byte(name.byte(j)) { return bad } }
+        spec.names.push(name.clone())
+        i += 1
+    }
+    if s.piped { return read_assign(mut s, spec, input, false) }
+    if s.shared is .Some(data) {
+        let copy = data.clone()
+        return read_assign(mut s, spec, copy, true)
+    }
+    s.prompt = Dialogue { step: "read", read: spec }
+    Reply { text: prompt }
+}
+
+test "Cowrie read handles here strings, scoped IFS, escapes and interactive input" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "read -r a b <<< '  x   y  z  '; echo \"[$$a][$$b]\"")
+    assert a.text == "[x][y  z]\n"
+    let assert .Some(b) = dispatch(mut s, "IFS=: read -r a b <<< 'x:y::'; echo \"[$$a][$$b]\"")
+    assert b.text == "[x][y::]\n"
+    let assert .Some(c) = dispatch(mut s, "read a b <<< 'x\\ y z'; echo \"[$$a][$$b]\"")
+    assert c.text == "[x y][z]\n"
+    let assert .Some(d) = dispatch(mut s, "read -p 'name? ' x")
+    assert d.text == "name? "
+    let _ = dispatch(mut s, "typed words")
+    let assert .Some(e) = dispatch(mut s, r"echo $x")
+    assert e.text == "typed words\n"
+}
+
+test "multiple reads share pipe and loop input" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "printf 'a\\nb\\n' | { read x; read y; read z; echo \"$$?[$$x][$$y][$$z]\"; }")
+    assert a.text == "1[a][b][]\n"
+    let assert .Some(b) = dispatch(mut s, "printf 'a\\nb\\n' | while IFS= read -r l; do echo l=$$l; done")
+    assert b.text == "l=a\nl=b\n"
+    let assert .Some(c) = dispatch(mut s, "printf 'Name:\\tx\\nPid:\\t42\\n' > /tmp/status; while IFS=: read -r k v; do case \"$$k\" in Pid) p=$$v;; esac; done < /tmp/status; echo \"[$$p]\"")
+    assert c.text == "[\t42]\n"
+}

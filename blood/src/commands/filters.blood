@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn wc_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let flags = ""
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") && w[i] != "-" {
+        if w[i] == "--" { i += 1; break }
+        flags.push(w[i])
+        i += 1
+    }
+    let all = flags.is_empty()
+    let out = ""
+    let start = i
+    let total_lines: u64 = 0
+    let total_words: u64 = 0
+    let total_bytes: u64 = 0
+    let total_chars: u64 = 0
+    while true {
+        let total = i == w.len() && start < i
+        let name = if total { "total" } else if i < w.len() { w[i].clone() } else { "" }
+        let lines: u64 = 0
+        let words: u64 = 0
+        let bytes: u64 = 0
+        let chars: u64 = 0
+        if total {
+            lines = total_lines
+            words = total_words
+            bytes = total_bytes
+            chars = total_chars
+        } else {
+            let use_stdin = name.is_empty() || name == "-"
+            let file = if use_stdin { "" } else { file_data(fs, vfs_path(fs.cwd, name)) ?? return vfs_error("wc", name, "No such file or directory") }
+            let data = if use_stdin { input[..] } else { file[..] }
+            bytes = data.len()
+            for c in data.chars() {
+                chars += 1
+                if c == 10 { lines += 1 }
+            }
+            words = std.text.split_whitespace(data).len()
+            total_lines += lines
+            total_words += words
+            total_bytes += bytes
+            total_chars += chars
+        }
+        let fields: Vec<u64> = []
+        if all || flags.contains("l") { fields.push(lines) }
+        if all || flags.contains("w") { fields.push(words) }
+        if flags.contains("m") { fields.push(chars) }
+        if all || flags.contains("c") { fields.push(bytes) }
+        if fields.is_empty() { return usage("wc", "invalid option") }
+        for j in 0..fields.len() {
+            if j > 0 { out.push(" ") }
+            if fields.len() > 1 && name.is_empty() {
+                std.text.push_u64_pad_start(mut out, fields[j], 7, std.text.Char(32))
+            } else { out.push("${fields[j]}") }
+        }
+        if !name.is_empty() { out.push(" $name") }
+        out.push("\n")
+        if i == w.len() { break }
+        i += 1
+        if i == w.len() && i == start + 1 { break }
+    }
+    Reply { text: out }
+}
+
+priv fn transform(w: Vec<str>, input: str) -> Reply {
+    if w.len() != 3 { return usage("tr", "missing operand") }
+    let a = w[1]
+    let b = w[2]
+    if (a == "a-z" && b == "A-Z") || (a == "[:lower:]" && b == "[:upper:]") {
+        return Reply { text: std.text.ascii_upper_str(input) }
+    }
+    if (a == "A-Z" && b == "a-z") || (a == "[:upper:]" && b == "[:lower:]") {
+        return Reply { text: std.text.ascii_lower_str(input) }
+    }
+    let remove = a == "-d"
+    let from = std.text.replace(if remove { b.clone() } else { a.clone() }, r"\n", "\n")
+    let to = std.text.replace(b, r"\n", "\n")
+    if !remove && to.is_empty() { return error_reply("tr: when not truncating set1, string2 must be non-empty", 1) }
+    let out = ""
+    for c in input.chars() {
+        let pos: u64 = 0
+        let found = for x in from.chars() {
+            if x == c { break true }
+            pos += 1
+        } else { false }
+        if !found { std.text.push_scalar(mut out, c) }
+        else if !remove {
+            let last = c
+            for x in to.chars() {
+                last = x
+                if pos == 0 { break }
+                pos -= 1
+            }
+            std.text.push_scalar(mut out, last)
+        }
+        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    }
+    Reply { text: out }
+}
+
+priv fn select_fields(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let awk = w[0] == "awk"
+    let sep = if awk { "" } else { "\t" }
+    let index: u64 = 0
+    let i: u64 = 1
+    while i < w.len() {
+        let word = w[i]
+        if word.starts_with(if awk { "-F" } else { "-d" }) {
+            sep = word[2..].clone()
+            if sep.is_empty() {
+                i += 1
+                if i == w.len() { return usage(w[0], "missing delimiter") }
+                sep = w[i].clone()
+            }
+        } else if !awk && word.starts_with("-f") {
+            let number = word[2..].clone()
+            if number.is_empty() {
+                i += 1
+                if i == w.len() { return usage("cut", "missing field") }
+                number = w[i].clone()
+            }
+            index = std.num.parse_u64(number) ?? return usage("cut", "invalid field value")
+        } else if awk && word.starts_with(r"{print $") && word.ends_with("}") {
+            index = std.num.parse_u64(word[8..word.len()-1]) ?? return error_reply("awk: syntax error", 2)
+            i += 1
+            break
+        } else { break }
+        i += 1
+    }
+    if index == 0 { return usage(w[0], "invalid field value") }
+    let args: Vec<str> = ["cat"]
+    while i < w.len() { args.push(w[i].clone()); i += 1 }
+    let r = vfs_read(fs, args, input)
+    if r.status != 0 { return r }
+    let out = ""
+    for line in r.text.lines() {
+        let fields = if sep.is_empty() { std.text.split_whitespace(line) } else { line.split(sep) }
+        if !awk && fields.len() == 1 { out.push(line) }
+        else if index <= fields.len() { out.push(fields[index-1]) }
+        out.push("\n")
+    }
+    Reply { text: out }
+}

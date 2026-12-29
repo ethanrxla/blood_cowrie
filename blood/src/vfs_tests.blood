@@ -63,3 +63,16 @@ test "VFS rejects overlong writes and resource exhaustion" {
     assert vfs_redirect(mut fs, "full", "overwrite", false)
 }
 
+
+test "image reads, directory merge and copy on write" {
+    let fs = Vfs {}
+    let other = Vfs {}
+    assert vfs_test(mut fs, ["ls", "/proc"]).text.contains("cpuinfo")
+    assert vfs_test(mut fs, ["cat", "/proc/cpuinfo"]).text.contains("processor")
+    assert vfs_test(mut fs, ["cat", "/etc/passwd"]).text.starts_with("root:")
+    assert vfs_test(mut fs, ["cp", "/etc/passwd", "users"]).status == 0
+    assert vfs_redirect(mut fs, "users", "changed", false)
+    assert vfs_test(mut fs, ["cat", "users"]).text == "changed"
+    assert vfs_test(mut other, ["cat", "users"]).status == 1
+    assert vfs_test(mut other, ["cat", "/etc/passwd"]).text.starts_with("root:")
+}

@@ -3,10 +3,10 @@ namespace cowrie
 
 // Both URL authority and prompt template belong to the operator. A command is
 // never a URL, an executable, an argument, a tool call or a local file path.
-priv struct Config { frames: bool = false, model: str = "", port: u16 = 11434 }
+priv struct Config { directory: str = "", frames: bool = false, model: str = "", port: u16 = 11434 }
 @derive(std.Json)
 priv struct Generate { model: str, prompt: str, stream: bool = true, options: Budget = Budget {} }
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Budget { num_predict: u64 = 256, temperature: u64 = 0 }
 @derive(std.Json)
 priv struct Token { response: str = "", done: bool = false, error: str = "" }
@@ -24,6 +24,9 @@ priv struct Output {
 @derive(std.Json)
 priv struct Finish {
     kind: str = "end"
+    waiting: bool = false
+    hidden: bool = false
+    sha256: str = ""
     status: u8
     stop: bool
     source: str
@@ -71,10 +74,10 @@ priv fn consume_record(mut d: Decoder) -> Option<str> {
     .Some(safe_text(t.response))
 }
 
-priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> bool
+priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Output) -> bool
     needs { http.Client, std.sys.Stdio, std.sys.Clock } {
-    let context = std.text.join(s.turns, "\n")
-    let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host lab, user guest, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
+    let context = std.text.join(s.context, "\n")
+    let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host ${s.fs.host.name}, user ${s.user.name}, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
     let body = Generate { model: config.model.clone(), prompt }
     let req = http.ClientRequest.post("http://127.0.0.1:${config.port}/api/generate")
         .with_json(body)
@@ -86,11 +89,13 @@ priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> b
     defer http.Client.close_body_quiet(move handle)
     if status != 200 { return false }
     let d = Decoder {}
-    while !d.done {
+    // Drain HTTP framing after the final model record so the pool can reuse the socket.
+    while true {
         let .Ok(chunk) = try http.Client.read_body(mut handle, 8192) else { return false }
         d.bytes += chunk.data.len()
         if d.bytes > 524288 || (chunk.data.is_empty() && !chunk.done) { return false }
         for byte in chunk.data {
+            if d.done { continue }
             if byte == 10 {
                 let .Some(delta) = consume_record(mut d) else { return false }
                 if !emit(mut out, delta) { return false }
@@ -119,4 +124,28 @@ test "model chunks keep Unicode and refuse errors and terminal controls" {
     assert consume_record(mut d) == .Some("café") && d.done
     d.pending.push_bytes(b"{\"error\":\"failed\"}")
     assert consume_record(mut d).is_none()
+}
+
+// Explicit operator opt-in. The model endpoint is independent of download policy.
+pub fn serve_worker(args: Vec<str>) -> u8 needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let directory = ""
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--quarantine" {
+            i += 1
+            if i == args.len() || args[i].is_empty() { return 2 }
+            directory = args[i].clone()
+        } else { rest.push(args[i].clone()) }
+        i += 1
+    }
+    let .Some(cfg) = options(rest) else { return 2 }
+    cfg.directory = move directory
+    worker_loop(cfg)
+}
+
+// Keep the wire protocol and model-specific decoder behind this boundary.
+priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> bool
+    needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    ollama_generate(config, s, command, mut out)
 }

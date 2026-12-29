@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct CaseArm { patterns: Vec<str>, body: str }
+priv struct Selection { raw: str, values: Vec<str>, arms: Vec<CaseArm> = [], end: u64 = 0 }
+
+priv fn case_boundary(line: str, start: u64, stops: str, depth: u64) -> Option<u64> {
+    let i = start
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == 92 { i += 2; continue }
+        if c == 39 { i = std.text.find_from(line, "'", i+1) ?? return .None }
+        else if c == 34 || c == 96 { i = sub_end(line, i+1, c, depth+1) ?? return .None }
+        else if c == 36 && i+1 < line.len() && line.byte(i+1) == 40 {
+            i = sub_end(line, i+2, 41, depth+1) ?? return .None
+        } else {
+            for j in 0..stops.len() { if stops.byte(j) == c { return .Some(i) } }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn case_close(line: str, i: u64) -> bool {
+    if i+4 > line.len() || !line[i..].starts_with("esac") { return false }
+    if i+4 == line.len() { return true }
+    let c = line.byte(i+4)
+    c == 32 || c == 9 || c == 10 || c == 59 || c == 41 || c == 38 || c == 124 || c == 62
+}
+
+priv fn parse_case(line: str, start: u64, depth: u64) -> Option<Selection> {
+    if depth >= 4 { return .None }
+    let a = skip_space(line, start+4)
+    let b = case_boundary(line, a, " \t\n", depth) ?? return .None
+    let word = parse_depth(line[a..b], depth+1) ?? return .None
+    if word.len() != 1 || word[0].words.len() != 1 { return .None }
+    let result = Selection { raw: word[0].words[0].clone(), values: word[0].substitutions.clone() }
+    let i = skip_space(line, b)
+    if i+2 >= line.len() || !line[i..].starts_with("in") || skip_space(line, i+2) == i+2 { return .None }
+    i = skip_space(line, i+2)
+    while i < line.len() {
+        if case_close(line, i) { result.end = i+4; return .Some(result) }
+        if result.arms.len() >= 32 { return .None }
+        if line.byte(i) == 40 { i = skip_space(line, i+1) }
+        let patterns: Vec<str> = []
+        while i < line.len() {
+            let close = case_boundary(line, i, "|)", depth) ?? return .None
+            let item = parse_depth(line[i..close], depth+1) ?? return .None
+            if item.len() != 1 || item[0].words.len() != 1 || !item[0].substitutions.is_empty() { return .None }
+            patterns.push(item[0].words[0].clone())
+            i = skip_space(line, close+1)
+            if line.byte(close) == 41 { break }
+        }
+        let from = i
+        let end = line.len()
+        while i < line.len() {
+            let j = case_boundary(line, i, ";\n", depth) ?? return .None
+            i = skip_space(line, j+1)
+            if j+1 < line.len() && line.byte(j+1) == 59 { end = j; i = skip_space(line, j+2); break }
+            if case_close(line, i) { end = j; break }
+        }
+        if end == line.len() { return .None }
+        let body = line[from..end].clone()
+        if parse_depth(body, depth+1).is_none() { return .None }
+        result.arms.push(CaseArm { patterns, body })
+    }
+    .None
+}
+
+priv fn case_run(mut s: Session, choice: Selection, depth: u64) -> Reply {
+    if s.budget == 0 || depth >= 12 { return error_reply("bash: command limit", 2) }
+    s.budget -= 1
+    let values: Vec<str> = []
+    for token in choice.values {
+        if token.starts_with(r"$(") || token.byte(0) == 96 { return error_reply("bash: unsupported case expression", 2) }
+        values.push(parameter(s, token))
+    }
+    let value = expanded(choice.raw, values) ?? return error_reply("expansion limit", 2)
+    for arm in choice.arms {
+        for pattern in arm.patterns {
+            if filename_matches(value, pattern) {
+                if arm.body.is_empty() { return Reply {} }
+                return execute(mut s, arm.body, depth+1) ?? error_reply("command not found", 127)
+            }
+        }
+    }
+    Reply {}
+}
+
+test "case alternatives, empty bodies and lazy branches" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, r"v=c; case $v in a) echo fail;; (b|c) echo match;; *) echo fail;; esac; echo ok")
+    assert a.text == "match\nok\n"
+    let assert .Some(b) = dispatch(mut s, r"echo $(case foo in f*) echo esac;; esac)")
+    assert b.text == "esac\n"
+    let assert .Some(c) = dispatch(mut s, "case a in a) ;; *) echo fail;; esac")
+    assert c.text.is_empty()
+    let assert .Some(d) = dispatch(mut s, "if true; then case x in\n x) echo yes; esac; fi")
+    assert d.text == "yes\n"
+}

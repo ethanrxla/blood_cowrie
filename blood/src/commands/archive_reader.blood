@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// The compact image has no tar/zip dependencies. tools/build.py stages the
+// full reader here together with its dependency declarations.
+priv fn archive_index(_data: Vec<u8>) -> Option<ArchiveIndex> { .None }

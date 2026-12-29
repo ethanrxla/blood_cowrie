@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
+    let n = w.len()
+    if w[0] == "[" {
+        if n < 2 || w[n-1] != "]" { return error_reply("bash: [: missing ']'", 2) }
+        n -= 1
+    }
+    let i: u64 = 1
+    let invert = false
+    while i + 1 < n && w[i] == "!" { invert = !invert; i += 1 }
+    let ok = false
+    if n == i + 1 { ok = !w[i].is_empty() }
+    else if n == i + 2 {
+        let v = w[i+1]
+        let p = vfs_path(fs.cwd, v)
+        ok = match w[i] {
+            "-n" => !v.is_empty(),
+            "-z" => v.is_empty(),
+            "-x" => (is_dir(fs, p) || file_data(fs, p).is_some()) && metadata(fs, p).mode.contains("x"),
+            "-w" => vfs_writable(p) && (is_dir(fs, p) || file_data(fs, p).is_some()),
+            "-d" => is_dir(fs, p),
+            "-f" => file_data(fs, p).is_some(),
+            "-s" => !(file_data(fs, p) ?? "").is_empty(),
+            "-e" | "-r" => is_dir(fs, p) || file_data(fs, p).is_some(),
+            "-L" | "-h" => image_link(p).is_some(),
+            _ => return error_reply("bash: ${w[0]}: ${w[i]}: unary operator expected", 2),
+        }
+    } else if n == i + 3 {
+        let a = w[i]
+        let b = w[i+2]
+        let op = w[i+1]
+        if op == "=" || op == "==" { ok = a == b }
+        else if op == "!=" { ok = a != b }
+        else {
+            let x = std.num.parse_i64(a) ?? return error_reply("bash: ${w[0]}: $a: integer expression expected", 2)
+            let y = std.num.parse_i64(b) ?? return error_reply("bash: ${w[0]}: $b: integer expression expected", 2)
+            ok = match op {
+                "-gt" => x > y,
+                "-lt" => x < y,
+                "-ge" => x >= y,
+                "-le" => x <= y,
+                "-eq" => x == y,
+                "-ne" => x != y,
+                _ => return error_reply("bash: ${w[0]}: $op: binary operator expected", 2),
+            }
+        }
+    } else if n > i { return error_reply("bash: ${w[0]}: too many arguments", 2) }
+    Reply { status: if ok != invert { 0 } else { 1 } }
+}
+
+priv fn environment(s: Session, w: Vec<str>) -> Reply {
+    let out = ""
+    let status: u8 = 0
+    if w[0] == "printenv" && w.len() > 1 {
+        for i in 1..w.len() {
+            let value = variable(s, w[i])
+            if value.is_empty() { status = 1 } else { out.push("$value\n") }
+            if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        }
+    } else {
+        let keys: Vec<str> = ["SHELL", "PWD", "LOGNAME", "HOME", "USER", "PATH"]
+        for v in s.vars { if !keys.contains(v.path) { keys.push(v.path.clone()) } }
+        for key in keys {
+            out.push("$key=${variable(s, key)}\n")
+            if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        }
+    }
+    Reply { text: out, status }
+}
+
+priv fn command_paths(fs: Vfs, w: Vec<str>) -> Reply {
+    let internals: Vec<str> = ["cd", "pwd", "echo", "false", "true", "export", "unset", "history", "exit", "test", "printf"]
+    let binaries: Vec<str> = ["cat", "ls", "pwd", "echo", "id", "whoami", "bash", "sh", "grep", "uname", "wc", "true", "false"]
+    let i: u64 = 1
+    if w.len() > 1 && (w[1] == "-v" || w[1] == "-a") { i += 1 }
+    let out = ""
+    let status: u8 = 0
+    while i < w.len() {
+        let name = w[i]
+        let builtin_name = internals.contains(name)
+        if w[0] == "command" && builtin_name { out.push("$name\n") }
+        else if !name.contains("/") && (file_data(fs, "/usr/bin/$name").is_some() ||
+            binaries.contains(name)) {
+            out.push("/usr/bin/$name\n")
+        } else { status = 1 }
+        i += 1
+    }
+    Reply { text: out, status }
+}
+
+priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply> {
+    let cmd = w[0]
+    match cmd {
+        "[" | "test" => .Some(condition(s.fs, w))
+        "env" | "printenv" | "set" => .Some(environment(s, w))
+        "unset" => {
+            for i in 1..w.len() { s.vars.retain(|v| v.path != w[i]) }
+            .Some(Reply {})
+        }
+        "which" | "command" => .Some(command_paths(s.fs, w))
+        "dir" => {
+            let args = w.clone()
+            args[0] = "ls"
+            vfs_command(mut s.fs, args, stdin)
+        }
+        "users" | "logname" => .Some(Reply { text: "${s.user.name}\n" })
+        "groups" => {
+            if w.len() == 1 { return .Some(Reply { text: "${s.user.name} \n" }) }
+            let out = ""
+            for i in 1..w.len() {
+                if w[i] != "root" && w[i] != "guest" { return .Some(error_reply("groups: '${w[i]}': no such user", 1)) }
+                out.push("${w[i]} : ${w[i]} \n")
+            }
+            .Some(Reply { text: out })
+        }
+        "read" => .Some(read_command(mut s, w, stdin))
+        "arch" => .Some(Reply { text: "${s.fs.host.machine}\n" })
+        _ => vfs_command(mut s.fs, w, stdin)
+    }
+}

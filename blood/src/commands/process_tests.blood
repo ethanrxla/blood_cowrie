@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+test "session clock, deferred sleep and process identities" {
+    let s = Session {}
+    set_clock(mut s, 1704067200123456789)
+    let assert .Some(r) = dispatch(mut s, r"date +%s.%N; date +%F; echo $$ $PPID")
+    assert r.text == "1704067200.123456789\n2024-01-01\n28104 28103\n"
+    let assert .Some(p) = dispatch(mut s, "ps -ef")
+    assert p.text.contains("sshd: guest@pts/0") && p.text.contains("-bash")
+    let assert .Some(a) = dispatch(mut s, "sleep 2s 1")
+    assert a.status == 0 && s.delay_ms == 3000
+    let assert .Some(b) = dispatch(mut s, "sleep -1")
+    assert b.status == 1 && s.delay_ms == 0
+}

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+test "long listings combine immutable metadata and session modes" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, "ls -ld /tmp")
+    assert r.text.starts_with("drwxrwxrwt 2 root root ")
+    let assert .Some(a) = dispatch(mut s, "echo yes > file; chmod 750 file; test -x file && ls -l file")
+    assert a.text.starts_with("-rwxr-x--- 1 guest guest 4 ")
+    let assert .Some(b) = dispatch(mut s, "rm file; touch file; test -x file")
+    assert b.status == 1
+}
+
+test "globbing respects quotes, hidden entries, Unicode and comments" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"touch b.txt a.txt .c.txt; echo *.txt '*.txt' \*.txt # ignored")
+    assert r.text == "a.txt b.txt *.txt *.txt\n"
+    assert filename_matches("café", "c*?f?")
+    let assert .Some(a) = dispatch(mut s, "echo /home/g*st nomatch*")
+    assert a.text == "/home/guest nomatch*\n"
+}

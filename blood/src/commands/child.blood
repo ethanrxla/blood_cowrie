@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Child shells see a snapshot. Only simulated file changes and elapsed
+// time survive. No host interpreter or downloaded bytes are accessible.
+priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    if s.nesting >= 4 || s.parents.len() >= 8 { return error_reply("bash: nesting limit", 2) }
+    let script = ""
+    let args: Vec<str> = []
+    if w.len() > 1 && w[1] == "-c" {
+        if w.len() > 2 { script = std.text.join(w.slice(2, w.len()), " ") }
+    } else if s.piped || !input.is_empty() { script = input.clone() }
+    else if w.len() > 1 && !w[1].starts_with("-") {
+        let path = vfs_path(s.fs.cwd, w[1])
+        if is_dir(s.fs, path) { return error_reply("${w[0]}: ${w[1]}: Is a directory", 126) }
+        script = file_data(s.fs, path) ?? return error_reply("${w[0]}: ${w[1]}: No such file or directory", 127)
+        args = w.slice(2, w.len())
+    } else {
+        s.parents.push(Login { user: s.user.clone(), cwd: s.fs.cwd.clone(), previous: s.fs.previous.clone(), vars: s.vars.clone() })
+        return Reply {}
+    }
+    let child = s.clone()
+    child.nesting += 1
+    child.parents.clear()
+    child.positional = move args
+    child.shell_pid = s.next_pid
+    child.delay_ms = 0
+    let out = ""
+    let code: u8 = 0
+    let rows: Vec<str> = []
+    if script.len() <= LINE_LIMIT && parse_line(script).is_some() { rows.push(script.clone()) }
+    else { for row in script.lines() { rows.push(row.clone()) } }
+    for row in rows {
+        if child.budget == 0 { return error_reply("bash: command limit", 2) }
+        child.budget -= 1
+        let reply = execute(mut child, row, 0) ?? error_reply("command not found", 127)
+        if out.len() + reply.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        out.push(reply.text)
+        code = reply.status
+        if reply.stop || !child.prompt.step.is_empty() { break }
+    }
+    child.fs.cwd = s.fs.cwd.clone()
+    child.fs.previous = s.fs.previous.clone()
+    s.fs = child.fs.clone()
+    s.delay_ms = std.num.min(86400000u64, s.delay_ms + child.delay_ms)
+    s.next_pid = child.next_pid
+    s.budget = child.budget
+    Reply { text: out, status: code }
+}
+
+test "nested scripts isolate variables, share virtual writes and bound recursion" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, r"X=outer; sh -c 'X=inner; echo $X > memo; exit 7'; echo $? $X; cat memo")
+    assert a.text == "7 outer\ninner\n"
+    let assert .Some(b) = dispatch(mut s, r"echo 'echo $# $1; shift; echo $1' > x; bash x one two")
+    assert b.text == "2 one\ntwo\n"
+    let assert .Some(c) = dispatch(mut s, "echo 'sh loop' > loop; sh loop")
+    assert c.status == 2
+    let assert .Some(d) = dispatch(mut s, "true | passwd")
+    assert d.status == 10 && s.prompt.step.is_empty()
+}
+
+test "redirection order and failed redirection prevent side effects" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "cat absent 2>/dev/null; echo ok 1>file; cat file")
+    assert a.text == "ok\n"
+    let assert .Some(b) = dispatch(mut s, "cat absent >file 2>&1; cat file")
+    assert b.text.contains("No such file")
+    let assert .Some(c) = dispatch(mut s, "cat absent 2>&1 | wc -l")
+    assert c.text == "1\n"
+    let _ = dispatch(mut s, "touch unexpected >/etc/hostname")
+    assert file_data(s.fs, "/home/guest/unexpected").is_none()
+    let assert .Some(d) = dispatch(mut s, ">file; wc -c < file")
+    assert d.text == "0\n"
+}

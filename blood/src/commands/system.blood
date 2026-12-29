@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn cpu_count(fs: Vfs, w: Vec<str>) -> Reply {
+    let ignore: u64 = 0
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        if arg == "--all" { i += 1; continue }
+        let number = ""
+        if arg == "--ignore" {
+            i += 1
+            if i == w.len() { return usage("nproc", "option '--ignore' requires an argument") }
+            number = w[i].clone()
+        } else if arg.starts_with("--ignore=") { number = arg[9..].clone() }
+        else if arg.starts_with("--") { return usage("nproc", "unrecognized option '$arg'") }
+        else { return usage("nproc", "extra operand '$arg'") }
+        ignore = std.num.parse_u64(number) ?? return error_reply("nproc: invalid number: '$number'", 1)
+        i += 1
+    }
+    let data = file_data(fs, "/proc/cpuinfo") ?? ""
+    let count: u64 = 0
+    for line in data.lines() { if line.starts_with("processor") { count += 1 } }
+    let result = if count > ignore { count - ignore } else { 1 }
+    Reply { text: "$result\n" }
+}
+
+priv fn memory_stat(data: str, key: str) -> u64 {
+    for line in data.lines() {
+        if line.starts_with("$key:") {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() > 1 { return std.num.min(std.num.parse_u64(fields[1]) ?? 0, 1000000000000) }
+        }
+    }
+    0
+}
+
+priv fn memory_row(label: str, values: Vec<u64>, unit: u64) -> str {
+    let out = label.clone()
+    for i in 0..values.len() {
+        if i > 0 { out.push(" ") }
+        std.text.push_u64_pad_start(mut out, values[i] * 1024 / unit, 11, std.text.Char(32))
+    }
+    out.push("\n")
+    out
+}
+
+priv fn free_command(fs: Vfs, w: Vec<str>) -> Reply {
+    let data = file_data(fs, "/proc/meminfo") ?? return error_reply("free: Memory information file /proc/meminfo does not exist", 1)
+    let unit: u64 = 1024
+    for i in 1..w.len() {
+        unit = match w[i] { "-b" => 1, "-m" => 1048576, "-g" => 1073741824, _ => 1024 }
+    }
+    let total = memory_stat(data, "MemTotal")
+    let free = std.num.min(total, memory_stat(data, "MemFree"))
+    let avail = memory_stat(data, "MemAvailable")
+    if avail == 0 || avail > total { avail = free }
+    let cache = memory_stat(data, "Buffers") + memory_stat(data, "Cached") + memory_stat(data, "SReclaimable")
+    let swap = memory_stat(data, "SwapTotal")
+    let unused = std.num.min(swap, memory_stat(data, "SwapFree"))
+    let out = "               total        used        free      shared  buff/cache   available\n"
+    out.push(memory_row("Mem:     ", [total, total-avail, free, memory_stat(data, "Shmem"), cache, avail], unit))
+    out.push(memory_row("Swap:    ", [swap, swap-unused, unused], unit))
+    Reply { text: out }
+}
+
+priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply> {
+    let cmd = w[0]
+    let n = w.len()
+    let arg = if n > 1 { w[1].clone() } else { "" }
+    match cmd {
+        "adduser" | "useradd" => .Some(adduser_start(mut s, w))
+        "service" if n == 1 || arg == "-h" => .Some(Reply { text: image_command("service --help") ?? "" })
+        "service" if arg == "--status-all" => .Some(Reply { text: image_command("service --status-all") ?? "" })
+        "perl" if arg == "-v" => .Some(Reply { text: image_command("perl --version") ?? "" })
+        "sudo" if arg == "-V" => .Some(Reply { text: image_command("sudo --version") ?? "" })
+        "iptables" if arg == "--version" || arg == "-V" => .Some(Reply { text: "iptables v1.4.14\n" })
+        "ftpget" if n < 3 => .Some(Reply { text: image_command("ftpget --help") ?? "", status: 1 })
+        "nc" | "netcat" if n == 1 || arg == "-h" => .Some(Reply { text: image_command("nc --help") ?? "", status: 1 })
+        "scp" if n == 1 => .Some(Reply { text: image_command("scp --help") ?? "", status: 1 })
+        "ssh" => .Some(ssh_display(mut s, w))
+        "iptables" => .Some(rule_display(mut s, w))
+        "uptime" => .Some(Reply { text: "${s.clock_text}  up ${s.uptime_text},  1 user,  load average: 0.00, 0.00, 0.00\n" })
+        "last" if !s.login_text.is_empty() && !s.boot_text.is_empty() => {
+            let out = ""
+            std.text.push_pad_end(mut out, s.user.name, 8, std.text.Char(32))
+            out.push(" pts/0        ")
+            std.text.push_pad_end(mut out, s.peer_text, 16, std.text.Char(32))
+            out.push(" ${s.login_text}   still logged in\n\nwtmp begins ${s.boot_text}\n")
+            .Some(Reply { text: out })
+        }
+        "ifconfig" if !s.interfaces.is_empty() => .Some(Reply { text: s.interfaces.clone() })
+        "dd" => .Some(dd_command(mut s.fs, w, input))
+        "finger" => account_command(s.fs, cmd, arg)
+        "ethtool" if arg == "lo" => .Some(Reply { text: "Settings for lo:\n            Link detected: yes\n" })
+        "ethtool" if n == 1 => .Some(Reply { text: "ethtool: bad command line argument(s)\nFor more information run ethtool -h\n" })
+        "tar" if n < 3 => .Some(Reply { text: "tar: You must specify one of the `-Acdtrux' options\nTry `tar --help' or `tar --usage' for more information.\n", status: 2 })
+        "tftp" if n == 1 => .Some(error_reply("usage: tftp [-h] [-c C C] [-l L] [-g G] [-p P] [-r R] [hostname]", 1))
+        "dig" => .Some(dig_command(mut s, w))
+        "ping" if n > 1 => .Some(ping_command(mut s, w))
+        "ping" if n == 1 => .Some(Reply { text: "Usage: ping [-LRUbdfnqrvVaA] [-c count] [-i interval] [-w deadline]\n            [-p pattern] [-s packetsize] [-t ttl] [-I interface or address]\n            [-M mtu discovery hint] [-S sndbuf]\n            [ -T timestamp option ] [ -Q tos ] [hop1 ...] destination\n" })
+        "find" => .Some(find_command(s.fs, w))
+        "sed" => .Some(sed_command(s.fs, w, input))
+        "free" => .Some(free_command(s.fs, w))
+        "nproc" => .Some(cpu_count(s.fs, w))
+        "git" if arg == "--version" => .Some(Reply { text: "git version 2.34.1\n" })
+        "git" if arg == "clone" && n == 2 => .Some(Reply { text: "fatal: You must specify a repository to clone.\n" })
+        "python" if arg == "-V" || arg == "--version" => .Some(Reply { text: "Python 2.7.11+\n" })
+        "php" if arg == "-v" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-v" { "php --version" } else { "php --help" }) ?? "" })
+        "su" if arg == "--version" || arg == "-V" => .Some(Reply { text: "su from util-linux 2.38.1\n" })
+        "atq" if n == 1 => .Some(Reply {})
+        "atrm" if n == 1 => .Some(Reply { text: image_command("at --help") ?? "", status: 1 })
+        "atrm" => .Some(error_reply("at: unknown jobid: $arg", 1))
+        "crontab" => {
+            let user = if n > 2 && arg == "-u" { w[2].clone() } else { s.user.name.clone() }
+            if w.contains("-e") { return .Some(Reply { text: "must be privileged to use -e\n" }) }
+            if w.contains("-l") || w.contains("-r") || w.contains("-i") { return .Some(Reply { text: "no crontab for $user\n" }) }
+            .Some(Reply {})
+        }
+        "service" => .Some(Reply {})
+        "chpasswd" => .Some(change_passwords(input))
+        "git" => .Some(git_command(mut s.fs, w))
+        "gcc" => .Some(compiler_command(mut s, w))
+        "shutdown" | "poweroff" | "halt" | "reboot" => .Some(power_command(mut s, w))
+        "apt" | "apt-get" | "yum" => .Some(package_command(mut s, w))
+        "ethtool" => {
+            let key = "help"
+            for x in w {
+                if x.starts_with("lo") { key = "lo" }
+                if x.starts_with("eth0") { key = "eth0" }
+                if x.starts_with("eth1") { key = "eth1" }
+            }
+            .Some(Reply { text: image_command("ethtool --$key") ?? "" })
+        }
+        "netstat" if arg == "-V" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-V" { "netstat --version" } else { "netstat --help" }) ?? "" })
+        "netstat" => .Some(netstat_display(s, w))
+        "python" | "perl" => {
+            if arg == "-h" { return .Some(Reply { text: image_command("$cmd --help") ?? "" }) }
+            if n == 1 || arg.starts_with("-") || file_data(s.fs, vfs_path(s.fs.cwd, arg)).is_some() { return .Some(Reply {}) }
+            if cmd == "python" { return .Some(Reply { text: "python: can't open file '$arg': [Errno 2] No such file or directory\n" }) }
+            .Some(Reply { text: "Can't open perl script \"$arg\": No such file or directory\n" })
+        }
+        "php" => .Some(Reply {})
+        "chattr" => {
+            if n == 1 { return .Some(Reply { text: "Usage: chattr [-RVf] [-+=AacDdeijsSu] [-v version] files...\n" }) }
+            if n == 2 { return .Some(Reply { text: "Must use '-v', =, - or +'\n" }) }
+            let path = vfs_path(s.fs.cwd, w[2])
+            if is_dir(s.fs, path) || file_data(s.fs, path).is_some() { return .Some(Reply {}) }
+            .Some(Reply { text: "chattr: No such file or directory while trying to stat ${w[2]}\n" })
+        }
+        "du" if n == 1 => .Some(Reply { text: "28K     .\n" })
+        "wget" | "dget" if n == 1 => .Some(Reply { text: "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options.\n", status: 1 })
+        "busybox" if n > 1 => {
+            let args = w.slice(1, n)
+            if arg == "busybox" || arg.contains("/") { return .Some(error_reply("$arg: applet not found", 1)) }
+            .Some(builtin(mut s, args, input) ?? error_reply("$arg: applet not found", 1))
+        }
+        _ => {
+            if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }
+            shell_commands(mut s, w, input)
+        }
+    }
+}
+
+// Model only the bounded text stream. A byte boundary inside a Unicode scalar
+// cannot be represented by the shell's str response.
+priv fn dd_command(mut fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let block: u64 = 512
+    let count = OUTPUT_LIMIT
+    let source = ""
+    let dest = ""
+    for i in 1..w.len() {
+        let pair = std.text.splitn(w[i], "=", 2)
+        let key = pair[0]
+        if pair.len() != 2 { return error_reply("dd: unrecognized operand '$key'", 1) }
+        let value = pair[1]
+        if key == "if" { source = value.clone() }
+        else if key == "bs" || key == "count" {
+            let size = std.num.parse_u64(value) ?? return error_reply("dd: invalid number: '$value'", 1)
+            if key == "count" { count = std.num.min(size, OUTPUT_LIMIT) }
+            else if size == 0 { return error_reply("dd: invalid number: '$value'", 1) }
+            else { block = std.num.min(size, OUTPUT_LIMIT) }
+        } else if key == "of" { dest = value.clone() }
+        else { return error_reply("dd: unrecognized operand '$key'", 1) }
+    }
+    let data = input.clone()
+    if !source.is_empty() {
+        let path = vfs_path(fs.cwd, source)
+        if is_dir(fs, path) { return vfs_error("dd", source, "Is a directory") }
+        data = file_data(fs, path) ?? return vfs_error("dd", source, "No such file or directory")
+    }
+    let end = std.num.min(data.len(), block * count)
+    while end > 0 && end < data.len() && data.byte(end) >= 128 && data.byte(end) < 192 { end -= 1 }
+    if !dest.is_empty() && !vfs_redirect(mut fs, dest, data[..end].clone(), false) { return vfs_error("dd", dest, "Permission denied") }
+    Reply { text: if dest.is_empty() { data[..end].clone() } else { "" }, diagnostic: "0+0 records in\n0+0 records out\n0 bytes transferred in 0.695821 secs (0 bytes/sec)\n" }
+}
+
+priv fn account_command(fs: Vfs, cmd: str, user: str) -> Option<Reply> {
+    if user.is_empty() || user.starts_with("-") { return .None }
+    let accounts = file_data(fs, "/etc/passwd") ?? ""
+    for line in accounts.lines() {
+        let fields = line.split(":")
+        if fields.len() != 7 || fields[0] != user { continue }
+        if cmd == "passwd" && user != "guest" {
+            return .Some(error_reply("passwd: You may not view or modify password information for $user.", 1))
+        }
+        if cmd == "finger" {
+            return .Some(Reply { text: "Login: $user                               Name: ${fields[4]}\nDirectory: ${fields[5]}             Shell: ${fields[6]}\nNo mail.\nNo Plan.\n" })
+        }
+        return .None
+    }
+    if cmd == "finger" { return .Some(Reply { text: "finger: $user: no such user\n" }) }
+    .Some(error_reply("passwd: user '$user' does not exist", 1))
+}

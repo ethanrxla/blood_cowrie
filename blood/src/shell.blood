@@ -1,99 +1,496 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-priv struct Reply { text: str = "", status: u8 = 0, stop: bool = false }
-priv struct Session { fs: Vfs = Vfs {}, status: u8 = 0, turns: Vec<str> = [] }
+priv struct Reply { archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
+priv struct Session {
+    cleared_rules: bool = false
+    local_text: str = "192.0.2.20"
+    peer_port: str = "49152"
+    ssh_version: str = "OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018"
+    jobs: u64 = 0
+    last_job: u64 = 0
+    terminal: bool = true
+    interactive: bool = false
+    shared: Option<str> = .None
+    capture: bool = false
+    functions: Vec<Compound> = []
+    function_level: u64 = 0
+    loop_level: u64 = 0
+    signal: str = ""
+    budget: u64 = 256
+    nesting: u64 = 0
+    positional: Vec<str> = []
+    piped: bool = false
+    now_ns: i64 = 0
+    login_ns: i64 = 0
+    delay_ms: u64 = 0
+    shell_pid: u64 = 28104
+    next_pid: u64 = 28105
+    transfer_lists: bool = false
+    transferred: bool = false
+    transfer_prefix: str = ""
+    tail: Vec<Stage> = []
+    join_op: str = ""
+    pending: Option<Download> = .None
+    artifact: str = ""
+    user: Identity = Identity {}
+    parents: Vec<Login> = []
+    prompt: Dialogue = Dialogue {}
+    changed: Vec<VFile> = []
+    context: Vec<str> = []
+    history: Vec<str> = []
+    vars: Vec<VFile> = []
+    fs: Vfs = Vfs {}
+    status: u8 = 0
+    turns: Vec<str> = []
+    // Transport-supplied display values. No wall clock or peer lookup in dispatch.
+    clock_text: str = "00:00:00"
+    uptime_text: str = "1 min"
+    login_text: str = ""
+    boot_text: str = ""
+    peer_text: str = ""
+    interfaces: str = ""
+}
 
 priv fn error_reply(msg: str, status: u8) -> Reply {
     Reply { text: "$msg\n", status }
 }
 
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
+    if s.budget == 0 { return .Some(error_reply("bash: command limit", 2)) }
+    s.budget -= 1
     let cmd = words[0]
     let n = words.len()
+    if s.fs.installed.contains(cmd) { return .Some(Reply { text: "$cmd: Segmentation fault\n" }) }
+    if !s.functions.is_empty() {
+        let defs = s.functions.clone()
+        for g in defs {
+            if g.name == cmd { return .Some(call_function(mut s, g, words, input)) }
+        }
+    }
+    if cmd == "kill" || cmd == "/bin/kill" || cmd == "/usr/bin/kill" { return .Some(kill_command(mut s, words)) }
+    if cmd.starts_with("/bin/") || cmd.starts_with("/usr/bin/") || cmd.starts_with("/sbin/") || cmd.starts_with("/usr/sbin/") {
+        let name = vfs_name(cmd)
+        if cmd == "/bin/$name" || cmd == "/usr/bin/$name" || cmd == "/sbin/$name" || cmd == "/usr/sbin/$name" {
+            let args = words.clone()
+            args[0] = name
+            return builtin(mut s, args, input)
+        }
+    }
+    if n == 2 && (words[1] == "--help" || words[1] == "--version") {
+        if image_command("$cmd ${words[1]}") is .Some(text) { return .Some(Reply { text }) }
+    }
     match cmd {
-        "exit" | "logout" => .Some(Reply { stop: true, status: s.status })
-        "true" | ":" => .Some(Reply {})
-        "false" => .Some(Reply { status: 1 })
-        "whoami" => .Some(Reply { text: "guest\n" })
-        "id" => {
-            let text = if n == 1 { "uid=1000(guest) gid=1000(guest) groups=1000(guest)\n" }
-                else if words[1] == "-un" { "guest\n" } else if words[1] == "-u" || words[1] == "-g" { "1000\n" }
-                else { return .Some(error_reply("id: unsupported argument", 1)) }
+        "bash" | "sh" => .Some(child_shell(mut s, words, input))
+        "break" | "continue" => {
+            if s.loop_level == 0 { return .Some(error_reply("bash: $cmd: only meaningful in a loop", 0)) }
+            s.signal = cmd.clone()
+            .Some(Reply {})
+        }
+        "shift" => {
+            let count = if n == 1 { 1u64 } else { std.num.parse_u64(words[1]) ?? return .Some(error_reply("bash: shift: ${words[1]}: numeric argument required", 1)) }
+            if count > s.positional.len() { return .Some(Reply { status: 1 }) }
+            s.positional = s.positional.slice(count, s.positional.len())
+            .Some(Reply {})
+        }
+        "return" => {
+            if s.function_level == 0 { return .Some(error_reply("bash: return: can only return from a function or sourced script", 1)) }
+            s.signal = "return"
+            let code = if n == 1 { s.status } else { ((std.num.parse_u64(words[1]) ?? 2) % 256).to_u8() }
+            .Some(Reply { status: code })
+        }
+        "tar" if n >= 3 => .Some(archive_command(mut s.fs, words))
+        "unzip" if n >= 2 => .Some(archive_command(mut s.fs, words))
+        "pkill" | "pgrep" | "killall" | "pidof" => .Some(process_query(mut s, words))
+        "fgrep" | "egrep" => {
+            let args = words.clone()
+            args[0] = "grep"
+            .Some(line_filter(s.fs, args, input))
+        }
+        "top" => .Some(top_command(mut s, words))
+        "yes" => {
+            let row = if n == 1 { "y" } else { std.text.join(words.slice(1, n), " ") }
+            let text = ""
+            while text.len() + row.len() + 1 <= VFS_OUTPUT { text.push(row); text.push("\n") }
             .Some(Reply { text })
         }
-        "hostname" => .Some(Reply { text: "lab\n" })
-        "uname" => {
-            let value = if n == 1 || words[1] == "-s" { "Linux" }
-                else if words[1] == "-m" { "x86_64" }
-                else if words[1] == "-n" { "lab" }
-                else if words[1] == "-r" { "6.1.0" }
-                else if words[1] == "-a" { "Linux lab 6.1.0 x86_64 GNU/Linux" }
-                else { return .Some(error_reply("uname: unsupported option", 1)) }
-            .Some(Reply { text: "$value\n" })
-        }
-        "echo" => {
-            let no_lf = n > 1 && words[1] == "-n"
-            let start: u64 = if no_lf { 2 } else { 1 }
-            let out = ""
-            for i in start..n {
-                if i > start { out.push(" ") }
-                out.push(words[i])
+        "enable" => .Some(enable_command(words))
+        "chown" | "chgrp" | "killall5" | "do" | "done" | "jobs" | "alias" | "umask" => .Some(Reply {})
+        "ulimit" => .Some(Reply { text: if n == 2 && words[1] == "-c" { "0\n" } else { "" } })
+        "history" => {
+            if n == 2 && words[1] == "-c" { s.history.clear(); return .Some(Reply {}) }
+            let text = ""
+            for i in 0..s.history.len() {
+                let row = ""
+                std.text.push_u64_pad_start(mut row, i + 1, 5, std.text.Char(32))
+                row.push("  ${s.history[i]}\n")
+                if text.len() + row.len() > OUTPUT_LIMIT { break }
+                text.push(row)
             }
-            if !no_lf { out.push("\n") }
-            .Some(Reply { text: out })
+            .Some(Reply { text })
         }
-        "wc" if n == 2 => {
-            let count = if words[1] == "-c" { input.len() }
-                else if words[1] == "-l" {
-                    let lines: u64 = 0
-                    for i in 0..input.len() { if input.byte(i) == 10 { lines += 1 } }
-                    lines
-                } else if words[1] == "-w" { std.text.split_whitespace(input).len() }
-                else { return .Some(error_reply("wc: unsupported option", 1)) }
-            .Some(Reply { text: "$count\n" })
+        "export" => .Some(assign_vars(mut s, words, 1))
+        _ if cmd.contains("=") => .Some(scoped_command(mut s, words, input, 0))
+        "env" if n > 1 => .Some(scoped_command(mut s, words, input, 1))
+        "nohup" | "setsid" | "exec" | "builtin" => .Some(forward_command(mut s, words, input))
+        "command" if n > 1 && words[1] != "-v" && words[1] != "-V" => .Some(forward_command(mut s, words, input))
+        "exit" | "logout" => {
+            let code = if n < 2 { s.status } else {
+                let num = std.num.parse_i64(words[1]) ?? return .Some(Reply { text: "bash: exit: ${words[1]}: numeric argument required\n", stop: true, status: 2 })
+                ((num % 256 + 256) % 256).to_u8()
+            }
+            if n > 2 { return .Some(error_reply("bash: exit: too many arguments", 1)) }
+            if s.parents.is_empty() { return .Some(Reply { stop: true, status: code }) }
+            restore_login(mut s)
+            .Some(Reply { status: code })
         }
-        "grep" if n == 2 => {
-            let out = ""
-            for line in input.lines() {
-                if line.contains(words[1]) {
-                    if out.len() + line.len() + 1 > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
-                    out.push("$line\n")
+        "true" | ":" => .Some(Reply {})
+        "false" => .Some(Reply { status: 1 })
+        "whoami" => .Some(Reply { text: "${s.user.name}\n" })
+        "id" => .Some(identity_command(s, words))
+        "passwd" => .Some(password_start(mut s, words, input))
+        "su" if n == 1 || (words[1] != "--version" && words[1] != "-V") => .Some(switch_start(mut s, words))
+        "sudo" if n == 1 || words[1] != "-V" => {
+            let i: u64 = 1
+            while i < n && words[i].starts_with("-") {
+                if words[i] == "-h" { return .Some(Reply { text: image_command("sudo --help") ?? "" }) }
+                if words[i] == "-u" || words[i] == "-g" || words[i] == "-p" { i += 1 }
+                i += 1
+            }
+            if i < n && n <= 128 {
+                if builtin(mut s, words.slice(i, n), input) is .Some(r) { return .Some(r) }
+            }
+            .Some(Reply { text: image_command("sudo usage") ?? "" })
+        }
+        "nano" | "vi" | "vim" => .Some(Reply { text: "E558: Terminal entry not found in terminfo\n" })
+        "hostname" => .Some(Reply { text: if n == 1 || words[1] == "-s" || words[1] == "-f" { "${s.fs.host.name}\n" } else { "hostname: you must be root to change the host name\n" } })
+        "uname" => .Some(uname_command(s.fs.host, words))
+        "tftp" if n == 1 => .Some(error_reply("usage: tftp [-h] [-c C C] [-l L] [-g G] [-p P] [-r R] [hostname]", 1))
+        "wget" | "dget" | "curl" | "tftp" if n > 1 => {
+            s.pending = download_request(words)
+            .Some(error_reply("$cmd: transfer failed", 1))
+        }
+        "cd" if n == 1 => vfs_command(mut s.fs, ["cd", s.user.home.clone()], input)
+        "echo" => .Some(echo_command(words))
+        "cat" => .Some(cat_command(s.fs, words, input))
+        "wc" => .Some(wc_command(s.fs, words, input))
+        "tr" => .Some(transform(words, input))
+        "cut" | "awk" => .Some(select_fields(s.fs, words, input))
+        "grep" | "uniq" | "sort" | "base64" => .Some(line_filter(s.fs, words, input))
+        "printf" => .Some(print_format(words))
+        "basename" | "dirname" => .Some(path_command(words))
+        "tee" => {
+            let append = n > 1 && words[1] == "-a"
+            let start: u64 = if append { 2 } else { 1 }
+            for i in start..n {
+                if !vfs_redirect(mut s.fs, words[i], input, append) {
+                    return .Some(vfs_error("tee", words[i], "Permission denied"))
                 }
             }
-            let status: u8 = if out.is_empty() { 1 } else { 0 }
-            .Some(Reply { text: out, status })
+            .Some(Reply { text: input.clone() })
         }
-        _ => vfs_command(mut s.fs, words, input)
+        "ps" => .Some(process_list(s, words))
+        "date" => .Some(date_command(s, words))
+        "sleep" => .Some(sleep_command(mut s, words))
+        "w" | "who" => .Some(login_display(s, cmd))
+        "clear" | "reset" => .Some(Reply {})
+        _ => system_command(mut s, words, input)
+    }
+}
+
+priv fn assign_vars(mut s: Session, words: Vec<str>, start: u64) -> Reply {
+    for i in start..words.len() {
+        if start == 1 && !words[i].contains("=") {
+            let key = words[i]
+            if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
+            for j in 0..key.len() { if !name_byte(key.byte(j)) { return error_reply("invalid assignment", 1) } }
+            continue
+        }
+        let pos = std.text.find(words[i], "=") ?? return error_reply("invalid assignment", 1)
+        let key = words[i][..pos].clone()
+        if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
+        for j in 0..key.len() { if !name_byte(key.byte(j)) { return error_reply("invalid assignment", 1) } }
+        s.vars.retain(|v| v.path != key)
+        if s.vars.len() >= 64 { return error_reply("environment limit", 1) }
+        s.vars.push(VFile { path: key, data: words[i][pos+1..].clone() })
+    }
+    Reply {}
+}
+
+priv fn variable(s: Session, key: str) -> str {
+    for v in s.vars { if v.path == key { return v.data.clone() } }
+    if key.len() == 1 && key.byte(0) >= 49 && key.byte(0) <= 57 {
+        let i = key.byte(0).to_u64() - 49
+        return if i < s.positional.len() { s.positional[i].clone() } else { "" }
+    }
+    match key {
+        "!" => if s.last_job == 0 { "" } else { "${s.last_job}" },
+        "0" => "bash",
+        "#" => "${s.positional.len()}",
+        "@" | "*" => std.text.join(s.positional, " "),
+        "$$" => "${s.shell_pid}",
+        "PPID" => "${s.shell_pid - 1}",
+        "?" => "${s.status}",
+        "HOME" => s.user.home.clone(),
+        "USER" | "LOGNAME" => s.user.name.clone(),
+        "HOSTNAME" => s.fs.host.name.clone(),
+        "PWD" => s.fs.cwd.clone(),
+        "OLDPWD" => s.fs.previous.clone(),
+        "SHELL" => "/bin/bash",
+        "PATH" => "/usr/local/bin:/usr/bin:/bin",
+        _ => "",
+    }
+}
+
+priv fn parameter(s: Session, token: str) -> str {
+    if token.byte(1) != 123 { return variable(s, token[1..]) }
+    let expr = token[2..token.len()-1].clone()
+    if expr.len() > 1 && expr.starts_with("#") {
+        let value = variable(s, expr[1..])
+        let count: u64 = 0
+        for _ in value.chars() { count += 1 }
+        return "$count"
+    }
+    let k: u64 = 0
+    while k < expr.len() && name_byte(expr.byte(k)) { k += 1 }
+    if k > 0 && k < expr.len() && (expr.byte(k) == 35 || expr.byte(k) == 37) {
+        let suffix = expr.byte(k) == 37
+        let longest = k+1 < expr.len() && expr.byte(k+1) == expr.byte(k)
+        let a = if longest { k+2 } else { k+1 }
+        return trim_pattern(variable(s, expr[..k]), expr[a..], suffix, longest)
+    }
+    for op in [":-", ":+", "-", "+"] {
+        let parts = std.text.splitn(expr, op, 2)
+        if parts.len() != 2 { continue }
+        let value = variable(s, parts[0])
+        let present = !value.is_empty()
+        if !op.starts_with(":") {
+            for v in s.vars { if v.path == parts[0] { present = true } }
+        }
+        if op.ends_with("+") { return if present { parts[1].clone() } else { "" } }
+        return if present { value } else { parts[1].clone() }
+    }
+    variable(s, expr)
+}
+
+// Markers 1 and 2 cannot occur in input. Insert values once, never tokenize as shell code.
+priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
+    if values.is_empty() { return .Some(word.clone()) }
+    let text = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < word.len() {
+        if word.byte(i) == 1 || word.byte(i) == 2 {
+            text.push(word[start..i])
+            i += 1
+            let index = word.byte(i).to_u64() - 1
+            if index >= values.len() || text.len() + values[index].len() > LINE_LIMIT { return .None }
+            text.push(values[index])
+            start = i + 1
+        }
+        i += 1
+    }
+    text.push(word[start..])
+    .Some(text)
+}
+
+priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+    session.budget = 256
+    session.delay_ms = 0
+    session.shared = .None
+    session.pending = .None
+    session.artifact = ""
+    session.transferred = false
+    session.transfer_prefix = ""
+    if !session.prompt.step.is_empty() {
+        let r = if line.len() > LINE_LIMIT { abort_prompt(mut session) } else { answer(mut session, line) }
+        session.status = r.status
+        if session.prompt.step.is_empty() && !session.tail.is_empty() { return .Some(resume_list(mut session, r)) }
+        return .Some(r)
+    }
+    session.tail.clear()
+    session.join_op = ""
+    if session.interactive && line.len() <= LINE_LIMIT && needs_more(line) {
+        session.prompt = Dialogue { step: "more", command: line.clone() }
+        return .Some(Reply { text: "> ", status: session.status })
+    }
+    if !line.is_empty() && line.len() <= LINE_LIMIT {
+        if session.history.len() == 64 { session.history = session.history.slice(1, 64) }
+        session.history.push(line.clone())
+    }
+    let result = execute(mut session, line, 0)
+    if result is .Some(r) { session.status = r.status }
+    if result.is_some() { record_context(mut session, line) }
+    result
+}
+
+priv fn record_context(mut session: Session, line: str) {
+    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && !line.contains("<<") && !line.contains("\n") && session.pending.is_none() && session.prompt.step.is_empty() {
+        if session.context.len() == 6 { session.context = session.context.slice(1, 6) }
+        session.context.push("Command: $line (exit ${session.status})")
     }
 }
 
 // None is reserved for a single unsupported, side-effect-free dispatch.
 // Never replay an already partially executed compound line via the model.
-priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
     let .Some(stages) = parse_line(line) else {
         session.status = 2
         return .Some(error_reply("syntax error or input limit", 2))
     }
+    for i in 0..stages.len() {
+        if stages[i].document {
+            if depth != 0 || session.nesting != 0 || session.capture { return .Some(error_reply("unexpected end of here-document", 2)) }
+            session.prompt = Dialogue { step: "document", stages, retries: i }
+            return .Some(Reply { text: "> ", status: session.status })
+        }
+    }
+    run_stages(mut session, stages, depth)
+}
+
+priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Option<Reply> {
+    run_input(mut session, stages, depth, "")
+}
+
+priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: str) -> Option<Reply> {
+    run_list(mut session, stages, depth, input, true)
+}
+
+priv fn resume_list(mut s: Session, result: Reply) -> Reply {
+    let tail = std.mem.take(mut s.tail)
+    let run = (s.join_op != "&&" || result.status == 0) && (s.join_op != "||" || result.status != 0)
+    s.join_op = ""
+    s.status = result.status
+    if result.stop || tail.is_empty() { return result.clone() }
+    let next = run_list(mut s, tail, 0, "", run) ?? error_reply("${tail[0].words[0]}: command not found", 127)
+    if result.text.len() + next.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    let text = result.text.clone()
+    text.push(next.text)
+    s.status = next.status
+    Reply { text, status: next.status, stop: next.stop }
+}
+
+priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: str, initial: bool) -> Option<Reply> {
+    if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
+    for index in 0..stages.len() {
+        if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
+    }
+    for stage in stages {
+        if stage.after == "&" { return .Some(background(mut session, stages, depth)) }
+    }
     if stages.is_empty() { return .Some(Reply { status: session.status }) }
     let out = ""
-    let pipe = ""
-    let run = true
-    for st in stages {
+    let pipe = input.clone()
+    let run = initial
+    let piped = !input.is_empty()
+    let invert = false
+    for stage_index in 0..stages.len() {
+        let st = stages[stage_index]
         if run {
-            let r = match builtin(mut session, st.words, pipe) {
+            let values: Vec<str> = []
+            let size: u64 = 0
+            for token in st.substitutions {
+                let value = ""
+                if token.starts_with(r"$((") {
+                    let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
+                    value = "$result"
+                } else if token.byte(0) == 96 || token.byte(1) == 40 {
+                    if depth >= 4 { return .Some(error_reply("nesting limit", 2)) }
+                    let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
+                    let child = session.clone()
+                    child.capture = true
+                    let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
+                        return .Some(error_reply("command not found", 127))
+                    }
+                    session.budget = child.budget
+                    session.fs.ended = child.fs.ended.clone()
+                    let end = reply.text.len()
+                    while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
+                    value = reply.text[..end].clone()
+                } else { value = parameter(session, token) }
+                size += value.len()
+                if size > LINE_LIMIT { return .Some(error_reply("expansion limit", 2)) }
+                values.push(move value)
+            }
+            let words: Vec<str> = []
+            for index in 0..st.words.len() {
+                let w = st.words[index]
+                let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
+                if st.globs.contains(index) {
+                    if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                } else if !values.is_empty() && w.contains("\x01") && !w.contains("=") {
+                    if !split_expansion(w, values, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                } else { words.push(move value) }
+                if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
+            }
+            if !piped { invert = false }
+            while st.literal_head && !words.is_empty() && words[0] == "!" {
+                invert = !invert
+                words = words.slice(1, words.len())
+            }
+            if words.is_empty() { words.push(":") }
+            let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
+            let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
+            let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
+            session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
+            session.fs.shell = session.fs.process.clone()
+            session.fs.shell.args = "-bash"
+            let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
+                else { vfs_read(session.fs, ["cat", source.clone()], "") }
+            if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
+                read = error_reply("bash: $dest: Permission denied", 1)
+            }
+            if read.status == 0 && !st.error_path.is_empty() && !vfs_redirect(mut session.fs, err, "", st.error_append) {
+                read = error_reply("bash: $err: Permission denied", 1)
+            }
+            if session.next_pid >= 4194303 { session.next_pid = session.shell_pid + 1 }
+            session.next_pid += 1
+            session.fs.process = ProcessView { comm: vfs_name(words[0]), pid: session.next_pid, parent: session.shell_pid,
+                uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
+            session.piped = piped || st.body_ready || st.here || !st.source.is_empty()
+            let ready = read.status == 0
+            let r = if !ready { read } else if st.choice is .Some(choice) {
+                case_run(mut session, choice, depth)
+            } else if st.group is .Some(g) {
+                group_run(mut session, g, read.text, depth)
+            } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
                 .None => {
-                    if stages.len() == 1 && st.redirect.is_empty() { return .None }
-                    error_reply("${st.words[0]}: command not found", 127)
+                    if stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
+                    error_reply("${words[0]}: command not found", 127)
                 },
+            } }
+            session.piped = false
+            if session.pending.is_some() {
+                if depth != 0 || session.nesting > 0 || session.transferred || !st.redirect.is_empty() ||
+                    !st.error_path.is_empty() || st.merge_error || st.after == "|" || piped || invert {
+                    session.pending = .None
+                } else if session.transfer_lists {
+                    session.transfer_prefix = out.clone()
+                    session.tail = stages.slice(stage_index+1, stages.len())
+                    session.join_op = st.after.clone()
+                    return .Some(r)
+                } else if stages.len() != 1 { session.pending = .None }
             }
             pipe = ""
-            if !st.redirect.is_empty() && r.status == 0 {
-                if vfs_redirect(mut session.fs, st.redirect, r.text, st.append) {
-                    r.text = ""
-                } else { r = error_reply("${st.redirect}: cannot write", 1) }
+            if r.status != 0 && r.diagnostic.is_empty() && words[0] != "grep" {
+                r.diagnostic = r.text.clone()
+                r.text = ""
             }
+            if st.merge_error && (!st.merge_before || st.redirect.is_empty()) {
+                r.text.push(r.diagnostic)
+                r.diagnostic = ""
+            } else if !st.error_path.is_empty() && vfs_redirect(mut session.fs, err, r.diagnostic, true) {
+                r.diagnostic = ""
+            }
+            if !st.redirect.is_empty() && ready {
+                if vfs_redirect(mut session.fs, dest, r.text, true) {
+                    if !st.append && r.archive is .Some(index) { attach_archive(mut session.fs, dest, index) }
+                    r.text = ""
+                }
+                else { r = error_reply("$dest: cannot write", 1) }
+            }
+            if invert && st.after != "|" { r.status = if r.status == 0 { 1 } else { 0 } }
             session.status = r.status
             if st.after == "|" && !r.stop { pipe = r.text.clone() }
             else {
@@ -103,9 +500,22 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
                 }
                 out.push(r.text)
             }
+            if !session.capture && !r.diagnostic.is_empty() {
+                if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
+                out.push(r.diagnostic)
+            }
+            if !session.prompt.step.is_empty() {
+                if depth == 0 && st.after != "|" && stage_index+1 < stages.len() {
+                    session.tail = stages.slice(stage_index+1, stages.len())
+                    session.join_op = st.after.clone()
+                }
+                return .Some(Reply { text: out, status: r.status })
+            }
+            if !session.signal.is_empty() { return .Some(Reply { text: out, status: r.status }) }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }
-        if st.after != "|" {
+        piped = st.after == "|"
+        if !piped {
             run = (st.after != "&&" || session.status == 0) && (st.after != "||" || session.status != 0)
         }
     }
@@ -129,4 +539,52 @@ test "parse errors precede even simulated writes" {
     assert r.status == 2
     let assert .Some(missing) = dispatch(mut s, "cat note")
     assert missing.status != 0
+}
+
+test "deferred expansion, child isolation, input and history" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"X='a; b'; echo '$X' $X > memo; false; echo $?; cat < memo")
+    assert r.text == "1\n$$X a; b\n"
+    let assert .Some(q) = dispatch(mut s, r"echo $(cd /tmp; pwd) `whoami` $(echo $(echo ok)); pwd")
+    assert q.text == "/tmp guest ok\n/home/guest\n"
+    let assert .Some(d) = dispatch(mut s, r"cd /tmp; cd -; echo $OLDPWD")
+    assert d.text == "/home/guest\n/tmp\n"
+    let assert .Some(h) = dispatch(mut s, "history")
+    assert h.text.contains("cd -") && h.text.ends_with("history\n")
+    assert dispatch(mut s, "echo bad > bad; echo $(echo |)").is_some()
+    let assert .Some(missing) = dispatch(mut s, "cat bad")
+    assert missing.status != 0
+}
+
+test "generated parser and canonical path invariants" {
+    let parsed: u64 = 0
+    let paths: u64 = 0
+    for a in ["", "'", "echo ", "a/", "..", "|", "é", r"$(", "<", "\\", "`"] {
+        for b in ["", "/", " ", "../", "&&", ")", "'", ">", "\t", "β"] {
+            for c in ["", "x", "||", "a", "..", "/", "\n", "`"] {
+                let line = "$a$b$c"
+                if parse_line(line) is .Some(stages) {
+                    parsed += 1
+                    assert stages.len() <= 32
+                    for stage in stages { assert !stage.words.is_empty() && stage.words.len() <= 128 }
+                }
+                let path = vfs_path("/tmp", line)
+                if !path.is_empty() {
+                    paths += 1
+                    assert path.starts_with("/") && !path.contains("//") && vfs_path("/", path) == path
+                }
+            }
+        }
+    }
+    assert parsed > 0 && parsed < 880 && paths > 0 && paths < 880
+}
+
+test "Cowrie bashparse variable and quoting examples" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, r"X='a b'; echo ${X}x ${#X} ${EMPTY:-ok} ~/dir")
+    assert a.text == "a bx 3 ok /home/guest/dir\n"
+    let assert .Some(b) = dispatch(mut s, "printf '%s\\n' $$X $$EMPTY \"$$X\"")
+    assert b.text == "a\nb\na b\n"
+    let assert .Some(c) = dispatch(mut s, "echo \"a\\nb\"")
+    assert c.text == "a\\nb\n"
 }
