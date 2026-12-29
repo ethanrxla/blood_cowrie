@@ -74,6 +74,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             denied = ssh("password", "-W", f"127.0.0.1:{port}", "guest@127.0.0.1")
             assert denied.returncode != 0
             assert Path(str(key) + ".pub").read_text().split()[1] in (root / "hosts").read_text()
+            supported = subprocess.check_output([client, "-Q", "kex"], text=True).splitlines()
+            for algorithm in ("mlkem768x25519-sha256", "sntrup761x25519-sha512",
+                              "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"):
+                if algorithm in supported:
+                    negotiated = ssh("password", "-o", "KexAlgorithms=" + algorithm,
+                                     "guest@127.0.0.1", "pwd")
+                    assert negotiated.returncode == 0 and negotiated.stdout == b"/home/guest\n", negotiated
+                    print("Negotiated", algorithm)
             elapsed = []
             for method in ["password"] * 5 + ["keyboard-interactive"]:
                 start = time.perf_counter()

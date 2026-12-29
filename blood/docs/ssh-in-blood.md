@@ -119,7 +119,10 @@ unsupported. Unknown fields in some sections are ignored.
   Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line
   and backspace removes one UTF-8 scalar. Running commands are synchronous.
   The simulated PTY acknowledges dimensions and env requests without applying
-  them. It uses a fixed prompt. The algorithm list follows the compiled russh defaults.
+  them. It uses a fixed prompt. The bridge uses russh negotiation order with
+  ML-KEM-768/X25519 and both sntrup761/X25519 names enabled alongside
+  Curve25519. The OpenSSH fixture explicitly negotiates each supported name.
+  The lab identification remains distinct from OpenSSH.
   There is no Debian OpenSSH fingerprint parity or timing emulation.
 
 ## Blood 0.0.26 inventory

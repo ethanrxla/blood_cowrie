@@ -6,7 +6,7 @@ publish = false
 license = "BSD-3-Clause"
 
 [dependencies]
-russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-mlkem", "kex-sntrup"] }
 rand = "0.10"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "net", "io-util", "time", "sync"] }
