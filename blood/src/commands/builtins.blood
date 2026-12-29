@@ -105,7 +105,7 @@ priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply>
         }
         "users" | "logname" => .Some(Reply { text: "guest\n" })
         "groups" => {
-            if w.len() == 1 { return .Some(Reply { text: "guest \n" }) }
+            if w.len() == 1 { return .Some(Reply { text: "${s.user.name} \n" }) }
             let out = ""
             for i in 1..w.len() {
                 if w[i] != "root" && w[i] != "guest" { return .Some(error_reply("groups: '${w[i]}': no such user", 1)) }

@@ -3,6 +3,11 @@ namespace cowrie
 
 priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    user: Identity = Identity {}
+    parents: Vec<Login> = []
+    prompt: Dialogue = Dialogue {}
+    changed: Vec<VFile> = []
+    context: Vec<str> = []
     history: Vec<str> = []
     vars: Vec<VFile> = []
     fs: Vfs = Vfs {}
@@ -50,16 +55,30 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         }
         "export" => .Some(assign_vars(mut s, words, 1))
         _ if cmd.contains("=") => .Some(assign_vars(mut s, words, 0))
-        "exit" | "logout" => .Some(Reply { stop: true, status: s.status })
+        "exit" | "logout" => {
+            if s.parents.is_empty() { return .Some(Reply { stop: true, status: s.status }) }
+            restore_login(mut s)
+            .Some(Reply { status: s.status })
+        }
         "true" | ":" => .Some(Reply {})
         "false" => .Some(Reply { status: 1 })
-        "whoami" => .Some(Reply { text: "guest\n" })
-        "id" => {
-            let text = if n == 1 { "uid=1000(guest) gid=1000(guest) groups=1000(guest)\n" }
-                else if words[1] == "-un" { "guest\n" } else if words[1] == "-u" || words[1] == "-g" { "1000\n" }
-                else { return .Some(error_reply("id: unsupported argument", 1)) }
-            .Some(Reply { text })
+        "whoami" => .Some(Reply { text: "${s.user.name}\n" })
+        "id" => .Some(identity_command(s, words))
+        "passwd" => .Some(password_start(mut s, words, input))
+        "su" if n == 1 || (words[1] != "--version" && words[1] != "-V") => .Some(switch_start(mut s, words))
+        "sudo" if n == 1 || words[1] != "-V" => {
+            let i: u64 = 1
+            while i < n && words[i].starts_with("-") {
+                if words[i] == "-h" { return .Some(Reply { text: image_command("sudo --help") ?? "" }) }
+                if words[i] == "-u" || words[i] == "-g" || words[i] == "-p" { i += 1 }
+                i += 1
+            }
+            if i < n && n <= 128 {
+                if builtin(mut s, words.slice(i, n), input) is .Some(r) { return .Some(r) }
+            }
+            .Some(error_reply("usage: sudo [options] command", 1))
         }
+        "nano" | "vi" | "vim" => .Some(Reply { text: "E558: Terminal entry not found in terminfo\n" })
         "hostname" => .Some(Reply { text: if n == 1 { "lab\n" } else { "hostname: you must be root to change the host name\n" } })
         "uname" => {
             let value = if n == 1 || words[1] == "-s" { "Linux" }
@@ -110,8 +129,8 @@ priv fn variable(s: Session, key: str) -> str {
     for v in s.vars { if v.path == key { return v.data.clone() } }
     match key {
         "?" => "${s.status}",
-        "HOME" => VFS_HOME.clone(),
-        "USER" | "LOGNAME" => "guest",
+        "HOME" => s.user.home.clone(),
+        "USER" | "LOGNAME" => s.user.name.clone(),
         "HOSTNAME" => "lab",
         "PWD" => s.fs.cwd.clone(),
         "OLDPWD" => s.fs.previous.clone(),
@@ -158,12 +177,21 @@ priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
 }
 
 priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
+    if !session.prompt.step.is_empty() {
+        let r = if line.len() > LINE_LIMIT { abort_prompt(mut session) } else { answer(mut session, line) }
+        session.status = r.status
+        return .Some(r)
+    }
     if !line.is_empty() && line.len() <= LINE_LIMIT {
         if session.history.len() == 64 { session.history = session.history.slice(1, 64) }
         session.history.push(line.clone())
     }
     let result = execute(mut session, line, 0)
     if result is .Some(r) { session.status = r.status }
+    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && session.prompt.step.is_empty() {
+        if session.context.len() == 6 { session.context = session.context.slice(1, 6) }
+        session.context.push("Command: $line (exit ${session.status})")
+    }
     result
 }
 
@@ -238,6 +266,7 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                 if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
                 out.push(r.diagnostic)
             }
+            if !session.prompt.step.is_empty() { return .Some(Reply { text: out, status: r.status }) }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }
         if st.after != "|" {

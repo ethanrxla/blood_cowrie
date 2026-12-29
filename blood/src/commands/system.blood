@@ -98,7 +98,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             .Some(error_reply("bash: kill: $arg: arguments must be process or job IDs", 1))
         }
         "dd" => .Some(dd_command(s.fs, w, input))
-        "passwd" | "finger" => account_command(s.fs, cmd, arg)
+        "finger" => account_command(s.fs, cmd, arg)
         "ethtool" if arg == "lo" => .Some(Reply { text: "Settings for lo:\n            Link detected: yes\n" })
         "ethtool" if n == 1 => .Some(Reply { text: "ethtool: bad command line argument(s)\nFor more information run ethtool -h\n" })
         "tar" if n < 3 => .Some(Reply { text: "tar: You must specify one of the `-Acdtrux' options\nTry `tar --help' or `tar --usage' for more information.\n", status: 2 })
@@ -112,7 +112,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "git" if arg == "clone" && n == 2 => .Some(Reply { text: "fatal: You must specify a repository to clone.\n" })
         "python" if arg == "-V" || arg == "--version" => .Some(Reply { text: "Python 2.7.11+\n" })
         "php" if arg == "-v" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-v" { "php --version" } else { "php --help" }) ?? "" })
-        "su" if arg == "--version" => .Some(Reply { text: "su from util-linux 2.38.1\n" })
+        "su" if arg == "--version" || arg == "-V" => .Some(Reply { text: "su from util-linux 2.38.1\n" })
         "atq" if n == 1 => .Some(Reply {})
         "atrm" if n == 1 => .Some(Reply { text: image_command("at --help") ?? "", status: 1 })
         "atrm" => .Some(error_reply("at: unknown jobid: $arg", 1))

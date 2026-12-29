@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+test "passwd consumes private lines, retries and remembers the change" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "passwd")
+    assert a.text.ends_with("Current password: ")
+    let _ = dispatch(mut s, "old")
+    let _ = dispatch(mut s, "abc")
+    let assert .Some(b) = dispatch(mut s, "abc")
+    assert b.text.contains("longer password")
+    let _ = dispatch(mut s, "new value")
+    let assert .Some(c) = dispatch(mut s, "new value")
+    assert c.status == 0 && s.prompt.step.is_empty()
+    assert s.history.len() == 1 && s.context.is_empty()
+    let _ = dispatch(mut s, "passwd")
+    let assert .Some(d) = dispatch(mut s, "old")
+    assert d.status == 10 && s.prompt.step.is_empty()
+}
+
+test "su restores identity and sudo forwards pipe input" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "su -")
+    assert a.text == "Password: "
+    let _ = dispatch(mut s, "ignored")
+    let assert .Some(b) = dispatch(mut s, "whoami; id -u; pwd")
+    assert b.text == "root\n0\n/root\n"
+    let assert .Some(c) = dispatch(mut s, "exit")
+    assert !c.stop && s.user.name == "guest" && s.fs.cwd == VFS_HOME
+    let assert .Some(d) = dispatch(mut s, "echo ok | sudo cat")
+    assert d.text == "ok\n"
+    let _ = dispatch(mut s, "su -c whoami")
+    let assert .Some(e) = dispatch(mut s, "ignored")
+    assert e.text == "root\n" && s.user.name == "guest"
+}

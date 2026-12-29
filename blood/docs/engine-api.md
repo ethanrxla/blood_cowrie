@@ -17,3 +17,7 @@ The generate function in stream.blood is the backend selection point. An adapter
 Run `python tests/probe.py <worker-path>` with the streaming entry. The local fixture asserts that five requests share one TCP connection, sends a split UTF-8 scalar, delays the final record by 160 ms and checks fallback after HTTP 503. Its local measurement spans writing a command and reading the end frame. Model first-byte timing ends on the first complete data frame. These figures exclude SSH and a real inference service.
 
 For session-aware displays, supply clock_text and uptime_text before dispatch. The last command needs login_text, boot_text and peer_text. Set interfaces to an operator-configured synthetic display for ifconfig. Defaults leave last and ifconfig unsupported. No host network or clock information is read by dispatch.
+
+## Interactive input
+
+Set s.user (Identity with name, uid, gid and home strings) and s.fs.cwd together at channel creation. After dispatch, while s.prompt.step is nonempty, disable echo, omit the shell prompt and feed the next line directly into dispatch. On EOF or interruption call abort_prompt(mut s) and restore echo. Never add these lines to model context. The adapter reads s.context, which dispatch maintains separately from the seed worker's legacy turns. Password changes are simulated per channel. No host accounts are accessed. Nested su shells restore the caller on exit. The seed frame protocol does not signal echo mode, so the PTY adapter needs direct access to Session.
