@@ -158,3 +158,14 @@ with tempfile.TemporaryDirectory() as directory:
                e["url"] == "http://127.0.0.1:0/blocked" for e in events), events
     assert any(e["eventid"] == "cowrie.command.chpasswd" and e["username"] == "demo" for e in events)
     assert not any(e["eventid"] == "cowrie.session.file_download" for e in events)
+
+
+env = dict(os.environ, COWRIE_BRIDGE_ID="42", COWRIE_PEER="127.0.0.1", COWRIE_LOCAL_IP="127.0.0.1",
+           COWRIE_PEER_PORT="43112", COWRIE_LOCAL_PORT="43113", COWRIE_SHELL_USER="guest",
+           COWRIE_SHELL_MODE="exec")
+result = subprocess.run([sys.argv[1], "--frames"], input=b"cd /tmp; pwd\npwd\n", env=env,
+                        capture_output=True, timeout=5, check=True)
+frames = [json.loads(row) for row in result.stdout.splitlines()]
+assert frames[0] == "guest@lab:~$ "
+assert [f["text"] for f in frames[1:] if f["kind"] == "data"] == ["/tmp\n", "/home/guest\n"]
+assert all(f["reusable"] for f in frames[1:] if f["kind"] == "end")

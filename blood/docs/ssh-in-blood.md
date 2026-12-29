@@ -149,7 +149,7 @@ unsupported. Unknown fields in some sections are ignored.
   orig_port from the socket peer. The requested destination is never resolved.
   The simulated PTY acknowledges dimensions and environment requests without
   applying them. Only bounded TERM, LANG, LC_ALL and LC_CTYPE tokens can
-  appear as environment values. Other values are replaced with [redacted]. It uses a fixed prompt.
+  appear as environment values. Other values are replaced with [redacted]. The Blood session supplies the prompt, including user, hostname, cwd and privilege marker.
   The SSH PTY echoes typed text unless the worker reports a hidden prompt.
 * The identification, key exchange, host key, cipher and compression lists match
   openssh-server 1:10.0p1-7+deb13u4 on Debian 13, in order. check_ssh.py holds
@@ -169,17 +169,9 @@ bodies with message number and length only, and reports unexpected exchange
 messages 30, 32 and 34 before KEXINIT with an empty kexalg. It does not
 inspect later packets, rekeys or encrypted data. No raw packet is logged.
 
-A source audit against src/cowrie/core/eventids.py found 20 of 51 upstream
-IDs in Blood producers. The Discord consumer accepts those same 20 IDs.
-This counts identifiers, not complete field parity. The 31 absent IDs fall
-into these groups.
-
-| Count | Missing events | Reason |
-| ---: | --- | --- |
-| 5 | command.chpasswd, command.success, session.input, session.file_download and its failed variant | These need command-specific callbacks from the integrated shell. An exit code of zero alone does not establish a Cowrie command.success event. |
-| 2 | telnet.exploit_attempt and telnet.exploit_success | Telnet handles option errors without emulating vulnerable services. |
-| 11 | direct-tcpip data, JA4, JA4H, redirect and tunnel, tunnelproxy-tcpip data, five proxy events | Forwarding is refused and there is no proxy backend. |
-| 13 | AbuseIPDB, GreyNoise, MalwareBazaar, OTX, reverse DNS, URLhaus and VirusTotal events | These optional network integrations are absent in the loopback lab. |
+The integrated producers cover 25 of 51 IDs in src/cowrie/core/eventids.py.
+See [the event inventory](event-coverage.md) for triggers, field limitations and optional plugins.
+Forwarding remains refused. The Discord consumer accepts the cowrie prefix.
 
 ## Blood 0.0.26 inventory
 

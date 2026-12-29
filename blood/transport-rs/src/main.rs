@@ -111,6 +111,7 @@ struct Bridge {
     events: tokio::io::DuplexStream,
     ready: Option<oneshot::Sender<()>>,
     worker: Option<Worker>,
+    idle_exec: Option<Worker>,
     stream: Option<Channel<Msg>>,
     transfer: bool,
     sftp: bool,
@@ -314,6 +315,11 @@ impl Bridge {
             return Ok(false);
         }
         self.stream.take();
+        if kind == "exec" && self.idle_exec.is_some() {
+            self.worker = self.idle_exec.take();
+            s.channel_success(id)?;
+            return Ok(true);
+        }
         let mut child = self.engine.spawn_for("--frames", &self.user, kind)?;
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let ready = lines.next_line().await?.ok_or("missing shell prompt")?;
@@ -362,6 +368,11 @@ impl Bridge {
                     self.last_status = frame["status"].as_u64().ok_or("bad status")?.try_into()?;
                     self.hidden = frame["hidden"] == true;
                     self.prompt = frame["prompt"].as_str().ok_or("missing prompt")?.to_owned();
+                    // Reuse the process only within this authenticated connection.
+                    // Blood constructs a fresh Session for each exec request.
+                    if exec && frame["stop"] == false && frame["reusable"] == true {
+                        self.idle_exec = self.worker.take();
+                    }
                     if exec || frame["stop"] == true {
                         self.finish_shell(id, s).await?;
                         return Ok(false);
@@ -463,7 +474,7 @@ impl server::Handler for Bridge {
         _: &mut Session,
     ) -> Result<()> {
         // A client can open another exec channel after the previous one closed.
-        // Never reuse a worker, PTY edit buffer or history between channels.
+        // Never reuse PTY state or history between channels.
         if self.closed && self.worker.is_none() && !self.transfer {
             self.channel = None;
             self.closed = false;
@@ -758,6 +769,14 @@ impl server::Handler for Bridge {
         }
         self.flush_echo(id, s)
     }
+    async fn channel_close(&mut self, id: ChannelId, _: &mut Session) -> Result<()> {
+        if self.channel == Some(id) && !self.transfer {
+            self.worker.take();
+            self.stream.take();
+            self.closed = true;
+        }
+        Ok(())
+    }
     async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
         if self.closed || self.channel != Some(id) {
             return Ok(());
@@ -773,6 +792,7 @@ impl server::Handler for Bridge {
             s.eof(id)?;
         }
         s.close(id)?;
+        self.closed = true;
         Ok(())
     }
 }
@@ -895,6 +915,7 @@ async fn main() -> Result<()> {
             sftp: false,
             channel: None,
             worker: None,
+            idle_exec: None,
             pending: vec![],
             right: vec![],
             history: Default::default(),

@@ -114,6 +114,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
             record_local(event, "cowrie.command.chpasswd", 0, 0)
         }
     }
+    if command && s.delay_ms == 0 && tier == "LOCAL_RUNTIME" { s.delay_ms = site_delay(line, out.start) }
     if !invalid && s.delay_ms > 0 { std.time.sleep(std.time.Duration { ns: s.delay_ms.to_i64() * 1000000 }) }
     let stop = false
     if result is .Some(reply) {
@@ -129,7 +130,9 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     } else if config.model.is_empty() {
         tier = "FALLBACK"
         s.status = 127
-        if !emit(mut out, "command not found\n") { return false }
+        let words = std.text.trim(line).split(" ")
+        let head = if words.is_empty() { "" } else { safe_text(words[0]) }
+        if !emit(mut out, "bash: $head: command not found\n") { return false }
     } else {
         tier = "EDGE_INFER"
         out.source = "ollama"
@@ -146,7 +149,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     if result.is_none() { record_context(mut s, line) }
     if command { site_metric(policy.site, policy.session, line, tier, std.sys.Clock.now() - out.start, s.status) }
     if config.frames {
-        let end = Finish { prompt: shell_prompt(s), waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
+        let end = Finish { reusable: policy.protocol == "ssh" && !s.terminal, prompt: shell_prompt(s), waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
             first_ns: out.first, elapsed_ns: std.sys.Clock.now() - out.start }
         let encoded = std.json.encode(end)
         std.sys.Stdio.write_out("$encoded\n") ?? return false
@@ -156,13 +159,12 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
 
 priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
     let s = Session {}
-    site_init(mut s)
     if policy.protocol == "ssh" {
         s.terminal = policy.command != "exec"
         begin_shell(mut s, policy.username, policy)
         let ready = std.json.encode(shell_prompt(s))
         std.sys.Stdio.write_out("$ready\n") ?? return 1
-    }
+    } else { site_init(mut s) }
     let buf = std.bytes.Bytes.with_capacity(8192)
     let line: Vec<u8> = []
     let overflow = false
@@ -198,6 +200,10 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Transfers, std.
                 }
                 if command && s.status != 0 { record_command(policy, "cowrie.command.failed", line, sequence, s.status) }
                 if !more || eof { return s.status }
+                if policy.protocol == "ssh" && policy.command == "exec" {
+                    s = Session { terminal: false }
+                    begin_shell(mut s, policy.username, policy)
+                }
                 line.clear()
                 overflow = false
             } else if line.len() < policy.line_bytes || (line.len() == policy.line_bytes && c == 13) { line.push(c) }
