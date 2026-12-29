@@ -61,33 +61,36 @@ priv fn run_line(mut s: Session, config: Config, line: str, invalid: bool) -> bo
     !stop
 }
 
-priv fn serve(config: Config) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock } {
     let s = Session {}
     let buf = std.bytes.Bytes.with_capacity(8192)
     let line: Vec<u8> = []
     let overflow = false
+    let sequence: u64 = 0
     while true {
         buf.clear()
         let n = std.sys.Stdio.read_in(mut buf) ?? return 1
-        if n == 0 {
-            if overflow || !line.is_empty() {
-                let parsed = line.to_str() ?? return 2
-                let _ = run_line(mut s, config, parsed, overflow)
-            }
-            return s.status
-        }
-        for c in buf.view_of() {
+        let eof = n == 0
+        if eof && !overflow && line.is_empty() { return s.status }
+        let i: u64 = 0
+        while i < n || (eof && i == 0) {
+            let c: u8 = if eof { 10 } else { buf.view_of()[i] }
+            i += 1
             if c == 10 {
-                if !line.is_empty() && line[line.len() - 1] == 13 { let _ = line.pop() ?? return 1 }
+                if !eof && !line.is_empty() && line[line.len() - 1] == 13 { let _ = line.pop() ?? return 1 }
+                if line.len() > policy.line_bytes { overflow = true }
                 let parsed = try line.to_str()
+                sequence += 1
+                record_local(policy, "cowrie.command.input", sequence, 0)
                 let more = match parsed {
                     .Ok(cmd) => run_line(mut s, config, cmd, overflow),
                     .Err(_) => run_line(mut s, config, "", true),
                 }
-                if !more { return s.status }
+                if s.status != 0 { record_local(policy, "cowrie.command.failed", sequence, s.status) }
+                if !more || eof { return s.status }
                 line.clear()
                 overflow = false
-            } else if line.len() < LINE_LIMIT { line.push(c) }
+            } else if line.len() < policy.line_bytes || (line.len() == policy.line_bytes && c == 13) { line.push(c) }
             else { overflow = true }
         }
     }
@@ -96,12 +99,22 @@ priv fn serve(config: Config) -> u8 needs { http.Client, std.sys.Stdio, std.sys.
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let .Some(cfg) = options(std.os.args()) else {
-            std.sys.Stdio.eprintln("usage: cowrie [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
+        let args = std.os.args()
+        let policy = LocalPolicy {}
+        if args.len() >= 2 && args[0] == "--config" {
+            let text = std.sys.Fs.read_text(args[1]) ?? return 2
+            policy = local_policy(text) ?? return 2
+            args = args.slice(2, args.len())
+        }
+        let .Some(cfg) = options(args) else {
+            std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
             return 2
         }
         provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-            serve(cfg)
+            record_local(policy, "cowrie.session.connect", 0, 0)
+            let status = serve(cfg, policy)
+            record_local(policy, "cowrie.session.closed", 0, status)
+            status
         }
     }
 }

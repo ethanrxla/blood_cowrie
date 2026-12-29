@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Stdio has one session per process. Never take command text or reply data.
+@derive(std.Json)
+priv struct LocalEvent { eventid: str, sequence: u64, status: u8 }
+
+priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
+    needs { std.sys.Stdio } {
+    if policy.json_stderr {
+        std.sys.Stdio.eprintln(std.json.encode(LocalEvent { eventid: eventid.clone(), sequence, status }))
+    }
+}

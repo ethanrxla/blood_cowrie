@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct LocalPolicy {
+    line_bytes: u64 = LINE_LIMIT
+    json_stderr: bool = false
+}
+
+// Restricted profile for the two local settings. Keep the package manifest
+// unchanged until integration can add the full toml dependency.
+priv fn local_policy(text: str) -> Option<LocalPolicy> {
+    if text.len() > 16384 { return .None }
+    let policy = LocalPolicy {}
+    let section = ""
+    let seen: Vec<str> = []
+    let limit = false
+    let output = false
+    for raw in std.text.split(text, "\n") {
+        let row = std.text.trim(raw)
+        if row.is_empty() || row.byte(0) == '#' { continue }
+        if row.byte(0) == '[' {
+            for prior in seen { if prior == row { return .None } }
+            match row {
+                "[limits]" | "[output]" | "[honeypot]" | "[shell]" | "[ssh]" |
+                "[telnet]" | "[llm]" | "[discord]" => section = row.clone(),
+                _ => return .None,
+            }
+            seen.push(row.clone())
+            continue
+        }
+        let parts = std.text.split(row, "=")
+        if parts.len() != 2 { return .None }
+        let key = std.text.trim(parts[0])
+        let value = std.text.trim(parts[1])
+        if key.is_empty() || value.is_empty() { return .None }
+        match section {
+            "[limits]" => {
+                if key != "line_bytes" || limit || value.byte(0) == '0' { return .None }
+                let size: Option<u64> = try std.num.parse_u64(value)
+                policy.line_bytes = size ?? return .None
+                if policy.line_bytes == 0 || policy.line_bytes > LINE_LIMIT { return .None }
+                limit = true
+            }
+            "[output]" => {
+                if key != "json_stderr" || output { return .None }
+                if value != "true" && value != "false" { return .None }
+                policy.json_stderr = value == "true"
+                output = true
+            }
+            "" => return .None,
+            _ => if key == "enabled" && value != "false" { return .None },
+        }
+    }
+    if !limit || !output { return .None }
+    .Some(policy)
+}
+
+test "local policy bounds and explicit output" {
+    let tail = "\n[output]\njson_stderr = true\n"
+    let assert .Some(p) = local_policy("[limits]\r\nline_bytes = 17$tail")
+    assert p.line_bytes == 17 && p.json_stderr
+    for bad in ["0", "4097", "-1", "01", "x", "12\nline_bytes=2"] {
+        assert local_policy("[limits]\nline_bytes=$bad$tail").is_none()
+    }
+    assert local_policy("[limits]\nline_bytes=1").is_none()
+}
