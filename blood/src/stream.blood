@@ -71,7 +71,7 @@ priv fn consume_record(mut d: Decoder) -> Option<str> {
     .Some(safe_text(t.response))
 }
 
-priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> bool
+priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Output) -> bool
     needs { http.Client, std.sys.Stdio, std.sys.Clock } {
     let context = std.text.join(s.turns, "\n")
     let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host lab, user guest, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
@@ -86,11 +86,13 @@ priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> b
     defer http.Client.close_body_quiet(move handle)
     if status != 200 { return false }
     let d = Decoder {}
-    while !d.done {
+    // Drain HTTP framing after the final model record so the pool can reuse the socket.
+    while true {
         let .Ok(chunk) = try http.Client.read_body(mut handle, 8192) else { return false }
         d.bytes += chunk.data.len()
         if d.bytes > 524288 || (chunk.data.is_empty() && !chunk.done) { return false }
         for byte in chunk.data {
+            if d.done { continue }
             if byte == 10 {
                 let .Some(delta) = consume_record(mut d) else { return false }
                 if !emit(mut out, delta) { return false }
@@ -119,4 +121,16 @@ test "model chunks keep Unicode and refuse errors and terminal controls" {
     assert consume_record(mut d) == .Some("café") && d.done
     d.pending.push_bytes(b"{\"error\":\"failed\"}")
     assert consume_record(mut d).is_none()
+}
+
+// The transport can also supply another http.Client implementation.
+pub fn serve_worker(args: Vec<str>) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    let .Some(cfg) = options(args) else { return 2 }
+    serve(cfg)
+}
+
+// Keep the wire protocol and model-specific decoder behind this boundary.
+priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> bool
+    needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    ollama_generate(config, s, command, mut out)
 }

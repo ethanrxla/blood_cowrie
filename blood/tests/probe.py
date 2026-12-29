@@ -33,6 +33,7 @@ class Fixture(BaseHTTPRequestHandler):
         a = '{"response":"α","done":false}\n'.encode()
         b = b'{"response":"b\\n","done":true}\n'
         if request["stream"]:
+            self.server.peers.add(self.client_address)
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.send_header("Transfer-Encoding", "chunked")
@@ -58,6 +59,7 @@ class Fixture(BaseHTTPRequestHandler):
 def fixture():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.seen = []
+    server.peers = set()
     server.final_send = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -127,7 +129,10 @@ def check(exe, n):
                     h.close()
             print("model fixture x5, median ms: buffered={:.2f} first={:.2f} complete={:.2f}".format(
                 *map(statistics.median, [buffered, streamed, finished])), flush=True)
-            assert exchange(p, b"fail-request now")[1]["status"] == 1
+            assert len(server.peers) == 1, "streaming requests did not reuse the connection"
+            assert "Command: fixture-command (exit 0)" in server.seen[-1]["prompt"]
+            error, end, *_ = exchange(p, b"fail-request now")
+            assert end["status"] == 1 and "local model unavailable" in error
             assert exchange(p, b"cat note")[0] == "hello\n"
             assert exchange(p, b"exit")[1]["stop"]
             assert p.wait(timeout=2) == 0
