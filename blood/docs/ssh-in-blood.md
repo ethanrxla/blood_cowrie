@@ -122,8 +122,9 @@ unsupported. Unknown fields in some sections are ignored.
   This allows HTTP connection reuse without changing the shell decoder.
 * arch is emitted with session parameters. hostname and kernel_version remain
   shell integration settings.
-  Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line
-  and backspace removes one UTF-8 scalar. Ctrl-D on an empty SSH line
+  Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line,
+  Ctrl-W erases trailing spaces and tabs plus the preceding word, and
+  backspace removes one UTF-8 scalar. Ctrl-D on an empty SSH line
   returns the most recent status to the client. Running commands are synchronous.
   Forwarding is always refused. Its event separates claimed orig_ip and
   orig_port from the socket peer. The requested destination is never resolved.

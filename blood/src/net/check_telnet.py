@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 sock.sendall(b"discard-this-partial-command")
                 sock.sendall(b"\x03")
                 assert until(b"$ ") == b"^C\r\n$ "
-                sock.sendall(b"discard\x15pw\xce")
+                sock.sendall(b"discard\x15\x17wrong\xce\xb1 \t\x17pw\xce")
                 sock.sendall(b"\xb1\x7fd\r\n")
                 assert until(b"$ ") == b"/home/guest\r\n$ "
                 assert not model.seen

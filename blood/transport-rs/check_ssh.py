@@ -71,7 +71,8 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             rejected_key = ssh("publickey", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
                                "-i", test_identity.as_posix(), "guest@127.0.0.1", "pwd")
             assert rejected_key.returncode == 255, rejected_key
-            denied = ssh("password", "-W", f"127.0.0.1:{port}", "guest@127.0.0.1")
+            target_port = 49153 if port == 49152 else 49152
+            denied = ssh("password", "-W", f"127.0.0.1:{target_port}", "guest@127.0.0.1")
             assert denied.returncode != 0
             assert Path(str(key) + ".pub").read_text().split()[1] in (root / "hosts").read_text()
             settings = ssh("password", "-o", "SetEnv=LC_CTYPE=C TEST_MARKER=private-marker",
@@ -91,7 +92,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 result = ssh(method, "guest@127.0.0.1", "pwd")
                 elapsed.append((time.perf_counter()-start)*1000)
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
-            result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15whoam\xce\xb1\x7fi\rexit\r")
+            result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15\x17wrong\xce\xb1 \t\x17whoam\xce\xb1\x7fi\rexit\r")
             assert b"^C\r\n$ " in result.stdout and b"guest\r\n" in result.stdout, result
             for payload, status in [(b"\x04", 0), (b"false\r\x04", 1), (b"discard\x03\x04", 130)]:
                 closed = ssh("password", "-tt", "guest@127.0.0.1", payload=payload)
@@ -145,13 +146,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             assert any(r["eventid"] == "cowrie.client.version" and r["version"].startswith("SSH-") for r in rows)
             assert any(r["eventid"] == "cowrie.session.params" and r["arch"] == "linux-x64-lsb" for r in rows)
             assert any(r["eventid"] == "cowrie.client.size" for r in rows)
-            assert any(r["eventid"] == "cowrie.direct-tcpip.request" and r["dst_port"] == port
+            assert any(r["eventid"] == "cowrie.direct-tcpip.request" and r["dst_port"] == target_port
                        and r["dst_ip"] == "127.0.0.1" and r["orig_ip"] for r in rows)
             assert any(r["eventid"] == "cowrie.client.var" and r["name"] == "LC_CTYPE"
                        and r["value"] == "C" for r in rows)
             assert any(r["name"] == "TEST_MARKER" and r["value"] == "[redacted]" for r in rows)
             assert "private-marker" not in events
-            assert all(r["src_ip"] == "127.0.0.1" and r["src_port"] > 0 and r["dst_port"] == port for r in rows)
+            assert all(r["src_ip"] == "127.0.0.1" and r["src_port"] > 0 for r in rows)
+            assert all(r["dst_port"] == port for r in rows if r["eventid"] != "cowrie.direct-tcpip.request")
             for event in rows:
                 if event["eventid"] == "cowrie.session.file_upload":
                     assert (quarantine / event["shasum"]).stat().st_size == event["size"] == 40961

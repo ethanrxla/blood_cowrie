@@ -61,6 +61,17 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
     if byte == 10 || byte == 13 { return 1 }
     if byte == 3 { t.line.clear(); return 6 }
     if byte == 21 { t.line.clear(); return 0 }
+    if byte == 23 {
+        let in_word = false
+        while !t.line.is_empty() {
+            let last = t.line[t.line.len() - 1]
+            if last == 32 || last == 9 {
+                if in_word { break }
+            } else { in_word = true }
+            t.line.pop() ?? return 2
+        }
+        return 0
+    }
     if byte == 4 { return if t.line.is_empty() { 2 } else { 0 } }
     if byte == 8 || byte == 127 {
         while !t.line.is_empty() {

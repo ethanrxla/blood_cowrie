@@ -400,6 +400,19 @@ impl server::Handler for Bridge {
                         .await?;
                 }
                 21 if self.pty => self.pending.clear(),
+                23 if self.pty => {
+                    // Erase trailing blanks, then one word. ASCII delimiters
+                    // cannot split a UTF-8 scalar, even across data packets.
+                    while matches!(self.pending.last(), Some(b' ' | b'\t')) {
+                        self.pending.pop();
+                    }
+                    while let Some(&last) = self.pending.last() {
+                        if matches!(last, b' ' | b'\t') {
+                            break;
+                        }
+                        self.pending.pop();
+                    }
+                }
                 4 if self.pty && !self.pending.is_empty() => continue,
                 4 => {
                     self.finish_shell(id, s).await?;
