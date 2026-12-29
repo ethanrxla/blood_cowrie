@@ -2,14 +2,14 @@
 mod hello;
 mod upload;
 use russh::{
-    Channel, ChannelId, Pty,
     server::{self, Auth, Msg, Session},
+    Channel, ChannelId, Pty,
 };
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
-    sync::{Semaphore, oneshot},
+    sync::{oneshot, Semaphore},
     time::timeout,
 };
 /// Stock Debian 13 sshd (openssh-server 1:10.0p1-7+deb13u4), in its order.
@@ -84,7 +84,12 @@ struct Engine {
 }
 impl Engine {
     fn spawn(&self, mode: &str) -> Result<Child> {
+        self.spawn_for(mode, "", "")
+    }
+    fn spawn_for(&self, mode: &str, user: &str, kind: &str) -> Result<Child> {
         Ok(Command::new(&self.exe)
+            .env("COWRIE_SHELL_USER", user)
+            .env("COWRIE_SHELL_MODE", kind)
             .env("COWRIE_PEER", self.peer.ip().to_string())
             .env("COWRIE_LOCAL_IP", self.local.ip().to_string())
             .env("COWRIE_PEER_PORT", self.peer.port().to_string())
@@ -118,6 +123,8 @@ struct Bridge {
     escape: u8,
     cr: bool,
     pty: bool,
+    user: String,
+    prompt: String,
     hidden: bool, // the worker is reading a simulated password
     echo: Vec<u8>,
     last_status: u32,
@@ -228,7 +235,8 @@ impl Bridge {
         s.data(
             id,
             format!(
-                "\r\x1b[2K$ {}\x1b7{}\x1b8",
+                "\r\x1b[2K{}{}\x1b7{}\x1b8",
+                self.prompt,
                 visible(&self.pending),
                 visible(&tail)
             )
@@ -295,18 +303,21 @@ impl Bridge {
             if let Some(tx) = self.ready.take() {
                 let _ = tx.send(());
             }
+            self.user = user.to_owned();
             return Ok(Auth::Accept);
         }
         Ok(Auth::reject())
     }
-    fn start(&mut self, id: ChannelId, s: &mut Session) -> Result<bool> {
+    async fn start(&mut self, kind: &str, id: ChannelId, s: &mut Session) -> Result<bool> {
         if self.transfer || self.worker.is_some() || self.channel != Some(id) {
             s.channel_failure(id)?;
             return Ok(false);
         }
         self.stream.take();
-        let mut child = self.engine.spawn("--frames")?;
-        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut child = self.engine.spawn_for("--frames", &self.user, kind)?;
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let ready = lines.next_line().await?.ok_or("missing shell prompt")?;
+        self.prompt = serde_json::from_str(&ready)?;
         self.worker = Some(Worker { child, lines });
         s.channel_success(id)?;
         Ok(true)
@@ -350,11 +361,13 @@ impl Bridge {
                 Some("end") => {
                     self.last_status = frame["status"].as_u64().ok_or("bad status")?.try_into()?;
                     self.hidden = frame["hidden"] == true;
+                    self.prompt = frame["prompt"].as_str().ok_or("missing prompt")?.to_owned();
                     if exec || frame["stop"] == true {
                         self.finish_shell(id, s).await?;
                         return Ok(false);
                     }
-                    terminal_data(s, id, &mut self.events, self.engine.playback, "$ ").await?;
+                    terminal_data(s, id, &mut self.events, self.engine.playback, &self.prompt)
+                        .await?;
                     return Ok(true);
                 }
                 _ => return Err("invalid worker frame".into()),
@@ -543,9 +556,9 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
-        if self.start(id, s)? {
+        if self.start("shell", id, s).await? {
             self.events.write_all(b"S").await?;
-            terminal_data(s, id, &mut self.events, self.engine.playback, "$ ").await?;
+            terminal_data(s, id, &mut self.events, self.engine.playback, &self.prompt).await?;
         }
         Ok(())
     }
@@ -579,7 +592,7 @@ impl server::Handler for Bridge {
             });
             return Ok(());
         }
-        if self.start(id, s)? {
+        if self.start("exec", id, s).await? {
             self.events.write_all(b"S").await?;
             self.pending.extend_from_slice(data);
             self.line(id, s, true).await?;
@@ -617,8 +630,22 @@ impl server::Handler for Bridge {
                         .and_then(|w| w.child.stdin.as_mut())
                         .ok_or("closed worker")?;
                     stdin.write_all(b"\x03\n").await?;
-                    terminal_data(s, id, &mut self.events, self.engine.playback, "^C\r\n$ ")
-                        .await?;
+                    let w = self.worker.as_mut().ok_or("no worker")?;
+                    let row = w
+                        .lines
+                        .next_line()
+                        .await?
+                        .ok_or("missing interrupt prompt")?;
+                    self.prompt = serde_json::from_str(&row)?;
+                    self.hidden = false;
+                    terminal_data(
+                        s,
+                        id,
+                        &mut self.events,
+                        self.engine.playback,
+                        &format!("^C\r\n{}", self.prompt),
+                    )
+                    .await?;
                 }
                 12 if self.pty && self.escape == 0 => self.show_edit(id, s)?,
                 16 | 14 if self.pty && self.escape == 0 => {
@@ -756,17 +783,8 @@ async fn main() -> Result<()> {
         .split_whitespace()
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let [
-        port @ 0..=65535,
-        auth @ 1..=3600,
-        idle @ 1..=3600,
-        cap @ 0..=10485760,
-        seconds @ 1..=600,
-        total @ 1..=256,
-        per_ip @ 1..=256,
-        playback @ 0..=1,
-        line_bytes @ 1..=4096,
-    ] = values[..]
+    let [port @ 0..=65535, auth @ 1..=3600, idle @ 1..=3600, cap @ 0..=10485760, seconds @ 1..=600, total @ 1..=256, per_ip @ 1..=256, playback @ 0..=1, line_bytes @ 1..=4096] =
+        values[..]
     else {
         return Err("invalid SSH settings".into());
     };
@@ -867,6 +885,8 @@ async fn main() -> Result<()> {
             escape: 0,
             cr: false,
             pty: false,
+            user: String::new(),
+            prompt: String::new(),
             hidden: false,
             echo: vec![],
             last_status: 0,

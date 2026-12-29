@@ -24,6 +24,7 @@ priv struct Output {
 @derive(std.Json)
 priv struct Finish {
     kind: str = "end"
+    prompt: str = ""
     waiting: bool = false
     hidden: bool = false
     sha256: str = ""
@@ -139,7 +140,7 @@ pub fn serve_worker(args: Vec<str>) -> u8 needs { http.Client, http.Call, std.sy
         } else { rest.push(args[i].clone()) }
         i += 1
     }
-    let .Some(cfg) = options(rest) else { return 2 }
+    let .Some(cfg) = options(rest, LocalPolicy {}) else { return 2 }
     cfg.directory = move directory
     worker_loop(cfg)
 }

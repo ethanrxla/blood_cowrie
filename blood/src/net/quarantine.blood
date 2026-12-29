@@ -2,7 +2,7 @@
 namespace cowrie
 
 // The bridge supplies only the complete payload. No peer path is accepted.
-priv fn quarantine(policy: LocalPolicy) -> u8
+priv fn receive_upload(policy: LocalPolicy) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if policy.quarantine_dir.is_empty() { return 2 }
     let bytes = std.bytes.Bytes.with_capacity(8192)
