@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct TaskRow {
+    pid: str
+    user: str
+    name: str
+    command: str
+    protected: bool = false
+}
+
+priv fn task_rows(s: Session) -> Vec<TaskRow> {
+    let rows: Vec<TaskRow> = []
+    let data = image_command("process rows") ?? "1\troot\tinit\tinit [2]\n2\troot\tkthreadd\t[kthreadd]"
+    for line in data.lines() {
+        let f = std.text.splitn(line, "\t", 4)
+        if f.len() != 4 || s.fs.ended.contains(f[0]) { continue }
+        rows.push(TaskRow { pid: f[0].clone(), user: f[1].clone(), name: f[2].clone(), command: f[3].clone(),
+            protected: f[0] == "1" || f[3].starts_with("[") })
+    }
+    rows.push(TaskRow { pid: "${s.shell_pid-1}", user: "root", name: "sshd", command: "sshd: ${s.user.name}@pts/0", protected: true })
+    rows.push(TaskRow { pid: "${s.shell_pid}", user: s.user.name.clone(), name: "bash", command: "-bash", protected: true })
+    rows
+}
+
+priv fn signal_number(value: str) -> Option<u64> {
+    let names = ["EXIT","HUP","INT","QUIT","ILL","TRAP","ABRT","BUS","FPE","KILL","USR1","SEGV","USR2","PIPE","ALRM","TERM","STKFLT","CHLD","CONT","STOP","TSTP","TTIN","TTOU","URG","XCPU","XFSZ","VTALRM","PROF","WINCH","IO","PWR","SYS"]
+    let numeric: Option<u64> = try std.num.parse_u64(value)
+    if numeric is .Some(n) { if n <= 64 { return .Some(n) }
+        return .None }
+    let key = std.text.lower(value)
+    for i in 0..names.len() {
+        let name = std.text.lower(names[i])
+        if key == name || key == "sig$name" { return .Some(i) }
+    }
+    .None
+}
+
+priv fn signal_task(mut s: Session, row: TaskRow, number: u64) -> bool {
+    if s.user.uid != "0" && row.user != s.user.name { return false }
+    if row.protected || number == 0 || number == 17 || (number >= 18 && number <= 23) || number == 28 { return true }
+    if s.fs.ended.len() < 1024 && !s.fs.ended.contains(row.pid) { s.fs.ended.push(row.pid.clone()) }
+    true
+}
+
+priv fn kill_command(mut s: Session, w: Vec<str>) -> Reply {
+    let program = w[0] != "kill"
+    let prefix = if program { w[0].clone() } else { "-bash: kill" }
+    let index: u64 = 1
+    let number: u64 = 15
+    if w.len() > 1 && w[1] == "-l" {
+        if w.len() == 2 { return Reply { text: image_command("kill table") ?? "" } }
+        let n = signal_number(w[2]) ?? return error_reply("$prefix: ${w[2]}: invalid signal specification", 1)
+        let names = std.text.split_whitespace("EXIT HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS")
+        if n < names.len() && w[2] == "$n" { return Reply { text: "${names[n]}\n" } }
+        return Reply { text: "$n\n" }
+    }
+    if w.len() > 1 && w[1].starts_with("-") && w[1] != "--" {
+        let spec = w[1][1..].clone()
+        index += 1
+        if (spec == "s" || spec == "n") && index < w.len() { spec = w[index].clone(); index += 1 }
+        number = signal_number(spec) ?? return error_reply("$prefix: $spec: invalid signal specification", 1)
+    }
+    if index < w.len() && w[index] == "--" { index += 1 }
+    if index >= w.len() { return Reply { text: image_command("kill usage") ?? "", status: 2 } }
+    let out = Reply {}
+    let rows = task_rows(s)
+    for i in index..w.len() {
+        let pid = w[i]
+        let parsed: Option<i64> = try std.num.parse_i64(pid)
+        if parsed.is_none() {
+            out.status = 1
+            out.text.push("$prefix: $pid: arguments must be process or job IDs\n")
+            continue
+        }
+        let reason = "No such process"
+        for row in rows {
+            if row.pid != pid || s.fs.ended.contains(pid) { continue }
+            reason = if signal_task(mut s, row, number) { "" } else { "Operation not permitted" }
+            break
+        }
+        if !reason.is_empty() {
+            out.status = 1
+            if program { out.text.push("$prefix: ($pid): $reason\n") }
+            else { out.text.push("$prefix: ($pid) - $reason\n") }
+        }
+    }
+    out
+}
+
+priv fn process_query(mut s: Session, w: Vec<str>) -> Reply {
+    let cmd = w[0]
+    let pidof = cmd == "pidof"
+    let all = cmd == "killall"
+    let kill = all || cmd == "pkill"
+    let flags = ""
+    let user = ""
+    let sep = if pidof { " " } else { "\n" }
+    let omit: Vec<str> = []
+    let names: Vec<str> = []
+    let number: u64 = 15
+    let i: u64 = 1
+    let options = true
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if options && arg == "--" { options = false; continue }
+        if !options || !arg.starts_with("-") { names.push(arg.clone()); continue }
+        if arg == "--version" || arg == "-V" { return Reply { text: "$cmd from procps-ng 4.0.2\n" } }
+        if arg == "--help" || arg == "-h" { return Reply { text: image_command("$cmd --help") ?? "" } }
+        if arg.starts_with("-u") || arg.starts_with("-d") || (pidof && arg.starts_with("-o")) {
+            let value = arg[2..].clone()
+            if value.is_empty() {
+                if i == w.len() { return error_reply("$cmd: option requires an argument", 2) }
+                value = w[i].clone()
+                i += 1
+            }
+            if arg.starts_with("-u") { user = value.clone() }
+            else if arg.starts_with("-d") { sep = value.clone() }
+            else { omit = value.split(",") }
+        } else if kill && signal_number(arg[1..]).is_some() {
+            number = signal_number(arg[1..]) ?? 15
+        } else { flags.push(arg[1..]) }
+    }
+    if names.is_empty() && !user.is_empty() { names.push(".") }
+    if names.is_empty() {
+        if pidof { return Reply { status: 1 } }
+        return Reply { text: image_command("$cmd --help") ?? "", status: 2 }
+    }
+    let rows = task_rows(s)
+    let hits: Vec<str> = []
+    let out = Reply {}
+    for name in names {
+        let count: u64 = 0
+        for k in 0..rows.len() {
+            let index = if pidof || flags.contains("n") { rows.len()-1-k } else { k }
+            let row = rows[index]
+            if omit.contains(row.pid) || (!user.is_empty() && user != row.user) || s.fs.ended.contains(row.pid) { continue }
+            let text = if flags.contains("f") { row.command.clone() } else { row.name.clone() }
+            let pat = name.clone()
+            if flags.contains("i") || flags.contains("I") { text = std.text.lower(text); pat = std.text.lower(pat) }
+            let exact = pidof || all || flags.contains("x")
+            let hit = if exact { text == vfs_name(pat) } else { pat == "." || pat == ".*" || text.contains(pat) }
+            if !hit { continue }
+            if kill && !signal_task(mut s, row, number) {
+                if all { out.text.push("${row.name}(${row.pid}): Operation not permitted\n") }
+                else { out.text.push("pkill: killing pid ${row.pid} failed: Operation not permitted\n") }
+                continue
+            }
+            count += 1
+            let label = row.pid.clone()
+            if flags.contains("a") { label.push(" ${row.command}") }
+            else if flags.contains("l") { label.push(" ${row.name}") }
+            if kill && flags.contains("e") { out.text.push("${row.name} killed (pid ${row.pid})\n") }
+            hits.push(label)
+            if flags.contains("n") || flags.contains("o") || (pidof && flags.contains("s")) { break }
+        }
+        if all && count == 0 && !flags.contains("q") { out.text.push("$name: no process found\n") }
+        if out.text.len() > OUTPUT_LIMIT || hits.len() > 1024 { return error_reply("output limit", 1) }
+    }
+    if flags.contains("c") { out.text.push("${hits.len()}\n") }
+    else if !kill && !hits.is_empty() { out.text.push("${std.text.join(hits, sep)}\n") }
+    if hits.is_empty() { out.status = 1 }
+    out
+}
+
+test "process lookup and signals never leave the virtual session" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "pidof bash; pgrep -l bash")
+    assert a.text == "28104\n28104 bash\n"
+    let assert .Some(b) = dispatch(mut s, "kill -0 1")
+    assert b.status == 1 && b.text.contains("Operation not permitted")
+    s.user = Identity { name: "root", uid: "0" }
+    let row = TaskRow { pid: "701", user: "guest", name: "demo", command: "demo" }
+    assert signal_task(mut s, row, 0) && s.fs.ended.is_empty()
+    assert signal_task(mut s, row, 15) && s.fs.ended.contains("701")
+    let assert .Some(c) = dispatch(mut s, "pkill -9 bash; pidof bash")
+    assert c.text == "28104\n"
+}

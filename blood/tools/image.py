@@ -150,6 +150,16 @@ def main():
         return "\t".join((str(row["PID"]), user, state[0], prefix, name, command))
 
     if args.full:
+        accounts = {f[0]: (f[2], f[3]) for f in (row.split(":") for row in contents.get("/etc/passwd", "").splitlines()) if len(f) == 7}
+        for row in processes:
+            uid, gid = accounts.get(row["USER"], ("0", "0"))
+            commands[f"proc {row['PID']}"] = "\t".join((
+                str(row.get("PPID", 0)), uid, gid, comm(row).rstrip(":"),
+                row["COMMAND"].replace(" ", "\0")))
+        commands["proc ids"] = "\n".join(str(row["PID"]) for row in processes)
+        commands["process rows"] = "\n".join(
+            f"{r['PID']}\t{r['USER']}\t{comm(r).rstrip(':')}\t{r['COMMAND']}"
+            for r in sorted(processes, key=lambda r: r["PID"]))
         commands["top rows"] = "\n".join(top_row(row) for row in sorted(
             processes, key=lambda r: (-r.get("CPU", 0), r["PID"])))
     if not args.full:
@@ -161,6 +171,11 @@ def main():
     # Only literal output constants, never import or execute command modules.
     for source in sorted((DATA.parent / "commands").glob("*.py")):
         tree = ast.parse(source.read_text(encoding="utf8"))
+        if args.full and source.stem == "dig":
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "mock_dns":
+                    for domain, address in ast.literal_eval(node.value).items():
+                        commands["dig " + domain] = address
         if source.stem == "enable":
             value = next(node.value for node in tree.body if isinstance(node, ast.Assign)
                          and node.targets[0].id == "BUILTINS")

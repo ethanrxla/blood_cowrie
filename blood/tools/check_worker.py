@@ -78,6 +78,14 @@ def check(worker):
         _, end = exchange(proc, "fixture-answer")
         assert not end["hidden"]
         assert exchange(proc, "whoami")[0] == "root\n"
+        assert exchange(proc, "pidof cron")[0] == "414\n"
+        assert exchange(proc, "cat /proc/414/comm")[0] == "cron\n"
+        assert exchange(proc, "pkill -0 cron; pgrep -x cron")[0] == "414\n"
+        assert exchange(proc, "kill -TERM 414")[1]["status"] == 0
+        assert exchange(proc, "pgrep -x cron")[1]["status"] == 1
+        assert exchange(proc, "cat /proc/414/comm")[1]["status"] == 1
+        assert "cron" not in exchange(proc, "ps -e")[0]
+        assert "Tasks:   0 total" in exchange(proc, "top -bn1 -p 414")[0]
         assert not exchange(proc, "exit")[1]["stop"]
         assert "fixture-answer" not in exchange(proc, "history")[0]
         assert exchange(proc, "whoami")[0] == "guest\n"

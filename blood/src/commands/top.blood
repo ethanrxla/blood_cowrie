@@ -44,7 +44,7 @@ priv fn top_tasks(s: Session, w: Vec<str>, mut t: TopView) {
     if image_command("top rows") is .Some(rows) {
         for row in rows.lines() {
             let f = std.text.splitn(row, "\t", 6)
-            if f.len() == 6 { top_row(mut t, f[0], f[1], f[2], f[3], f[4], f[5]) }
+            if f.len() == 6 && !s.fs.ended.contains(f[0]) { top_row(mut t, f[0], f[1], f[2], f[3], f[4], f[5]) }
         }
     } else {
         top_row(mut t, "1", "root", "S", "      1 root      20   0    2100    688    516 S   0.0   0.1   0:07.00 ", "init", "init [2]")

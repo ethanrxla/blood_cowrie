@@ -58,6 +58,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             if g.name == cmd { return .Some(call_function(mut s, g, words, input)) }
         }
     }
+    if cmd == "kill" || cmd == "/bin/kill" || cmd == "/usr/bin/kill" { return .Some(kill_command(mut s, words)) }
     if cmd.starts_with("/bin/") || cmd.starts_with("/usr/bin/") || cmd.starts_with("/sbin/") || cmd.starts_with("/usr/sbin/") {
         let name = vfs_name(cmd)
         if cmd == "/bin/$name" || cmd == "/usr/bin/$name" || cmd == "/sbin/$name" || cmd == "/usr/sbin/$name" {
@@ -90,6 +91,12 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         }
         "tar" if n >= 3 => .Some(archive_command(mut s.fs, words))
         "unzip" if n >= 2 => .Some(archive_command(mut s.fs, words))
+        "pkill" | "pgrep" | "killall" | "pidof" => .Some(process_query(mut s, words))
+        "fgrep" | "egrep" => {
+            let args = words.clone()
+            args[0] = "grep"
+            .Some(line_filter(s.fs, args, input))
+        }
         "top" => .Some(top_command(mut s, words))
         "yes" => {
             let row = if n == 1 { "y" } else { std.text.join(words.slice(1, n), " ") }
@@ -358,6 +365,7 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
                         return .Some(error_reply("command not found", 127))
                     }
                     session.budget = child.budget
+                    session.fs.ended = child.fs.ended.clone()
                     let end = reply.text.len()
                     while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
                     value = reply.text[..end].clone()
@@ -387,6 +395,8 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
             session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
+            session.fs.shell = session.fs.process.clone()
+            session.fs.shell.args = "-bash"
             let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {

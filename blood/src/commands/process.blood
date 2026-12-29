@@ -64,7 +64,17 @@ priv fn process_list(s: Session, w: Vec<str>) -> Reply {
         else if full { "UID          PID    PPID  C STIME TTY          TIME CMD\n" }
         else { "    PID TTY          TIME CMD\n" }
     if w.contains("--no-headers") || w.contains("--no-header") { text = "" }
-    if all { text.push(image_command(key) ?? "") }
+    if all {
+        let rows = image_command(key) ?? ""
+        if s.fs.ended.is_empty() { text.push(rows) }
+        else {
+            let index = if full || user { 1u64 } else { 0u64 }
+            for line in rows.lines() {
+                let fields = std.text.split_whitespace(line)
+                if fields.len() > index && !s.fs.ended.contains(fields[index]) { text.push("$line\n") }
+            }
+        }
+    }
     let shell = s.shell_pid
     let pids = [shell - 1, shell, s.next_pid]
     let parents = [1u64, shell - 1, shell]

@@ -87,16 +87,6 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             .Some(Reply { text: out })
         }
         "ifconfig" if !s.interfaces.is_empty() => .Some(Reply { text: s.interfaces.clone() })
-        "kill" if n == 1 => .Some(Reply { text: image_command("kill usage") ?? "", status: 2 })
-        "kill" if n == 2 && arg == "-l" => .Some(Reply { text: image_command("kill table") ?? "" })
-        "kill" if n == 2 => {
-            let number: Option<i64> = try std.num.parse_i64(arg)
-            if number is .Some(pid) {
-                if pid == 1 { return .Some(error_reply("bash: kill: (1) - Operation not permitted", 1)) }
-                return .Some(error_reply("bash: kill: ($arg) - No such process", 1))
-            }
-            .Some(error_reply("bash: kill: $arg: arguments must be process or job IDs", 1))
-        }
         "dd" => .Some(dd_command(mut s.fs, w, input))
         "finger" => account_command(s.fs, cmd, arg)
         "ethtool" if arg == "lo" => .Some(Reply { text: "Settings for lo:\n            Link detected: yes\n" })

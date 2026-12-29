@@ -19,6 +19,21 @@ priv struct ProcessView {
     gid: str = "0"
 }
 
+priv fn proc_view(fs: Vfs, key: str) -> Option<ProcessView> {
+    if key == "self" || key == "${fs.process.pid}" && key != "1" { return .Some(fs.process.clone()) }
+    if key == "${fs.shell.pid}" && key != "1" { return .Some(fs.shell.clone()) }
+    if key == "${fs.shell.parent}" && key != "0" {
+        return .Some(ProcessView { pid: fs.shell.parent, parent: 1, comm: "sshd", args: "sshd: session" })
+    }
+    if key == "1" { return .Some(ProcessView {}) }
+    if fs.ended.contains(key) || key.len() > 8 { return .None }
+    let pid = std.num.parse_u64(key) ?? return .None
+    let row = image_command("proc $key") ?? return .None
+    let f = std.text.splitn(row, "\t", 5)
+    if f.len() != 5 { return .None }
+    .Some(ProcessView { pid, parent: std.num.parse_u64(f[0]) ?? 0, uid: f[1].clone(), gid: f[2].clone(), comm: f[3].clone(), args: f[4].clone() })
+}
+
 priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
     let h = fs.host
     match path {
@@ -30,12 +45,13 @@ priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
         "/proc/uptime" => return .Some("${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00\n"),
         _ => {}
     }
-    if !path.starts_with("/proc/self/") && !path.starts_with("/proc/1/") { return .None }
-    let p = if path.starts_with("/proc/1/") { ProcessView {} } else { fs.process.clone() }
+    let parts = path.split("/")
+    if parts.len() != 4 { return .None }
+    let p = proc_view(fs, parts[2]) ?? return .None
     let name = vfs_name(path)
     if name == "comm" { return .Some("${p.comm}\n") }
     if name == "cmdline" { return .Some("${p.args}\x00") }
-    let state = if p.pid == 1 { "S" } else { "R" }
+    let state = if p.pid == fs.process.pid && p.pid != 1 { "R" } else { "S" }
     if name == "stat" {
         let text = "${p.pid} (${p.comm}) $state ${p.parent} ${p.pid} ${p.parent} 34816 ${p.pid} 4194304"
         for _ in 0..43 { text.push(" 0") }

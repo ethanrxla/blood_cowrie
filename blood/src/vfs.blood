@@ -9,7 +9,9 @@ priv const VFS_OUTPUT: u64 = 32768
 
 priv struct VFile { path: str, data: str, size: u64 = 0, archive: Option<ArchiveIndex> = .None }
 priv struct Vfs {
+    ended: Vec<str> = []
     host: HostProfile = HostProfile {}
+    shell: ProcessView = ProcessView {}
     process: ProcessView = ProcessView {}
     modes: Vec<VFile> = []
     stamp: str = "Jun 12  2024"
@@ -89,11 +91,18 @@ priv fn image_path(path: str) -> str {
 }
 
 priv fn is_dir(fs: Vfs, path: str) -> bool {
+    if path.starts_with("/proc/") && vfs_parent(path) == "/proc" {
+        let key = vfs_name(path)
+        if fs.ended.contains(key) { return false }
+        if proc_view(fs, key).is_some() { return true }
+    }
     !fs.removed.contains(path) && (fs.dirs.contains(path) || image_dir(image_path(path)).is_some())
 }
 
 priv fn file_data(fs: Vfs, path: str) -> Option<str> {
     if path.starts_with("/proc/") {
+        let parts = std.text.splitn(path, "/", 4)
+        if parts.len() >= 3 && fs.ended.contains(parts[2]) { return .None }
         if proc_data(fs, path) is .Some(text) { return .Some(text) }
     }
     if path == "/etc/hostname" { return .Some("${fs.host.name}\n") }
@@ -174,7 +183,14 @@ priv fn vfs_listing(fs: Vfs, dir: str, hidden: bool) -> Reply {
             if hidden || !name.starts_with(".") { names.push(name) }
         }
     }
-    if dir == "/proc/self" || dir == "/proc/1" {
+    if dir == "/proc" {
+        let ids = image_command("proc ids") ?? "1"
+        for id in ids.lines() { if !fs.ended.contains(id) && !names.contains(id) { names.push(id.clone()) } }
+        for pid in [fs.shell.parent, fs.shell.pid, fs.process.pid] {
+            if pid != 0 && !names.contains("$pid") { names.push("$pid") }
+        }
+    }
+    if vfs_parent(dir) == "/proc" && proc_view(fs, vfs_name(dir)).is_some() {
         for name in ["cmdline", "comm", "stat", "status"] { names.push(name.clone()) }
     }
     if dir == "/proc/sys/kernel" {
@@ -183,6 +199,7 @@ priv fn vfs_listing(fs: Vfs, dir: str, hidden: bool) -> Reply {
     let overlay = names.clone()
     if image_dir(image_path(dir)) is .Some(entries) {
         for name in entries.lines() {
+            if dir == "/proc" && fs.ended.contains(name) { continue }
             if !name.is_empty() && (hidden || !name.starts_with(".")) && !overlay.contains(name) &&
                 !fs.removed.contains(vfs_path(dir, name)) { names.push(name.clone()) }
         }
