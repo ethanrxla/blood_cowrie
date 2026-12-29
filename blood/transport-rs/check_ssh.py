@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run from blood/ with bridge and worker paths. Uses only a temporary lab profile."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import statistics
@@ -13,8 +14,11 @@ with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
     profile = root / "profile.toml"
     db = root / "userdb.txt"
+    quarantine = root / "quarantine"
+    quarantine.mkdir()
     db.write_text("guest:x:fixture\n")
     profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+                       .replace('quarantine_dir = ""', f'quarantine_dir = "{quarantine.as_posix()}"')
                        .replace("enabled = false", "enabled = true", 1).replace("2322", "0")
                        .replace("json_stderr = false", "json_stderr = true"))
     ask = root / "ask"
@@ -41,6 +45,16 @@ with tempfile.TemporaryDirectory() as folder:
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
             result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoami\rexit\r")
             assert b"guest\r\n" in result.stdout, result
+            for flags in ([], ["-O"]):
+                payload = bytes(range(256)) * 160 + bytes([len(flags)])
+                (root / "payload").write_bytes(payload)
+                scp = str(Path(client).with_name("scp.exe")) if os.name == "nt" else "scp"
+                result = subprocess.run([scp, *flags, "-F", "/dev/null", "-P", str(port),
+                    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+(root/"hosts").as_posix(),
+                    "-o", "PreferredAuthentications=password", "payload", "guest@127.0.0.1:/ignored"],
+                    cwd=root, capture_output=True, env=env, timeout=15)
+                assert (quarantine / hashlib.sha256(payload).hexdigest()).read_bytes() == payload
+                assert result.returncode == 0, result
             print("password SSH process through pwd median ms", statistics.median(elapsed[:5]))
         finally:
             bridge.terminate()
@@ -50,7 +64,7 @@ with tempfile.TemporaryDirectory() as folder:
             assert "fixture" not in events
             rows = [json.loads(line) for line in events.splitlines()]
             assert all(r["protocol"] == "ssh" for r in rows)
-            assert {r["session"] for r in rows if r["eventid"] == "cowrie.session.closed"} == {
+            assert {r["session"] for r in rows if r["eventid"] in ("cowrie.session.closed", "cowrie.session.file_upload")} == {
                 r["session"] for r in rows if r["eventid"] == "cowrie.login.success"}
             assert "cowrie.session.closed" in events
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events

@@ -113,13 +113,19 @@ pub fn main() -> u8 {
             policy.session = id.clone()
             policy.protocol = "ssh"
         }
+        if args.len() == 1 && args[0] == "--upload" { return quarantine(policy) }
         if args.len() == 1 && args[0] == "--telnet" { return telnet(policy) }
         if args.len() == 1 && args[0] == "--ssh-settings" {
             if !policy.ssh_enabled || policy.userdb.is_empty() { return 2 }
-            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds}\n") ?? return 2
+            let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
+            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds}\n") ?? return 2
             return 0
         }
         if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }
+        if args.len() == 1 && args[0] == "--discord" {
+            if !policy.discord { return 2 }
+            provide { http.DnsLookup, http.Client.Live } { return discord_sink() }
+        }
         let .Some(cfg) = options(args) else {
             std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
             return 2

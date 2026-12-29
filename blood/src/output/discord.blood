@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+@derive(std.Json)
+priv struct Notification { content: str }
+
+// Reconstruct from a fixed vocabulary. Never forward raw JSON or terminal data.
+priv fn alert_text(line: str) -> Option<str> {
+    let .Ok(e) = try std.json.decode<LocalEvent>(line) else { return .None }
+    let id = std.num.parse_u64(e.session) ?? return .None
+    match e.eventid {
+        "cowrie.session.connect" | "cowrie.session.closed" |
+        "cowrie.login.success" | "cowrie.login.failed" |
+        "cowrie.command.input" | "cowrie.command.failed" |
+        "cowrie.session.file_upload" | "cowrie.direct-tcpip.request" |
+        "cowrie.client.size" | "cowrie.client.var" => {},
+        _ => return .None,
+    }
+    .Some("Session $id - ${e.eventid} - sequence ${e.sequence} - status ${e.status}")
+}
+
+priv fn post_alert(url: str, content: str) -> bool needs { http.Client } {
+    let req = http.ClientRequest.post(url)
+        .with_json(Notification { content: content.clone() })
+        .with_max_response_bytes(16384)
+        .with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 5000, total_ms: 10000, idle_ms: 2000 })
+    let .Ok(response) = try http.Client.open(req) else { return false }
+    let (status, _, handle) = http.OpenedResponse.into_parts(move response)
+    defer http.Client.close_body_quiet(move handle)
+    status >= 200 && status < 300
+}
+
+priv fn discord_sink() -> u8 needs { std.sys.Env, std.sys.Stdio, http.Client } {
+    let url = std.sys.Env.var("COWRIE_DISCORD_WEBHOOK") ?? return 2
+    let parts = std.text.split(url, "/")
+    if parts.len() != 7 || parts[0] != "https:" || parts[1] != "" || parts[2] != "discord.com" ||
+        parts[3] != "api" || parts[4] != "webhooks" || parts[5].is_empty() || parts[6].is_empty() { return 2 }
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let line: Vec<u8> = []
+    while true {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) ?? return 1
+        if n == 0 { break }
+        for i in 0..n {
+            let c = buf.view_of()[i]
+            if c == 10 {
+                let text = line.to_str() ?? return 1
+                let .Some(msg) = alert_text(text) else { return 1 }
+                if !post_alert(url, msg) { return 1 }
+                line.clear()
+            } else {
+                if line.len() >= 8192 { return 1 }
+                line.push(c)
+            }
+        }
+    }
+    if line.is_empty() { 0 } else { 1 }
+}
+
+test "alert fields are restricted to event IDs and numbers" {
+    let e = LocalEvent { eventid: "cowrie.login.failed", session: "13", sequence: 1,
+        status: 1, protocol: "ignored", timestamp: "ignored" }
+    let assert .Some(msg) = alert_text(std.json.encode(e))
+    assert !msg.contains("ignored")
+    e.eventid = "other"
+    assert alert_text(std.json.encode(e)).is_none()
+}

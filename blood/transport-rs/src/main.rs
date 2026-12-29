@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+mod upload;
 use russh::{
     Channel, ChannelId, Pty,
     server::{self, Auth, Msg, Session},
@@ -15,6 +16,8 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
 struct Engine {
+    cap: usize,
+    seconds: u64,
     session: u64,
     exe: String,
     profile: String,
@@ -38,6 +41,9 @@ struct Bridge {
     engine: Arc<Engine>,
     ready: Option<oneshot::Sender<()>>,
     worker: Option<Worker>,
+    stream: Option<Channel<Msg>>,
+    transfer: bool,
+    sftp: bool,
     channel: Option<ChannelId>,
     pending: Vec<u8>,
     cr: bool,
@@ -60,10 +66,11 @@ impl Bridge {
         Ok(Auth::reject())
     }
     fn start(&mut self, id: ChannelId, s: &mut Session) -> Result<bool> {
-        if self.worker.is_some() || self.channel != Some(id) {
+        if self.transfer || self.worker.is_some() || self.channel != Some(id) {
             s.channel_failure(id)?;
             return Ok(false);
         }
+        self.stream.take();
         let mut child = self.engine.spawn("--frames")?;
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         self.worker = Some(Worker { child, lines });
@@ -151,6 +158,7 @@ impl server::Handler for Bridge {
     ) -> Result<()> {
         if self.channel.is_none() {
             self.channel = Some(c.id());
+            self.stream = Some(c);
             reply.accept().await;
         }
         Ok(())
@@ -192,6 +200,33 @@ impl server::Handler for Bridge {
         s.channel_success(id)?;
         Ok(())
     }
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        name: &str,
+        s: &mut Session,
+    ) -> Result<()> {
+        if name != "sftp"
+            || self.engine.cap == 0
+            || self.channel != Some(id)
+            || self.stream.is_none()
+        {
+            s.channel_failure(id)?;
+            return Ok(());
+        }
+        self.transfer = true;
+        s.channel_success(id)?;
+        self.sftp = true;
+        russh_sftp::server::run(
+            self.stream.take().unwrap().into_stream(),
+            upload::Sink {
+                engine: self.engine.clone(),
+                pending: None,
+            },
+        )
+        .await;
+        Ok(())
+    }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
         if self.start(id, s)? {
             s.data(id, b"$ ".to_vec())?;
@@ -203,6 +238,27 @@ impl server::Handler for Bridge {
             s.channel_failure(id)?;
             return Ok(());
         }
+        if data.starts_with(b"scp -t ") {
+            if self.engine.cap == 0 || self.channel != Some(id) || self.stream.is_none() {
+                s.channel_failure(id)?;
+                return Ok(());
+            }
+            self.transfer = true;
+            s.channel_success(id)?;
+            let channel = self.stream.take().unwrap();
+            let engine = self.engine.clone();
+            let handle = s.handle();
+            tokio::spawn(async move {
+                let status = if upload::scp(channel, engine).await.is_ok() {
+                    0
+                } else {
+                    1
+                };
+                let _ = handle.exit_status_request(id, status).await;
+                let _ = handle.close(id).await;
+            });
+            return Ok(());
+        }
         if self.start(id, s)? {
             self.pending.extend_from_slice(data);
             self.line(id, s, true).await?;
@@ -210,6 +266,9 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn data(&mut self, id: ChannelId, data: &[u8], s: &mut Session) -> Result<()> {
+        if self.transfer {
+            return Ok(());
+        }
         if self.channel != Some(id) || self.worker.is_none() {
             return Err("unexpected data".into());
         }
@@ -243,6 +302,10 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        if self.sftp {
+            s.exit_status_request(id, 0)?;
+            s.eof(id)?;
+        }
         s.close(id)?;
         Ok(())
     }
@@ -251,6 +314,8 @@ impl server::Handler for Bridge {
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let engine = Arc::new(Engine {
+        cap: 0,
+        seconds: 0,
         session: 0,
         exe: args.next().ok_or("expected worker path")?,
         profile: args.next().ok_or("expected config path")?,
@@ -263,7 +328,14 @@ async fn main() -> Result<()> {
         .split_whitespace()
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let [port @ (0 | 2322), auth @ 1..=3600, idle @ 1..=3600] = values[..] else {
+    let [
+        port @ (0 | 2322),
+        auth @ 1..=3600,
+        idle @ 1..=3600,
+        cap @ 0..=10485760,
+        seconds @ 1..=600,
+    ] = values[..]
+    else {
         return Err("invalid SSH settings".into());
     };
     let mut config = server::Config::default();
@@ -284,10 +356,15 @@ async fn main() -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let handler = Bridge {
             engine: Arc::new(Engine {
+                cap: cap as usize,
+                seconds,
                 session: rand::random(),
                 ..(*engine).clone()
             }),
             ready: Some(tx),
+            stream: None,
+            transfer: false,
+            sftp: false,
             channel: None,
             worker: None,
             pending: vec![],
