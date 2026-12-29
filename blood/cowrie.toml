@@ -23,6 +23,8 @@ download_idle_timeout = 60
 arch = "linux-x64-lsb"
 kernel_version = "6.1.0-21-amd64"
 [ssh]
+ssh_version = "SSH-2.0-BloodCowrie"
+host_key = ""
 enabled = false
 address = "127.0.0.1"
 port = 2322

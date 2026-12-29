@@ -146,6 +146,12 @@ impl Bridge {
 }
 impl server::Handler for Bridge {
     type Error = Error;
+    async fn auth_succeeded(&mut self, session: &mut Session) -> Result<()> {
+        let version = String::from_utf8_lossy(session.remote_sshid());
+        let message = format!("V{}\n", serde_json::to_string(&version)?);
+        self.events.write_all(message.as_bytes()).await?;
+        Ok(())
+    }
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth> {
         self.login(user, password).await
     }
@@ -203,14 +209,16 @@ impl server::Handler for Bridge {
         &mut self,
         id: ChannelId,
         _: &str,
-        _: u32,
-        _: u32,
+        width: u32,
+        height: u32,
         _: u32,
         _: u32,
         _: &[(Pty, u32)],
         s: &mut Session,
     ) -> Result<()> {
-        self.events.write_all(b"W").await?;
+        self.events
+            .write_all(format!("W{width} {height}\n").as_bytes())
+            .await?;
         self.pty = true;
         s.channel_success(id)?;
         Ok(())
@@ -218,13 +226,15 @@ impl server::Handler for Bridge {
     async fn window_change_request(
         &mut self,
         id: ChannelId,
-        _: u32,
-        _: u32,
+        width: u32,
+        height: u32,
         _: u32,
         _: u32,
         s: &mut Session,
     ) -> Result<()> {
-        self.events.write_all(b"W").await?;
+        self.events
+            .write_all(format!("W{width} {height}\n").as_bytes())
+            .await?;
         s.channel_success(id)?;
         Ok(())
     }
@@ -268,6 +278,7 @@ impl server::Handler for Bridge {
     }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
         if self.start(id, s)? {
+            self.events.write_all(b"S").await?;
             terminal_data(s, id, &mut self.events, self.engine.playback, "$ ").await?;
         }
         Ok(())
@@ -299,6 +310,7 @@ impl server::Handler for Bridge {
             return Ok(());
         }
         if self.start(id, s)? {
+            self.events.write_all(b"S").await?;
             self.pending.extend_from_slice(data);
             self.line(id, s, true).await?;
         }
@@ -367,7 +379,10 @@ async fn main() -> Result<()> {
     if !settings.status.success() {
         return Err("SSH disabled or invalid profile".into());
     }
-    let values = std::str::from_utf8(&settings.stdout)?
+    let mut lines = std::str::from_utf8(&settings.stdout)?.lines();
+    let values = lines
+        .next()
+        .ok_or("missing limits")?
         .split_whitespace()
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -385,10 +400,15 @@ async fn main() -> Result<()> {
         return Err("invalid SSH settings".into());
     };
     let mut config = server::Config::default();
-    config.keys.push(russh::keys::PrivateKey::random(
-        &mut rand::rng(),
-        russh::keys::Algorithm::Ed25519,
-    )?);
+    let banner = lines.next().ok_or("missing SSH identification")?;
+    config.server_id = russh::SshId::Standard(banner.to_string().into());
+    let key_path = lines.next().ok_or("missing host key setting")?;
+    let key = if key_path.is_empty() {
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?
+    } else {
+        russh::keys::load_secret_key(key_path, None)?
+    };
+    config.keys.push(key);
     // OpenSSH starts with a method-discovery request, not a password attempt.
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.inactivity_timeout = Some(Duration::from_secs(idle));

@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert [f["status"] for f in frames if f["kind"] == "end"] == [0, 2, 0, 2], frames
     events = [json.loads(row) for row in result.stderr.splitlines()]
     assert all(set(e) == {"eventid", "sequence", "status", "protocol", "timestamp", "session",
-                          "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration"} for e in events)
+                          "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
     assert events[0]["eventid"] == "cowrie.session.connect"
@@ -66,6 +66,16 @@ with tempfile.TemporaryDirectory() as directory:
                               capture_output=True, timeout=5)
         assert auth.returncode == code, (code, auth)
     assert "second" not in state.read_text()
+    # Use only synthetic worker metadata, without opening alternate endpoints.
+    for address, value, code in [("127.0.0.2", "different", 1), ("127.0.0.3", "second", 0),
+                                 ("127.0.0.2", "next", 0), ("127.0.0.1", "second", 0)]:
+        peer_env = dict(os.environ, COWRIE_BRIDGE_ID="123", COWRIE_PEER=address,
+                        COWRIE_PEER_PORT="41000", COWRIE_LOCAL_PORT="2322")
+        auth = subprocess.run([sys.argv[1], "--config", str(profile), "--auth"], env=peer_env,
+                              input=json.dumps(dict(user="guest", password=value)).encode(),
+                              capture_output=True, timeout=5)
+        assert auth.returncode == code, (code, auth)
+    assert len(json.loads(state.read_text())["peers"]) == 3
     profile.write_text(sample.replace("4096", "4097"))
     invalid = run(profile, b"pwd\n")
     assert invalid.returncode == 2 and not invalid.stdout

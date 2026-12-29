@@ -76,6 +76,7 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                     return
                 }
                 record_local(policy, "cowrie.login.success", 0, 0)
+                record_local(policy, "cowrie.session.params", 0, 0)
                 phase = 2
             } else {
                 seq += 1

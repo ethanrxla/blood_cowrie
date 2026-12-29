@@ -9,6 +9,10 @@ priv struct LocalEvent {
     session: str
     timestamp: str
     protocol: str
+    width: u32 = 0
+    height: u32 = 0
+    version: str = ""
+    arch: str = ""
     src_ip: str = ""
     src_port: u16 = 0
     dst_ip: str = ""
@@ -32,6 +36,8 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration,
             src_ip: if policy.protocol == "stdio" { "" } else { policy.peer.clone() },
             dst_ip: if policy.protocol == "stdio" { "" } else { "127.0.0.1" },
+            width: policy.width, height: policy.height, version: policy.version.clone(),
+            arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
             src_port: policy.peer_port, dst_port: policy.local_port }
         let encoded = std.json.encode(event)
         if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
@@ -70,7 +76,7 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
 // even if no shell was opened or authentication failed.
 priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let buf = std.bytes.Bytes.with_capacity(256)
-    let writing = false
+    let writing: u8 = 0
     let opened = false
     let payload: Vec<u8> = []
     let start = std.sys.Clock.now()
@@ -81,25 +87,39 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
         if n == 0 { break }
         for i in 0..n {
             let byte = buf.view_of()[i]
-            if writing {
+            if writing != 0 {
                 if byte == 10 {
                     let raw = payload.to_str() ?? return 1
-                    let .Ok(text) = try std.json.decode<str>(raw) else { return 1 }
-                    if !opened { tty_record(policy, 1, ""); opened = true }
-                    tty_record(policy, 3, text)
+                    if writing == 'T' {
+                        let .Ok(text) = try std.json.decode<str>(raw) else { return 1 }
+                        if !opened { tty_record(policy, 1, ""); opened = true }
+                        tty_record(policy, 3, text)
+                    } else if writing == 'V' {
+                        let .Ok(version) = try std.json.decode<str>(raw) else { return 1 }
+                        let event = policy.clone()
+                        event.version = safe_text(version)
+                        record_local(event, "cowrie.client.version", 0, 0)
+                    } else {
+                        let dimensions = std.text.split(raw, " ")
+                        if dimensions.len() != 2 { return 1 }
+                        let event = policy.clone()
+                        event.width = std.num.parse_u32(dimensions[0]) ?? return 1
+                        event.height = std.num.parse_u32(dimensions[1]) ?? return 1
+                        record_local(event, "cowrie.client.size", 0, 0)
+                    }
                     payload.clear()
-                    writing = false
+                    writing = 0
                 } else {
                     if payload.len() >= 786432 { return 1 }
                     payload.push(byte)
                 }
                 continue
             }
-            if byte == 'T' { writing = true; continue }
+            if byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
             let name = match byte {
                 'D' => "cowrie.direct-tcpip.request",
                 'E' => "cowrie.client.var",
-                'W' => "cowrie.client.size",
+                'S' => "cowrie.session.params",
                 _ => return 1,
             }
             record_local(policy, name, 0, 0)

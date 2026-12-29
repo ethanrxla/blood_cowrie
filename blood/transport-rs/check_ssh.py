@@ -26,8 +26,11 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
     quarantine.mkdir()
     playback = root / "tty"
     playback.mkdir()
+    key = root / "lab_key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, timeout=10)
     db.write_text("guest:x:fixture\n")
     profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+                       .replace('host_key = ""', f'host_key = "{key.as_posix()}"')
                        .replace('tty_dir = ""', f'tty_dir = "{playback.as_posix()}"')
                        .replace('quarantine_dir = ""', f'quarantine_dir = "{quarantine.as_posix()}"')
                        .replace("enabled = false", "enabled = true", 1).replace("2322", "0")
@@ -48,7 +51,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             with ExitStack() as stack:
                 for _ in range(4):
                     conn = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4))
-                    assert conn.recv(100).startswith(b"SSH-")
+                    assert conn.makefile("rb").readline().strip() == b"SSH-2.0-BloodCowrie"
                 with socket.create_connection(("127.0.0.1", port), timeout=4) as rejected:
                     try:
                         assert rejected.recv(100) == b""
@@ -63,6 +66,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             assert ssh("password", "other@127.0.0.1", "pwd").returncode == 255
             denied = ssh("password", "-W", f"127.0.0.1:{port}", "guest@127.0.0.1")
             assert denied.returncode != 0
+            assert Path(str(key) + ".pub").read_text().split()[1] in (root / "hosts").read_text()
             elapsed = []
             for method in ["password"] * 5 + ["keyboard-interactive"]:
                 start = time.perf_counter()
@@ -115,6 +119,9 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             events = audit.read()
             assert "fixture" not in events
             rows = [json.loads(line) for line in events.splitlines()]
+            assert any(r["eventid"] == "cowrie.client.version" and r["version"].startswith("SSH-") for r in rows)
+            assert any(r["eventid"] == "cowrie.session.params" and r["arch"] == "linux-x64-lsb" for r in rows)
+            assert any(r["eventid"] == "cowrie.client.size" for r in rows)
             assert any(r["eventid"] == "cowrie.direct-tcpip.request" for r in rows)
             assert all(r["src_ip"] == "127.0.0.1" and r["src_port"] > 0 and r["dst_port"] == port for r in rows)
             for event in rows:
