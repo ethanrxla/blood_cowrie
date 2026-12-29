@@ -21,3 +21,9 @@ For session-aware displays, supply clock_text and uptime_text before dispatch. T
 ## Interactive input
 
 Set s.user (Identity with name, uid, gid and home strings) and s.fs.cwd together at channel creation. After dispatch, while s.prompt.step is nonempty, disable echo, omit the shell prompt and feed the next line directly into dispatch. On EOF or interruption call abort_prompt(mut s) and restore echo. Never add these lines to model context. The adapter reads s.context, which dispatch maintains separately from the seed worker's legacy turns. Password changes are simulated per channel. No host accounts are accessed. Nested su shells restore the caller on exit. The seed frame protocol does not signal echo mode, so the PTY adapter needs direct access to Session.
+
+## Quarantine
+
+With downloads enabled, inspect s.pending after dispatch. If present, replace the provisional failure reply with finish_download(mut s, directory, max_bytes) exactly once before emission. Provide an isolated http.ClientFetch with allow_http true and allow_private_ips false, never the Ollama provider. Supply an existing private quarantine directory from configuration, never from command input. The maximum is 1 MiB and the network deadline is 15 seconds. Read s.artifact for the lower-case SHA-256 event field before the next call. The store uses an atomic file with mode 0600. Only an empty placeholder enters the virtual filesystem. No downloaded bytes enter dispatch, a host shell, or the model. The pure seed worker leaves downloads disabled.
+
+Supported requests are standalone HTTP(S) GET and TFTP octet reads (-g -r file [-l local] public-IPv4). TFTP requires an IPv4 literal and port 69, pins the response peer after block one, and aborts on an unexpected block. No retry, redirects, pipe, compound, stdout payload or TFTP upload support.

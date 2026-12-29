@@ -3,6 +3,8 @@ namespace cowrie
 
 priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    pending: Option<Download> = .None
+    artifact: str = ""
     user: Identity = Identity {}
     parents: Vec<Login> = []
     prompt: Dialogue = Dialogue {}
@@ -88,6 +90,10 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
                 else if words[1] == "-a" { "Linux lab 6.1.0 x86_64 GNU/Linux" }
                 else { return .Some(error_reply("uname: unsupported option", 1)) }
             .Some(Reply { text: "$value\n" })
+        }
+        "wget" | "dget" | "curl" | "tftp" if n > 1 => {
+            s.pending = download_request(words)
+            .Some(error_reply("$cmd: transfer failed", 1))
         }
         "echo" => .Some(echo_command(words))
         "cat" => .Some(cat_command(s.fs, words, input))
@@ -186,9 +192,11 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
         if session.history.len() == 64 { session.history = session.history.slice(1, 64) }
         session.history.push(line.clone())
     }
+    session.pending = .None
+    session.artifact = ""
     let result = execute(mut session, line, 0)
     if result is .Some(r) { session.status = r.status }
-    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && session.prompt.step.is_empty() {
+    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && session.pending.is_none() && session.prompt.step.is_empty() {
         if session.context.len() == 6 { session.context = session.context.slice(1, 6) }
         session.context.push("Command: $line (exit ${session.status})")
     }
@@ -247,6 +255,7 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
                     error_reply("${words[0]}: command not found", 127)
                 },
             } }
+            if stages.len() != 1 || depth != 0 || !st.redirect.is_empty() { session.pending = .None }
             pipe = ""
             if !st.redirect.is_empty() && r.status == 0 {
                 if vfs_redirect(mut session.fs, dest, r.text, st.append) {

