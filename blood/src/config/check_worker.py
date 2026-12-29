@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert [f["status"] for f in frames if f["kind"] == "end"] == [0, 2, 0, 2], frames
     events = [json.loads(row) for row in result.stderr.splitlines()]
     assert all(set(e) == {"eventid", "sequence", "status", "protocol", "timestamp", "session",
-                          "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch",
+                          "src_ip", "src_port", "dst_ip", "dst_port", "size", "url", "outfile", "shasum", "duration", "width", "height", "version", "arch",
                           "command", "option_byte", "option_name", "duration_ms", "sensor", "message", "fingerprint", "ttylog",
                           "orig_ip", "orig_port", "name", "value", "hassh", "hasshAlgorithms",
                           "username", "password", "input", "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
@@ -146,3 +146,15 @@ with tempfile.TemporaryDirectory() as directory:
     invalid = run(profile, b"pwd\n")
     assert invalid.returncode == 2 and not invalid.stdout
     print("worker configuration, framing, credentials and command logging passed")
+
+
+with tempfile.TemporaryDirectory() as directory:
+    profile = Path(directory) / "events.toml"
+    profile.write_text(sample.replace("json_stderr = false", "json_stderr = true")
+                       .replace('quarantine_dir = ""', f'quarantine_dir = "{Path(directory).as_posix()}"'))
+    result = run(profile, b"wget http://127.0.0.1:0/blocked\necho demo:fixture | chpasswd\n")
+    events = [json.loads(row) for row in result.stderr.splitlines()]
+    assert any(e["eventid"] == "cowrie.session.file_download.failed" and
+               e["url"] == "http://127.0.0.1:0/blocked" for e in events), events
+    assert any(e["eventid"] == "cowrie.command.chpasswd" and e["username"] == "demo" for e in events)
+    assert not any(e["eventid"] == "cowrie.session.file_download" for e in events)

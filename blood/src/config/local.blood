@@ -2,6 +2,7 @@
 namespace cowrie
 
 priv struct LocalPolicy {
+    download_url: str = ""
     quarantine_dir: str = ""
     upload_bytes: u64 = 10485760
     upload_seconds: u64 = 60

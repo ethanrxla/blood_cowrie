@@ -33,6 +33,8 @@ priv struct Session {
     join_op: str = ""
     pending: Option<Download> = .None
     artifact: str = ""
+    artifact_size: u64 = 0
+    password_targets: Vec<str> = []
     user: Identity = Identity {}
     parents: Vec<Login> = []
     prompt: Dialogue = Dialogue {}
@@ -300,6 +302,8 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     session.shared = .None
     session.pending = .None
     session.artifact = ""
+    session.artifact_size = 0
+    session.password_targets.clear()
     session.transferred = false
     session.transfer_prefix = ""
     if !session.prompt.step.is_empty() {

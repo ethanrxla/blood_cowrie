@@ -37,3 +37,7 @@ Call set_clock(mut s, std.time.wall_ns()) before dispatch. The first call sets l
 ## Host profile
 
 Configure s.fs.host (HostProfile) with name, machine, release, build and starting uptime in seconds. Kernel and host commands and the generated /proc files use this profile. The filesystem image still supplies CPU and distribution data, so use a matching image. The command opening /proc/self determines its simulated name and PID. Numeric process directories use the full image, the current shell and its active command. Signals affect only this session. Redirections see the shell. Process status, stat and uptime fields are approximations. Only the worker updates its clock automatically.
+
+## Integrated network worker
+
+The SSH bridge supplies COWRIE_SHELL_USER and COWRIE_SHELL_MODE (shell or exec) alongside its session metadata. An SSH frame worker sends a JSON string with its initial prompt before commands. Each end frame carries prompt, hidden and waiting. A single ETX line aborts a dialogue and returns a JSON prompt string. Ordinary stdio clients retain the original framing. Telnet calls the same Blood functions directly. Downloads require quarantine_dir and use a separate client that rejects private IPs. The model reactor remains loopback-capable. Transport tests default to ephemeral loopback sockets. The optional LAN checks are outside the integration test run.

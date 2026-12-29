@@ -67,7 +67,8 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
     expected_fingerprint = subprocess.check_output(
         ["ssh-keygen", "-l", "-E", "sha256", "-f", str(test_identity) + ".pub"], text=True).split()[1]
     db.write_text("guest:x:fixture\n")
-    profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+    address = "0.0.0.0" if "--lan" in sys.argv else "127.0.0.1"
+    profile.write_text(Path("cowrie.toml").read_text().replace('address = "0.0.0.0"', f'address = "{address}"').replace("etc/userdb.txt", db.as_posix())
                        .replace('host_key = ""', 'host_key = "' + ",".join(k.as_posix() for k in host_keys) + '"')
                        .replace('tty_dir = ""', f'tty_dir = "{playback.as_posix()}"')
                        .replace('quarantine_dir = ""', f'quarantine_dir = "{quarantine.as_posix()}"')
@@ -119,14 +120,18 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             for cipher in ("aes128-gcm@openssh.com", "aes256-ctr"):
                 keyed = ssh("password", "-c", cipher, "guest@127.0.0.1", "pwd")
                 assert keyed.returncode == 0, (cipher, keyed)
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-                route.connect(("192.0.2.1", 9))  # Picks a route. Sends nothing.
-                lan = route.getsockname()[0]
-            assert not lan.startswith("127."), "this check needs a network interface"
+            lan = "127.0.0.1"
+            if "--lan" in sys.argv:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+                    route.connect(("192.0.2.1", 9))  # Picks a route. Sends nothing.
+                    lan = route.getsockname()[0]
+                assert not lan.startswith("127."), "this check needs a network interface"
             keyed = ssh("password", "guest@" + lan, "pwd")
             assert keyed.returncode == 0 and keyed.stdout == b"/home/guest\n", keyed
             typed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoamx\x7fi\rexit\r")
-            assert b"$ whoamx\x08 \x08i\r\nguest\r\n$ exit\r\n" in typed.stdout, typed
+            assert b"guest@lab:~$ whoamx\x08 \x08i\r\nguest\r\nguest@lab:~$ exit\r\n" in typed.stdout, typed
+            changed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"cd /tmp\rpwd\rexit\r")
+            assert b"guest@lab:/tmp$ pwd\r\n/tmp\r\n" in changed.stdout, changed
             rejected_key = ssh("publickey", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
                                "-i", test_identity.as_posix(), "guest@127.0.0.1", "pwd")
             assert rejected_key.returncode == 255, rejected_key
@@ -160,14 +165,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 elapsed.append((time.perf_counter()-start)*1000)
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
             result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15\x17wrong\xce\xb1 \t\x17whoam\xce\xb1\x7fi\x1b[H\x1b[C\xce\xb1\x1b[D\x1b[3~\x1b[F\x02\x04i\rexit\r")
-            assert b"^C\r\n$ " in result.stdout and b"guest\r\n" in result.stdout, result
+            assert b"^C\r\nguest@lab:~$ " in result.stdout and b"guest\r\n" in result.stdout, result
             edited = ssh("password", "-tt", "guest@127.0.0.1",
                          payload=b"\x10pwd\rwhami\x01\x06\x06\x1b[A\x1b[Bo\x0c\r\x10\r\x04")
             assert edited.returncode == 0, edited
             assert edited.stdout.count(b"\x1b[2K") >= 4, edited
-            assert b"\r\x1b[2K$ pwd\x1b7\x1b8" in edited.stdout
-            assert b"\r\x1b[2K$ wh\x1b7ami\x1b8" in edited.stdout
-            assert b"\r\x1b[2K$ who\x1b7ami\x1b8" in edited.stdout
+            assert b"\r\x1b[2Kguest@lab:~$ pwd\x1b7\x1b8" in edited.stdout
+            assert b"\r\x1b[2Kguest@lab:~$ wh\x1b7ami\x1b8" in edited.stdout
+            assert b"\r\x1b[2Kguest@lab:~$ who\x1b7ami\x1b8" in edited.stdout
             assert edited.stdout.count(b"\r\nguest\r\n") == 2, edited
             for payload, status in [(b"\x04", 0), (b"false\r\x04", 1), (b"discard\x03\x04", 130)]:
                 closed = ssh("password", "-tt", "guest@127.0.0.1", payload=payload)
@@ -196,7 +201,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     timer = threading.Timer(10, shell.kill)
                     timer.start()
                     try:
-                        assert shell.stdout.read(2) == b"$ "
+                        assert shell.stdout.read(len(b"guest@lab:~$ ")) == b"guest@lab:~$ "
                         prompts.append((time.perf_counter()-start)*1000)
                         shell.communicate(b"exit\n", timeout=5)
                     finally:
@@ -269,5 +274,5 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 recordings.append(bytes(output))
             assert b"/home/guest\n" in recordings
             assert "\u03b1b\n".encode() in recordings
-            assert any(b"$ whoami\r\nguest\r\n" in out for out in recordings)
+            assert any(b"guest@lab:~$ whoami\r\nguest\r\n" in out for out in recordings)
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events

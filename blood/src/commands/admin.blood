@@ -32,7 +32,7 @@ priv fn enable_command(w: Vec<str>) -> Reply {
     Reply { text, status }
 }
 
-priv fn change_passwords(data: str) -> Reply {
+priv fn change_passwords(mut s: Session, data: str) -> Reply {
     let text = ""
     let number: u64 = 0
     for line in data.lines() {
@@ -41,6 +41,7 @@ priv fn change_passwords(data: str) -> Reply {
         let parts = std.text.splitn(line, ":", 2)
         if parts.len() != 2 { text.push("chpasswd: line $number: invalid format\n") }
         else if parts[1].is_empty() { text.push("chpasswd: line $number: missing new password\n") }
+        else if s.password_targets.len() < 64 { s.password_targets.push(parts[0].clone()) }
         if text.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
     }
     Reply { text }

@@ -46,6 +46,8 @@ priv struct LocalEvent {
     orig_port: u32 = 0
     name: str = ""
     value: str = ""
+    url: str = ""
+    outfile: str = ""
     shasum: str = ""
     size: u64 = 0
     duration: u64 = 0
@@ -174,6 +176,8 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
             username: policy.username.clone(), password: policy.password.clone(), input: policy.input.clone(),
             src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
+        event.url = policy.download_url.clone()
+        if eventid == "cowrie.session.file_download" { event.outfile = "${policy.quarantine_dir}/$digest" }
         if eventid == "cowrie.direct-tcpip.request" {
             event.dst_ip = policy.metadata.dst_ip.clone()
             event.dst_port = policy.metadata.dst_port

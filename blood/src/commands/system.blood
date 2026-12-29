@@ -118,7 +118,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             .Some(Reply {})
         }
         "service" => .Some(Reply {})
-        "chpasswd" => .Some(change_passwords(input))
+        "chpasswd" => .Some(change_passwords(mut s, input))
         "git" => .Some(git_command(mut s.fs, w))
         "gcc" => .Some(compiler_command(mut s, w))
         "shutdown" | "poweroff" | "halt" | "reboot" => .Some(power_command(mut s, w))

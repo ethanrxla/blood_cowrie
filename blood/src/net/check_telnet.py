@@ -65,39 +65,39 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
 
                 until(b"login: ")
                 sock.sendall(b"guest\r\nfixture\r\n")
-                until(b"$ ")
+                until(b"guest@lab:~$ ")
                 sock.sendall(b"discard-this-partial-command")
                 sock.sendall(b"\x03")
-                assert until(b"$ ") == b"^C\r\n$ "
+                assert until(b"guest@lab:~$ ") == b"^C\r\nguest@lab:~$ "
                 sock.sendall(b"discard\x15\x17wrong\xce\xb1 \t\x17pw\xce")
                 sock.sendall(b"\xb1\x7fd\x01\x1b[")
                 sock.sendall(b"C\xce\xb1\x1b[D\x1b[3~\x05\x02\x04d\r\n")
-                assert until(b"$ ") == b"/home/guest\r\n$ "
+                assert until(b"guest@lab:~$ ") == b"/home/guest\r\nguest@lab:~$ "
                 # Recall pwd, restore a draft with a suffix and redraw before submission.
                 sock.sendall(b"whami\x01\x06\x06\x1b[")
                 sock.sendall(b"A")
-                assert until(b"\x1b8") == b"\r\x1b[2K$ pwd\x1b7\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ pwd\x1b7\x1b8"
                 sock.sendall(b"\x1b[B")
-                assert until(b"\x1b8") == b"\r\x1b[2K$ wh\x1b7ami\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ wh\x1b7ami\x1b8"
                 sock.sendall(b"o\x0c")
-                assert until(b"\x1b8") == b"\r\x1b[2K$ who\x1b7ami\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ who\x1b7ami\x1b8"
                 sock.sendall(b"\r\n")
-                assert until(b"$ ") == b"guest\r\n$ "
+                assert until(b"guest@lab:~$ ") == b"guest\r\nguest@lab:~$ "
                 sock.sendall(b"\x10")
-                assert until(b"\x1b8") == b"\r\x1b[2K$ whoami\x1b7\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ whoami\x1b7\x1b8"
                 sock.sendall(b"\x03")
-                assert until(b"$ ") == b"^C\r\n$ "
+                assert until(b"guest@lab:~$ ") == b"^C\r\nguest@lab:~$ "
                 assert not model.seen
                 sock.sendall(b"fixture-command\r\n")
                 first = until("\u03b1".encode())
                 received = time.perf_counter_ns()
-                transcript = first + until(b"$ ")
+                transcript = first + until(b"guest@lab:~$ ")
                 assert received < model.final_send, "Telnet buffered model output"
-                assert transcript == "\u03b1b\r\n$ ".encode(), transcript
+                assert transcript == "\u03b1b\r\nguest@lab:~$ ".encode(), transcript
                 sock.sendall(b"fail-request now\r\n")
-                assert b"local model unavailable\r\n" in until(b"$ ")
+                assert b"local model unavailable\r\n" in until(b"guest@lab:~$ ")
                 sock.sendall(b"pwd\r\n")
-                assert b"/home/guest\r\n" in until(b"$ ")
+                assert b"/home/guest\r\n" in until(b"guest@lab:~$ ")
                 sock.sendall(b"exit\r\n")
                 assert sock.recv(1) == b""
             assert len(model.seen) == 2
@@ -130,6 +130,11 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
         for event in closed:
             assert (root / event["ttylog"]).stat().st_size == event["size"]
         assert any(e["eventid"] == "cowrie.session.closed" and e["duration_ms"] >= 950 for e in rows)
+
+
+if "--lan" not in sys.argv:
+    print("Telnet loopback passed")
+    sys.exit(0)
 
 
 def lan_address():
