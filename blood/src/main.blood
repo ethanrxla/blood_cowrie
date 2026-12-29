@@ -41,6 +41,7 @@ priv fn shell_prompt(s: Session) -> str {
 }
 
 priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) {
+    site_init(mut s)
     s.interactive = s.terminal
     s.transfer_lists = !policy.quarantine_dir.is_empty()
     s.peer_text = policy.peer.clone()
@@ -76,7 +77,26 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         event.input = printable(line)
         record_local(event, "cowrie.session.input", 0, 0)
     }
-    let result: Option<Reply> = if invalid { .Some(error_reply("invalid input", 2)) } else { dispatch(mut s, line) }
+    let command = !invalid && s.prompt.step.is_empty()
+    let cached: Option<Reply> = if command { site_cache(s, line) } else { .None }
+    let tier = "LOCAL_RUNTIME"
+    let result: Option<Reply> = .None
+    if invalid { result = .Some(error_reply("invalid input", 2)) }
+    else if cached.is_some() {
+        tier = "LOCAL_CACHE"
+        s.pending = .None
+        s.artifact = ""
+        s.delay_ms = 0
+        s.password_targets.clear()
+        result = move cached
+    } else if command && site_cloud(line) {
+        tier = "CLOUD_SYNC"
+        if site_sync(policy.site, line, s) is .Some(answer) { result = .Some(Reply { text: answer.clone() }) }
+        else {
+            tier = "FALLBACK"
+            result = .Some(error_reply("command not found", 127))
+        }
+    } else { result = dispatch(mut s, line) }
     if !invalid && s.pending is .Some(request) {
         let event = policy.clone()
         event.download_url = printable(request.url)
@@ -107,20 +127,24 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         if policy.protocol == "stdio" { tty_record(policy, 3, safe_text(reply.text)) }
         if !emit(mut out, safe_text(reply.text)) { return false }
     } else if config.model.is_empty() {
+        tier = "FALLBACK"
         s.status = 127
         if !emit(mut out, "command not found\n") { return false }
     } else {
+        tier = "EDGE_INFER"
         out.source = "ollama"
         let complete = generate(config, s, line, mut out)
         if !out.last_lf && !emit(mut out, "\n") { return false }
         if complete {
             s.status = 0
         } else {
+            tier = "FALLBACK"
             s.status = 1
             if !emit(mut out, "local model unavailable\n") { return false }
         }
     }
     if result.is_none() { record_context(mut s, line) }
+    if command { site_metric(policy.site, policy.session, line, tier, std.sys.Clock.now() - out.start, s.status) }
     if config.frames {
         let end = Finish { prompt: shell_prompt(s), waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
             first_ns: out.first, elapsed_ns: std.sys.Clock.now() - out.start }
@@ -132,6 +156,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
 
 priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
     let s = Session {}
+    site_init(mut s)
     if policy.protocol == "ssh" {
         s.terminal = policy.command != "exec"
         begin_shell(mut s, policy.username, policy)
@@ -223,6 +248,7 @@ pub fn main() -> u8 {
             if !policy.discord { return 2 }
             provide { http.DnsLookup, http.Client.Live } { return discord_sink(policy) }
         }
+        policy.site = site_settings()
         let transport = http.ClientReactorConfig.default()
         transport.allow_http = true
         transport.allow_private_ips = true

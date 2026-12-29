@@ -2,6 +2,7 @@
 namespace cowrie
 
 priv struct LocalPolicy {
+    site: SiteSettings = SiteSettings {}
     download_url: str = ""
     quarantine_dir: str = ""
     upload_bytes: u64 = 10485760
