@@ -75,7 +75,11 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             let status: u8 = if out.is_empty() { 1 } else { 0 }
             .Some(Reply { text: out, status })
         }
-        _ => vfs_command(mut s.fs, words, input)
+        "ps" if n == 2 && words[1] == "-e" => .Some(Reply { text: image_command("ps -e") ?? "    PID TTY          TIME CMD\n      1 ?        00:00:00 systemd\n" })
+        _ => {
+            if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }
+            vfs_command(mut s.fs, words, input)
+        }
     }
 }
 
@@ -237,7 +241,8 @@ test "deferred expansion, child isolation, input and history" {
     let assert .Some(h) = dispatch(mut s, "history")
     assert h.text.contains("cd -") && h.text.ends_with("history\n")
     assert dispatch(mut s, "echo bad > bad; echo $(echo |)").is_some()
-    assert vfs_test(mut s.fs, ["cat", "bad"]).status != 0
+    let assert .Some(missing) = dispatch(mut s, "cat bad")
+    assert missing.status != 0
 }
 
 test "generated parser and canonical path invariants" {

@@ -9,6 +9,7 @@ priv const VFS_OUTPUT: u64 = 32768
 
 priv struct VFile { path: str, data: str }
 priv struct Vfs {
+    removed: Vec<str> = []
     previous: str = ""
     cwd: str = "/home/guest"
     dirs: Vec<str> = ["/", "/bin", "/dev", "/etc", "/home", "/home/guest", "/tmp", "/usr", "/var"]
@@ -63,13 +64,54 @@ priv fn vfs_index(fs: Vfs, path: str) -> u64 {
     fs.files.len()
 }
 
+// Only lookups consult the immutable image. Mutations stay in this session.
+priv fn image_path(path: str) -> str {
+    let current = path.clone()
+    for _ in 0..8 {
+        let prefix = ""
+        let changed = false
+        for part in current.split("/") {
+            if part.is_empty() { continue }
+            prefix.push("/")
+            prefix.push(part)
+            if image_link(prefix) is .Some(target) {
+                let rest = current[prefix.len()..].clone()
+                current = vfs_path(vfs_parent(prefix), "$target$rest")
+                changed = true
+                break
+            }
+        }
+        if !changed { return current }
+    }
+    ""
+}
+
+priv fn is_dir(fs: Vfs, path: str) -> bool {
+    !fs.removed.contains(path) && (fs.dirs.contains(path) || image_dir(image_path(path)).is_some())
+}
+
+priv fn file_data(fs: Vfs, path: str) -> Option<str> {
+    let i = vfs_index(fs, path)
+    if i < fs.files.len() { return .Some(fs.files[i].data.clone()) }
+    if path.is_empty() || fs.removed.contains(path) || path == "/etc/shadow" { return .None }
+    let actual = image_path(path)
+    if actual.is_empty() { return .None }
+    if image_content(actual) is .Some(data) { return .Some(data) }
+    let names = image_dir(vfs_parent(actual)) ?? return .None
+    if names.lines().contains(vfs_name(actual)) && image_dir(actual).is_none() { return .Some("") }
+    .None
+}
+
 priv fn vfs_write(mut fs: Vfs, path: str, text: str, append: bool) -> bool {
     if path == "/dev/null" { return true }
-    if text.len() > VFS_BYTES || !vfs_writable(path) || fs.dirs.contains(path) { return false }
+    if text.len() > VFS_BYTES || !vfs_writable(path) || is_dir(fs, path) { return false }
     let i = vfs_index(fs, path)
     if i == fs.files.len() {
-        if fs.files.len() + fs.dirs.len() >= VFS_LIMIT || !fs.dirs.contains(vfs_parent(path)) { return false }
-        fs.files.push(VFile { path: path.clone(), data: text.clone() })
+        if fs.files.len() + fs.dirs.len() >= VFS_LIMIT || !is_dir(fs, vfs_parent(path)) { return false }
+        let data = if append { file_data(fs, path) ?? "" } else { "" }
+        if data.len() + text.len() > VFS_BYTES { return false }
+        data.push(text)
+        fs.files.push(VFile { path: path.clone(), data })
     } else if append {
         if fs.files[i].data.len() + text.len() > VFS_BYTES { return false }
         fs.files[i].data.push(text)
@@ -90,13 +132,13 @@ priv fn vfs_error(cmd: str, path: str, reason: str) -> Reply {
 
 priv fn vfs_mkdir(mut fs: Vfs, path: str, parents: bool) -> bool {
     if path.is_empty() { return false }
-    if fs.dirs.contains(path) { return parents }
+    if is_dir(fs, path) { return parents }
     let dir = ""
     for name in path.split("/") {
         if name.is_empty() { continue }
         dir.push("/")
         dir.push(name)
-        if fs.dirs.contains(dir) { continue }
+        if is_dir(fs, dir) { continue }
         if (!parents && dir != path) || !vfs_writable(dir) || vfs_index(fs, dir) != fs.files.len() ||
             fs.files.len() + fs.dirs.len() >= VFS_LIMIT { return false }
         fs.dirs.push(dir.clone())
@@ -105,8 +147,8 @@ priv fn vfs_mkdir(mut fs: Vfs, path: str, parents: bool) -> bool {
 }
 
 priv fn vfs_listing(fs: Vfs, dir: str, hidden: bool) -> Reply {
-    if !fs.dirs.contains(dir) {
-        if vfs_index(fs, dir) == fs.files.len() { return vfs_error("ls", dir, "No such file or directory") }
+    if !is_dir(fs, dir) {
+        if file_data(fs, dir).is_none() { return vfs_error("ls", dir, "No such file or directory") }
         return Reply { text: "${vfs_name(dir)}\n" }
     }
     let names: Vec<str> = []
@@ -121,6 +163,12 @@ priv fn vfs_listing(fs: Vfs, dir: str, hidden: bool) -> Reply {
         if vfs_parent(f.path) == dir {
             let name = vfs_name(f.path)
             if hidden || !name.starts_with(".") { names.push(name) }
+        }
+    }
+    if image_dir(image_path(dir)) is .Some(entries) {
+        for name in entries.lines() {
+            if !name.is_empty() && (hidden || !name.starts_with(".")) && !names.contains(name) &&
+                !fs.removed.contains(vfs_path(dir, name)) { names.push(name.clone()) }
         }
     }
     names.sort()
@@ -189,10 +237,9 @@ priv fn vfs_read(fs: Vfs, words: Vec<str>, stdin: str) -> Reply {
             vfs_append_read(mut data, stdin, count, cmd)
         } else {
             let path = vfs_path(fs.cwd, name)
-            if fs.dirs.contains(path) { return vfs_error(cmd, path, "Is a directory") }
-            let j = vfs_index(fs, path)
-            if j == fs.files.len() { return vfs_error(cmd, path, "No such file or directory") }
-            vfs_append_read(mut data, fs.files[j].data, count, cmd)
+            if is_dir(fs, path) { return vfs_error(cmd, path, "Is a directory") }
+            let body = file_data(fs, path) ?? return vfs_error(cmd, name, "No such file or directory")
+            vfs_append_read(mut data, body, count, cmd)
         }
         if !ok { return vfs_error(cmd, "", "Output limit exceeded") }
     }
@@ -203,15 +250,13 @@ priv fn vfs_copy(mut fs: Vfs, words: Vec<str>) -> Reply {
     let cmd = words[0]
     if words.len() != 3 { return vfs_error(cmd, "", "Expected source and destination") }
     let src = vfs_path(fs.cwd, words[1])
-    let i = vfs_index(fs, src)
-    if i == fs.files.len() { return vfs_error(cmd, src, "No such file") }
+    let data = file_data(fs, src) ?? return vfs_error(cmd, src, "No such file")
     if cmd == "mv" && !vfs_writable(src) { return vfs_error(cmd, src, "Permission denied") }
     let dest = vfs_path(fs.cwd, words[2])
-    if fs.dirs.contains(dest) { dest = vfs_path(dest, vfs_name(src)) }
+    if is_dir(fs, dest) { dest = vfs_path(dest, vfs_name(src)) }
     if src == dest { return vfs_error(cmd, src, "Same file") }
-    let data = fs.files[i].data.clone()
     if !vfs_write(mut fs, dest, data, false) { return vfs_error(cmd, dest, "Cannot write file") }
-    if cmd == "mv" { let _ = fs.files.swap_remove(i) ?? return vfs_error(cmd, src, "No such file") }
+    if cmd == "mv" { return vfs_change(mut fs, "rm", src, false) }
     Reply {}
 }
 
@@ -226,14 +271,23 @@ priv fn vfs_change(mut fs: Vfs, cmd: str, path: str, flag: bool) -> Reply {
         let prefix = "$path/"
         for dir in fs.dirs { if dir.starts_with(prefix) { return vfs_error(cmd, path, "Directory not empty") } }
         for f in fs.files { if f.path.starts_with(prefix) { return vfs_error(cmd, path, "Directory not empty") } }
-        if !fs.dirs.contains(path) { return vfs_error(cmd, path, "No such directory") }
+        if !is_dir(fs, path) { return vfs_error(cmd, path, "No such directory") }
         fs.dirs.retain(|dir| dir != path)
     } else {
         let i = vfs_index(fs, path)
-        if fs.dirs.contains(path) { return vfs_error(cmd, path, "Is a directory") }
-        if i == fs.files.len() && flag { return Reply {} }
+        if is_dir(fs, path) { return vfs_error(cmd, path, "Is a directory") }
+        if file_data(fs, path).is_none() {
+            if flag { return Reply {} }
+            return vfs_error(cmd, path, "No such file or directory")
+        }
         if !vfs_writable(path) { return vfs_error(cmd, path, "Permission denied") }
-        let _ = fs.files.swap_remove(i) ?? return vfs_error(cmd, path, "No such file")
+        if image_dir(vfs_parent(path)) is .Some(entries) {
+            if entries.lines().contains(vfs_name(path)) && !fs.removed.contains(path) {
+                if fs.removed.len() >= VFS_LIMIT { return vfs_error(cmd, path, "No space left on device") }
+                fs.removed.push(path.clone())
+            }
+        }
+        if i < fs.files.len() { let _ = fs.files.swap_remove(i) ?? return vfs_error(cmd, path, "No such file") }
     }
     Reply {}
 }
@@ -251,7 +305,7 @@ priv fn vfs_command(mut fs: Vfs, words: Vec<str>, stdin: str) -> Option<Reply> {
                 if fs.previous.is_empty() { return .Some(error_reply("bash: cd: OLDPWD not set", 1)) }
                 path = fs.previous.clone()
             }
-            if !fs.dirs.contains(path) { return .Some(error_reply("bash: cd: ${words[1]}: No such file or directory", 1)) }
+            if !is_dir(fs, path) { return .Some(error_reply("bash: cd: ${words[1]}: No such file or directory", 1)) }
             fs.previous = fs.cwd.clone()
             fs.cwd = move path
             if back { return .Some(Reply { text: "${fs.cwd}\n" }) }
