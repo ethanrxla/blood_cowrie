@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
+@derive(Copy)
 priv struct LocalPolicy {
     line_bytes: u64 = LINE_LIMIT
     json_stderr: bool = false
