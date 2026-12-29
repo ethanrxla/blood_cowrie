@@ -92,6 +92,11 @@ priv fn tftp_block(mut data: Vec<u8>, packet: [u8], block: u64, cap: u64) -> Opt
 priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
     let server = std.sys.SocketAddr.parse_ip(d.url, 69) ?? return .None
     if !server.is_v4() || http.is_private(server.ip().text()) { return .None }
+    receive_tftp(server, d.remote, cap)
+}
+
+priv fn receive_tftp(server: std.sys.SocketAddr, remote: str, cap: u64) -> Option<Vec<u8>>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
     let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(0)) ?? return .None
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true) ?? return .None
@@ -99,7 +104,7 @@ priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net
     defer { std.sys.Poll.close(mut poll) ?? () }
     std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? return .None
     let packet: Vec<u8> = [0, 1]
-    packet.push_bytes(d.remote)
+    packet.push_bytes(remote)
     packet.push_bytes(b"\x00octet\x00")
     let started = std.sys.Clock.now()
     let data: Vec<u8> = []
