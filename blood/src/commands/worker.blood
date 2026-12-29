@@ -45,7 +45,7 @@ priv fn worker_line(mut s: Session, config: Config, line: str, invalid: bool) ->
 }
 
 priv fn worker_loop(config: Config) -> u8 needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
-    let s = Session {}
+    let s = Session { interactive: true }
     let buf = std.bytes.Bytes.with_capacity(8192)
     let line: Vec<u8> = []
     let overflow = false

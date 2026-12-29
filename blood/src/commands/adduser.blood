@@ -58,7 +58,7 @@ priv fn adduser_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
 
 priv fn private_input(p: Dialogue) -> bool {
     match p.step {
-        "" | "read" | "add-fields" | "add-retry" => false,
+        "" | "document" | "more" | "read" | "add-fields" | "add-retry" => false,
         _ => true,
     }
 }

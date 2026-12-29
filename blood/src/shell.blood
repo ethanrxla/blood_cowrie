@@ -3,6 +3,10 @@ namespace cowrie
 
 priv struct Reply { archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    jobs: u64 = 0
+    last_job: u64 = 0
+    terminal: bool = true
+    interactive: bool = false
     shared: Option<str> = .None
     capture: bool = false
     functions: Vec<Compound> = []
@@ -203,6 +207,7 @@ priv fn variable(s: Session, key: str) -> str {
         return if i < s.positional.len() { s.positional[i].clone() } else { "" }
     }
     match key {
+        "!" => if s.last_job == 0 { "" } else { "${s.last_job}" },
         "0" => "bash",
         "#" => "${s.positional.len()}",
         "@" | "*" => std.text.join(s.positional, " "),
@@ -283,6 +288,10 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
         session.status = r.status
         return .Some(r)
     }
+    if session.interactive && line.len() <= LINE_LIMIT && needs_more(line) {
+        session.prompt = Dialogue { step: "more", command: line.clone() }
+        return .Some(Reply { text: "> ", status: session.status })
+    }
     if !line.is_empty() && line.len() <= LINE_LIMIT {
         if session.history.len() == 64 { session.history = session.history.slice(1, 64) }
         session.history.push(line.clone())
@@ -303,6 +312,13 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
         session.status = 2
         return .Some(error_reply("syntax error or input limit", 2))
     }
+    for i in 0..stages.len() {
+        if stages[i].document {
+            if depth != 0 || session.nesting != 0 || session.capture { return .Some(error_reply("unexpected end of here-document", 2)) }
+            session.prompt = Dialogue { step: "document", stages, retries: i }
+            return .Some(Reply { text: "> ", status: session.status })
+        }
+    }
     run_stages(mut session, stages, depth)
 }
 
@@ -314,6 +330,9 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
     if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
     for index in 0..stages.len() {
         if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
+    }
+    for stage in stages {
+        if stage.after == "&" { return .Some(background(mut session, stages, depth)) }
     }
     if stages.is_empty() { return .Some(Reply { status: session.status }) }
     let out = ""
@@ -368,7 +387,7 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
             session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
-            let read = if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
+            let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
                 read = error_reply("bash: $dest: Permission denied", 1)
@@ -380,7 +399,7 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
             session.next_pid += 1
             session.fs.process = ProcessView { comm: vfs_name(words[0]), pid: session.next_pid, parent: session.shell_pid,
                 uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
-            session.piped = piped || st.here || !st.source.is_empty()
+            session.piped = piped || st.body_ready || st.here || !st.source.is_empty()
             let ready = read.status == 0
             let r = if !ready { read } else if st.choice is .Some(choice) {
                 case_run(mut session, choice, depth)
@@ -389,7 +408,7 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
             } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
                 .None => {
-                    if stages.len() == 1 && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
+                    if stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
                     error_reply("${words[0]}: command not found", 127)
                 },
             } }

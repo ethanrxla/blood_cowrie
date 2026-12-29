@@ -11,6 +11,8 @@ priv struct Login { user: Identity, cwd: str, previous: str, vars: Vec<VFile> }
 priv struct Dialogue {
     step: str = ""
     read: ReadSpec = ReadSpec {}
+    stages: Vec<Stage> = []
+    consumed: u64 = 0
     target: Identity = Identity {}
     login: bool = false
     command: str = ""
@@ -82,6 +84,7 @@ priv const UNCHANGED: str = "passwd: Authentication token manipulation error\npa
 priv fn abort_prompt(mut s: Session) -> Reply {
     let step = s.prompt.step.clone()
     s.prompt = Dialogue {}
+    if step == "document" || step == "more" { return Reply { status: 130 } }
     if step.starts_with("add-") { return Reply { status: 130 } }
     if step == "read" { return Reply { status: 1 } }
     if step == "top" { return Reply { status: 130 } }
@@ -116,6 +119,13 @@ priv fn answer(mut s: Session, line: str) -> Reply {
     let p = s.prompt.clone()
     s.prompt = Dialogue {}
     let name = p.target.name.clone()
+    if p.step == "document" { return document_answer(mut s, p, line) }
+    if p.step == "more" {
+        let next = p.command.clone()
+        next.push("\n$line")
+        if next.len() > LINE_LIMIT { return error_reply("input limit", 2) }
+        return dispatch(mut s, next) ?? error_reply("command not found", 127)
+    }
     if p.step.starts_with("add-") { return adduser_answer(mut s, p, line) }
     if p.step == "read" { return read_assign(mut s, p.read, "$line\n", false) }
     if p.step == "top" {
