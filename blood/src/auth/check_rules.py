@@ -26,7 +26,10 @@ with tempfile.TemporaryDirectory() as directory:
                     r"(?=([a-z]+)[0-9])\w+", r"^[^\x20]+$", r"(?<=a)b", r"(?<!a)b",
                     r"(?<=ab|xy)c", r"(?<=\w{2})\d", r"(a)\1", r"^([a-z]+)\1$",
                     r"^(a|ab)\1$", r"^(a)?b\1$", r"^(?P<word>\w+)-(?P=word)$",
-                    r"^([a-z])([0-9])\2\1$", r"^([a-z])+\1$", r"^()\1$"):
+                    r"^([a-z])([0-9])\2\1$", r"^([a-z])+\1$", r"^()\1$",
+                    r"^(?=(ab))\1", r"^(a)(?!\1)b", r"(?<=(a))\1", r"(?<!(a))b\1",
+                    r"^(?P<x>a)(?=(?P=x))", r"(?<!b)(a)\1", r"^(a)(?=b+)\1",
+                    r"^(?!([ab])\1)[ab]+$"):
         for flag in ("", "i"):
             db.write_text(f"/^lab$/:x:!/{pattern}/{flag}\n*:x:*\n")
             regex = re.compile(pattern.encode(), re.I if flag else 0)
@@ -36,4 +39,6 @@ with tempfile.TemporaryDirectory() as directory:
     for invalid in ("[", "a{5,1}", "(?<=a+)", r"(a)\2"):
         db.write_text(f"lab:x:!/{invalid}/\n*:x:*\n")
         assert not decision("other")
-    print(checks, "Python byte-regex comparisons and 4 refusal cases passed")
+    db.write_text(r"lab:x:!/(?=(a+))\1b/" + "\n*:x:*\n")
+    assert not decision("aa")
+    print(checks, "Python byte-regex comparisons and 5 refusal cases passed")

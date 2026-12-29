@@ -45,7 +45,7 @@ COWRIE_LOCAL_PORT come from the accepted socket. Diagnostics and optional JSON g
 | Mode | Input and result |
 | --- | --- |
 | --ssh-settings | Prints port, auth and idle seconds, upload bytes and seconds, total and per-IP limits and the playback flag. Two more lines give identification and host key path. A zero byte cap disables uploads. |
-| --transport-events | One pipe per connection. S denotes session start. D and E carry LF-terminated JSON for refused forwarding and environment requests. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. |
+| --transport-events | One pipe per connection. S denotes session start. D and E carry LF-terminated JSON for refused forwarding and environment requests. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. Malformed or truncated frames finalize playback and close the session with status 1. |
 | --auth | One JSON object with user and password via stdin, bounded to 4096 bytes. Exit 0 accepts, 1 rejects, 2 signals bad input or config. |
 | --frames | One LF-delimited command per line. JSON data frames carry text. The final end frame carries status, stop, source and timing. |
 | --upload | One complete binary payload via stdin. Exit 0 means Blood atomically wrote the SHA-256 named file. No remote path or mode is passed. |
@@ -71,8 +71,9 @@ unsupported. Unknown fields in some sections are ignored.
   bytes and a per-expression evaluation budget. Unsupported syntax such as
   variable-width lookbehind fails closed. Numeric and named backreferences
   use a separate bounded evaluator with at most 32 groups, 2048 live paths
-  per frontier and 100000 evaluation steps. Combining lookaround with
-  references is unsupported. Missing account files deny login.
+  per frontier and 100000 evaluation steps. Lookaround can use capture histories.
+  Ambiguous captures in positive assertions and backreferences used to
+  determine lookbehind width fail closed. Missing account files deny login.
 * AuthRandom requires a private auth_state path. auth_class_parameters supplies
   the distinct-attempt range and FIFO cache capacity. The locked state file
   stores sensitive pair digests, up to 1024 peers and 8 MiB. Existing single-peer
@@ -122,9 +123,12 @@ unsupported. Unknown fields in some sections are ignored.
   This allows HTTP connection reuse without changing the shell decoder.
 * arch is emitted with session parameters. hostname and kernel_version remain
   shell integration settings.
-  Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears a line,
+  Ctrl-C cancels pending line input and sets status 130. Ctrl-U clears the prefix before the cursor,
   Ctrl-W erases trailing spaces and tabs plus the preceding word, and
-  backspace removes one UTF-8 scalar. Ctrl-D on an empty SSH line
+  backspace removes one UTF-8 scalar. SSH PTY and post-login Telnet support
+  Left/Right, Home/End, Ctrl-B/F, Ctrl-A/E, Delete and Ctrl-D at the cursor.
+  The pending suffix counts toward the line limit. The server does not
+  redraw the edited line or provide history. Ctrl-D on an empty SSH line
   returns the most recent status to the client. Running commands are synchronous.
   Forwarding is always refused. Its event separates claimed orig_ip and
   orig_port from the socket peer. The requested destination is never resolved.
@@ -135,6 +139,21 @@ unsupported. Unknown fields in some sections are ignored.
   Curve25519. The OpenSSH fixture explicitly negotiates each supported name.
   The lab identification remains distinct from OpenSSH.
   There is no Debian OpenSSH fingerprint parity or timing emulation.
+
+## Event coverage
+
+A source audit against src/cowrie/core/eventids.py found 17 of 51 upstream
+IDs in Blood producers. The Discord consumer accepts those same 17 IDs.
+This counts identifiers, not complete field parity. The 34 absent IDs fall
+into these groups.
+
+| Count | Missing events | Reason |
+| ---: | --- | --- |
+| 3 | client.kex, client.kex_unexpected, client.malformed_packet | The bridge does not report raw SSH negotiation or packet parser details. An internal pipe failure is not a client packet error. |
+| 5 | command.chpasswd, command.success, session.input, session.file_download and its failed variant | These need command-specific callbacks from the integrated shell. An exit code of zero alone does not establish a Cowrie command.success event. |
+| 2 | telnet.exploit_attempt and telnet.exploit_success | Telnet handles option errors without emulating vulnerable services. |
+| 11 | direct-tcpip data, JA4, JA4H, redirect and tunnel, tunnelproxy-tcpip data, five proxy events | Forwarding is refused and there is no proxy backend. |
+| 13 | AbuseIPDB, GreyNoise, MalwareBazaar, OTX, reverse DNS, URLhaus and VirusTotal events | These optional network integrations are absent in the loopback lab. |
 
 ## Blood 0.0.26 inventory
 

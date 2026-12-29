@@ -16,6 +16,9 @@ priv struct Terminal {
     sub: Vec<u8> = []
     cr: bool = false
     line: Vec<u8> = []
+    editing: bool = false
+    escape: u8 = 0
+    right: Vec<u8> = [] // reversed suffix, nearest byte last
 }
 
 priv fn telnet_option(policy: LocalPolicy, t: Terminal) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
@@ -30,6 +33,48 @@ priv fn telnet_option(policy: LocalPolicy, t: Terminal) needs { std.sys.Fs, std.
     }
     record_local(event, "cowrie.telnet.option", 0, 0)
 }
+priv fn cursor_right(mut t: Terminal, remove: bool) {
+    while !t.right.is_empty() {
+        let b = t.right.pop() ?? return
+        if !remove { t.line.push(b) }
+        if t.right.is_empty() { break }
+        let next = t.right[t.right.len()-1]
+        if next < 128 || next >= 192 { break }
+    }
+}
+
+// Consume cursor keys only in the post-login command editor. CSI state
+// survives packet boundaries and Telnet option negotiation.
+priv fn cursor_key(mut t: Terminal, byte: u8) -> bool {
+    if byte == 27 { t.escape = 1; return true }
+    let state = t.escape
+    t.escape = 0
+    let key = byte
+    if state == 1 {
+        if byte == '[' || byte == 'O' { t.escape = 2 }
+        return true
+    }
+    if state >= 2 {
+        if byte >= 32 && byte < 64 {
+            t.escape = if state == 2 && byte == '3' { 3 } else { 4 }
+            return true
+        }
+        if state == 3 && byte == '~' { cursor_right(mut t, true); return true }
+        if state != 2 { return true }
+        key = match byte { 'D' => 2, 'C' => 6, 'H' => 1, 'F' => 5, _ => return true, }
+    }
+    if key == 2 || key == 1 {
+        while !t.line.is_empty() {
+            let b = t.line.pop() ?? return true
+            t.right.push(b)
+            if key == 2 && (b < 128 || b >= 192) { break }
+        }
+    } else if key == 6 { cursor_right(mut t, false) }
+    else if key == 5 { while !t.right.is_empty() { cursor_right(mut t, false) } }
+    else { return false }
+    true
+}
+
 priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
     if t.state == 1 {
         t.state = 0
@@ -58,8 +103,13 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
     let skip = t.cr && (byte == 10 || byte == 0)
     t.cr = byte == 13
     if skip { return 0 }
-    if byte == 10 || byte == 13 { return 1 }
-    if byte == 3 { t.line.clear(); return 6 }
+    if byte == 10 || byte == 13 {
+        t.escape = 0
+        while !t.right.is_empty() { cursor_right(mut t, false) }
+        return 1
+    }
+    if byte == 3 { t.escape = 0; t.line.clear(); t.right.clear(); return 6 }
+    if t.editing && cursor_key(mut t, byte) { return 0 }
     if byte == 21 { t.line.clear(); return 0 }
     if byte == 23 {
         let in_word = false
@@ -72,6 +122,7 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
         }
         return 0
     }
+    if byte == 4 && !t.right.is_empty() { cursor_right(mut t, true); return 0 }
     if byte == 4 { return if t.line.is_empty() { 2 } else { 0 } }
     if byte == 8 || byte == 127 {
         while !t.line.is_empty() {
@@ -80,7 +131,7 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
         }
         return 0
     }
-    if t.line.len() >= limit { return 2 }
+    if t.line.len() + t.right.len() >= limit { return 2 }
     t.line.push(byte)
     0
 }
@@ -169,6 +220,7 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 }
                 record_local(policy, "cowrie.login.success", 0, 0)
                 record_local(policy, "cowrie.session.params", 0, 0)
+                t.editing = true
                 phase = 2
             } else {
                 seq += 1
@@ -247,4 +299,12 @@ test "Telnet interrupt discards partial input before the next command" {
     assert telnet_byte(mut t, 98, 8) == 0
     assert telnet_byte(mut t, 13, 8) == 1
     assert t.line.len() == 1 && t.line[0] == 98
+}
+
+test "cursor edits count the suffix against the limit and cancel both halves" {
+    let t = Terminal { editing: true }
+    for b in b"ab\x1b[D" { assert telnet_byte(mut t, b, 2) == 0 }
+    assert telnet_byte(mut t, 99, 2) == 2
+    assert telnet_byte(mut t, 3, 2) == 6
+    assert t.line.is_empty() && t.right.is_empty()
 }

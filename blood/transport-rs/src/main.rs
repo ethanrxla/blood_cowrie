@@ -53,6 +53,8 @@ struct Bridge {
     sftp: bool,
     channel: Option<ChannelId>,
     pending: Vec<u8>,
+    right: Vec<u8>, // reversed suffix of the PTY input line
+    escape: u8,
     cr: bool,
     pty: bool,
     last_status: u32,
@@ -75,6 +77,64 @@ async fn terminal_data(
     Ok(())
 }
 impl Bridge {
+    fn cursor_right(&mut self, remove: bool) {
+        while let Some(b) = self.right.pop() {
+            if !remove {
+                self.pending.push(b);
+            }
+            if !matches!(self.right.last(), Some(128..=191)) {
+                break;
+            }
+        }
+    }
+
+    fn cursor_key(&mut self, b: u8) -> bool {
+        let state = std::mem::take(&mut self.escape);
+        let key = match (state, b) {
+            (_, 27) => {
+                self.escape = 1;
+                return true;
+            }
+            (0, key) => key,
+            (1, b'[' | b'O') => {
+                self.escape = 2;
+                return true;
+            }
+            (1, _) => return true,
+            (2, b'3') => {
+                self.escape = 3;
+                return true;
+            }
+            (_, 32..=63) => {
+                self.escape = 4;
+                return true;
+            }
+            (3, b'~') => {
+                self.cursor_right(true);
+                return true;
+            }
+            (2, b'D') => 2,
+            (2, b'C') => 6,
+            (2, b'H') => 1,
+            (2, b'F') => 5,
+            _ => return true,
+        };
+        match key {
+            1 | 2 => {
+                while let Some(last) = self.pending.pop() {
+                    self.right.push(last);
+                    if key == 2 && last & 0xc0 != 0x80 {
+                        break;
+                    }
+                }
+            }
+            5 => self.pending.extend(self.right.drain(..).rev()),
+            6 => self.cursor_right(false),
+            _ => return false,
+        }
+        true
+    }
+
     async fn login(&mut self, user: &str, password: &str) -> Result<Auth> {
         if user.len() > 128 || password.len() > 512 {
             return Ok(Auth::reject());
@@ -388,6 +448,8 @@ impl server::Handler for Bridge {
             match b {
                 3 => {
                     self.pending.clear();
+                    self.right.clear();
+                    self.escape = 0;
                     self.last_status = 130;
                     // The worker consumes this control record without dispatching a command.
                     let stdin = self
@@ -399,6 +461,7 @@ impl server::Handler for Bridge {
                     terminal_data(s, id, &mut self.events, self.engine.playback, "^C\r\n$ ")
                         .await?;
                 }
+                _ if self.pty && !matches!(b, 10 | 13) && self.cursor_key(b) => continue,
                 21 if self.pty => self.pending.clear(),
                 23 if self.pty => {
                     // Erase trailing blanks, then one word. ASCII delimiters
@@ -413,6 +476,7 @@ impl server::Handler for Bridge {
                         self.pending.pop();
                     }
                 }
+                4 if self.pty && !self.right.is_empty() => self.cursor_right(true),
                 4 if self.pty && !self.pending.is_empty() => continue,
                 4 => {
                     self.finish_shell(id, s).await?;
@@ -427,6 +491,8 @@ impl server::Handler for Bridge {
                     }
                 }
                 10 | 13 => {
+                    self.escape = 0;
+                    self.pending.extend(self.right.drain(..).rev());
                     if self.pty {
                         terminal_data(s, id, &mut self.events, self.engine.playback, "\r\n")
                             .await?;
@@ -435,7 +501,7 @@ impl server::Handler for Bridge {
                         break;
                     }
                 }
-                _ if self.pending.len() < 4096 => self.pending.push(b),
+                _ if self.pending.len() + self.right.len() < 4096 => self.pending.push(b),
                 _ => return Err("line limit".into()),
             }
         }
@@ -554,6 +620,8 @@ async fn main() -> Result<()> {
             channel: None,
             worker: None,
             pending: vec![],
+            right: vec![],
+            escape: 0,
             cr: false,
             pty: false,
             last_status: 0,

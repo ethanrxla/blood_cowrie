@@ -10,10 +10,10 @@ priv struct RuleParser {
     groups: Vec<str> = []
     closed: Vec<bool> = []
     references: bool = false
-    assertions: bool = false
 }
 priv struct RuleNode {
     kind: u8
+    behind: u64 = 0
     group_id: u64 = 0
     mask: Vec<bool> = []
     children: Vec<u64> = []
@@ -118,10 +118,10 @@ priv fn read_count(mut p: RuleParser) -> Option<u64> {
 }
 
 // Python byte lookbehind requires equal fixed widths across alternatives.
-// Width is needed only for validation. The matcher intersects end offsets.
+// The capture evaluator uses this to locate the start of a lookbehind.
 priv fn fixed_width(nodes: Vec<RuleNode>, index: u64) -> Option<u64> {
     let node = nodes[index]
-    if node.low != node.high { return .None }
+    if node.kind == 'R' || node.low != node.high { return .None }
     let width: u64 = 0
     if node.kind == 'm' { width = 1 }
     else if node.kind == '&' || node.kind == '|' {
@@ -184,12 +184,11 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                                 if node.group_id == 0 { return .None }
                                 p.references = true
                             } else { capture = true }
-                        } else if mode == '=' || mode == '!' { node.kind = mode; p.assertions = true }
+                        } else if mode == '=' || mode == '!' { node.kind = mode }
                         else if mode == '<' {
                             let sign = peek_rule(p)
                             if sign != '=' && sign != '!' { return .None }
                             p.index += 1
-                            p.assertions = true
                             node.kind = if sign == '=' { '<' } else { '>' }
                         } else if mode != ':' { return .None }
                     }
@@ -207,7 +206,8 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                         p.index += 1
                         if capture { p.closed[node.group_id-1] = true }
                         if node.kind == '<' || node.kind == '>' {
-                            if fixed_width(nodes, inner).is_none() { return .None }
+                            let .Some(width) = fixed_width(nodes, inner) else { return .None }
+                            node.behind = width
                         }
                         node.children.push(inner)
                     }
@@ -349,7 +349,7 @@ priv fn search_rule(pattern: str, value: str, insensitive: bool) -> Option<bool>
     let .Some(root) = rule_group(mut p, mut nodes, 0) else { return .None }
     if p.index != pattern.len() { return .None }
     if p.references {
-        if p.assertions || p.groups.len() > 32 { return .None }
+        if p.groups.len() > 32 { return .None }
         return capture_search(nodes, root, value, p.groups.len(), insensitive)
     }
     let positions: Vec<bool> = []
@@ -451,6 +451,31 @@ priv fn capture_paths(nodes: Vec<RuleNode>, index: u64, input: str, seed: RulePa
                     if paths.len()+ends.len() > 2048 { return .None }
                     for item in paths { ends.push(item.clone()) }
                 }
+            } else if node.kind == '=' || node.kind == '!' || node.kind == '<' || node.kind == '>' {
+                let positive = node.kind == '=' || node.kind == '<'
+                if path.at < node.behind {
+                    if !positive { ends.push(path.clone()) }
+                } else {
+                    let origin = path.clone()
+                    origin.at -= node.behind
+                    let .Some(paths) = capture_paths(nodes, node.children[0], input, origin, insensitive, mut budget) else { return .None }
+                    if paths.is_empty() {
+                        if !positive { ends.push(path.clone()) }
+                    } else if positive {
+                        // Assertions are atomic. Do not guess Python's preferred
+                        // branch when successful paths disagree on captures.
+                        let chosen = paths[0].clone()
+                        for candidate in paths {
+                            for k in 0..chosen.starts.len() {
+                                if chosen.starts[k] != candidate.starts[k] || chosen.ends[k] != candidate.ends[k] {
+                                    return .None
+                                }
+                            }
+                        }
+                        chosen.at = path.at
+                        ends.push(chosen)
+                    }
+                }
             } else if capture_atom(node, input, path, insensitive) is .Some(at) {
                 let advanced = path.clone()
                 advanced.at = at
@@ -498,4 +523,13 @@ test "capture histories retain alternatives, unset groups fail and invalid refer
     assert search_rule("(a)\\2", "a", false).is_none()
     assert search_rule("(a\\1)", "a", false).is_none()
     assert search_rule("(a|a){12}\\1", "aaaaaaaaaaaaa", false).is_none()
+}
+
+test "lookaround with capture histories restores the cursor and rejects ambiguous captures" {
+    assert search_rule("^(?=(ab))\\1$", "ab", false) == .Some(true)
+    assert search_rule("^(a)(?!\\1)b", "ab", false) == .Some(true)
+    assert search_rule("(?<=(a))\\1", "aa", false) == .Some(true)
+    assert search_rule("(?<!(a))b\\1", "b", false) == .Some(false)
+    assert search_rule("(?=(a+))\\1", "aa", false).is_none()
+    assert search_rule("(a+)(?<=\\1)b", "aab", false).is_none()
 }

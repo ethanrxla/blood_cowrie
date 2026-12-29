@@ -49,6 +49,21 @@ with tempfile.TemporaryDirectory() as directory:
         records.append((op, direction, raw[24:24+size]))
         raw = raw[24+size:]
     assert records == [(1, 0, b""), (3, 2, b"/home/guest\n"), (2, 0, b"")], records
+    profile.write_text(profile.read_text().replace("json_stderr = false", "json_stderr = true"))
+    for session, tail in enumerate((b"", b"T", b'T"partial', b"E{\n", b"W1 bad\n", b"?", b"Kbad\n"), 100):
+        env = dict(os.environ, COWRIE_BRIDGE_ID=str(session), COWRIE_PEER="127.0.0.1",
+                   COWRIE_PEER_PORT="43112", COWRIE_LOCAL_PORT="43113")
+        result = subprocess.run([sys.argv[1], "--config", str(profile), "--transport-events"],
+                                env=env, input=b'T"ok"\n' + tail, capture_output=True, timeout=5)
+        assert result.returncode == int(bool(tail)), result
+        rows = [json.loads(row) for row in result.stderr.splitlines()]
+        assert [row["eventid"] for row in rows] == [
+            "cowrie.session.connect", "cowrie.log.open", "cowrie.log.closed", "cowrie.session.closed"
+        ], rows
+        assert rows[-1]["status"] == result.returncode
+        recording = (Path(directory) / f"{session}.tty").read_bytes()
+        assert rows[-2]["size"] == len(recording) == 74
+        assert struct.unpack_from("<6I", recording, 50)[:4] == (2, 0, 0, 0)
     logfile = Path(directory) / "sessions.jsonl"
     profile.write_text(sample.replace('json_file = ""', f'json_file = "{logfile.as_posix()}"')
                        .replace('sensor_name = "blood-cowrie"', 'sensor_name = "test-sensor"'))

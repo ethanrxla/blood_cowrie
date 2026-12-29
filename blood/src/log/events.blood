@@ -158,13 +158,23 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
 // Single-byte events and T-prefixed JSON output strings share this pipe. EOF closes the session
 // even if no shell was opened or authentication failed.
 priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let buf = std.bytes.Bytes.with_capacity(256)
-    let writing: u8 = 0
     let opened = false
     let playback = policy.clone()
-    let payload: Vec<u8> = []
     let start = std.sys.Clock.now()
     record_local(policy, "cowrie.session.connect", 0, 0)
+    let status = read_transport_events(policy, mut playback, mut opened)
+    if opened { tty_record(playback, 2, "") }
+    write_event(policy, "cowrie.session.closed", 0, status, "", 0, (std.sys.Clock.now() - start) / 1000000)
+    status
+}
+
+// Return errors to the owner so even a broken pipe or malformed frame
+// produces exactly one close event and finalizes any active recording.
+priv fn read_transport_events(policy: LocalPolicy, mut playback: LocalPolicy, mut opened: bool) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let writing: u8 = 0
+    let payload: Vec<u8> = []
     while true {
         buf.clear()
         let n = std.sys.Stdio.read_in(mut buf) ?? return 1
@@ -222,7 +232,6 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
             record_local(policy, name, 0, 0)
         }
     }
-    if opened { tty_record(playback, 2, "") }
-    write_event(policy, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000)
+    if writing != 0 { return 1 }
     0
 }

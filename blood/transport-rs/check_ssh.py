@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 result = ssh(method, "guest@127.0.0.1", "pwd")
                 elapsed.append((time.perf_counter()-start)*1000)
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
-            result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15\x17wrong\xce\xb1 \t\x17whoam\xce\xb1\x7fi\rexit\r")
+            result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15\x17wrong\xce\xb1 \t\x17whoam\xce\xb1\x7fi\x1b[H\x1b[C\xce\xb1\x1b[D\x1b[3~\x1b[F\x02\x04i\rexit\r")
             assert b"^C\r\n$ " in result.stdout and b"guest\r\n" in result.stdout, result
             for payload, status in [(b"\x04", 0), (b"false\r\x04", 1), (b"discard\x03\x04", 130)]:
                 closed = ssh("password", "-tt", "guest@127.0.0.1", payload=payload)
