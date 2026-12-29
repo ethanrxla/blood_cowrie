@@ -81,6 +81,12 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { std.sys.Fs, htt
             if c == 10 {
                 if !eof && !line.is_empty() && line[line.len() - 1] == 13 { let _ = line.pop() ?? return 1 }
                 if line.len() > policy.line_bytes { overflow = true }
+                if policy.protocol == "ssh" && !overflow && line.len() == 1 && line[0] == 3 {
+                    s.status = 130
+                    line.clear()
+                    if eof { return s.status }
+                    continue
+                }
                 let parsed = try line.to_str()
                 sequence += 1
                 record_local(policy, "cowrie.command.input", sequence, 0)

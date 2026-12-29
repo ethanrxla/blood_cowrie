@@ -65,6 +65,13 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 until(b"login: ")
                 sock.sendall(b"guest\r\nfixture\r\n")
                 until(b"$ ")
+                sock.sendall(b"discard-this-partial-command")
+                sock.sendall(b"\x03")
+                assert until(b"$ ") == b"^C\r\n$ "
+                sock.sendall(b"discard\x15pw\xce")
+                sock.sendall(b"\xb1\x7fd\r\n")
+                assert until(b"$ ") == b"/home/guest\r\n$ "
+                assert not model.seen
                 sock.sendall(b"fixture-command\r\n")
                 first = until("\u03b1".encode())
                 received = time.perf_counter_ns()
@@ -78,6 +85,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 sock.sendall(b"exit\r\n")
                 assert sock.recv(1) == b""
             assert len(model.seen) == 2
+            assert all("discard-this" not in req["prompt"] for req in model.seen)
             assert "Command: fixture-command" in model.seen[1]["prompt"]
             output = bytearray()
             for recording in root.glob("*.tty"):
@@ -97,4 +105,4 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                    and e["option_name"] == "NAWS" and e["option_byte"] == 31 for e in rows)
         assert any(e["eventid"] == "cowrie.client.size" and (e["width"], e["height"]) == (120, 35) for e in rows)
         assert any(e["eventid"] == "cowrie.telnet.error" for e in rows)
-print("Telnet login, negotiation, command, idle timeout, reconnect, streaming, fallback and playback passed")
+print("Telnet login, negotiation, Ctrl-C, command, idle timeout, reconnect, streaming, fallback and playback passed")

@@ -60,9 +60,13 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
     if skip { return 0 }
     if byte == 10 || byte == 13 { return 1 }
     if byte == 3 { t.line.clear(); return 6 }
-    if byte == 4 { return 2 }
+    if byte == 21 { t.line.clear(); return 0 }
+    if byte == 4 { return if t.line.is_empty() { 2 } else { 0 } }
     if byte == 8 || byte == 127 {
-        if !t.line.is_empty() { let _ = t.line.pop() ?? return 2 }
+        while !t.line.is_empty() {
+            let last = t.line.pop() ?? return 2
+            if last < 128 || last >= 192 { break }
+        }
         return 0
     }
     if t.line.len() >= limit { return 2 }

@@ -284,7 +284,7 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn exec_request(&mut self, id: ChannelId, data: &[u8], s: &mut Session) -> Result<()> {
-        if data.len() > 4096 || data.contains(&10) || data.contains(&13) {
+        if data == [3] || data.len() > 4096 || data.contains(&10) || data.contains(&13) {
             s.channel_failure(id)?;
             return Ok(());
         }
@@ -330,13 +330,32 @@ impl server::Handler for Bridge {
                 continue;
             }
             match b {
+                3 => {
+                    self.pending.clear();
+                    // The worker consumes this control record without dispatching a command.
+                    let stdin = self
+                        .worker
+                        .as_mut()
+                        .and_then(|w| w.child.stdin.as_mut())
+                        .ok_or("closed worker")?;
+                    stdin.write_all(b"\x03\n").await?;
+                    terminal_data(s, id, &mut self.events, self.engine.playback, "^C\r\n$ ")
+                        .await?;
+                }
+                21 if self.pty => self.pending.clear(),
+                4 if self.pty && !self.pending.is_empty() => continue,
                 4 => {
                     s.eof(id)?;
                     s.close(id)?;
                     break;
                 }
                 8 | 127 => {
-                    self.pending.pop();
+                    // Backspace deletes one UTF-8 character, including across SSH packets.
+                    while let Some(last) = self.pending.pop() {
+                        if last & 0xc0 != 0x80 {
+                            break;
+                        }
+                    }
                 }
                 10 | 13 => {
                     if self.pty {
