@@ -462,6 +462,24 @@ impl server::Handler for Bridge {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<()> {
+        // A client can open another exec channel after the previous one closed.
+        // Never reuse a worker, PTY edit buffer or history between channels.
+        if self.closed && self.worker.is_none() && !self.transfer {
+            self.channel = None;
+            self.closed = false;
+            self.pty = false;
+            self.hidden = false;
+            self.cr = false;
+            self.escape = 0;
+            self.depth = 0;
+            self.last_status = 0;
+            self.pending.clear();
+            self.right.clear();
+            self.echo.clear();
+            self.history.clear();
+            self.draft = Default::default();
+            self.prompt.clear();
+        }
         if self.channel.is_none() {
             self.channel = Some(c.id());
             self.stream = Some(c);
@@ -741,7 +759,7 @@ impl server::Handler for Bridge {
         self.flush_echo(id, s)
     }
     async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
-        if self.closed {
+        if self.closed || self.channel != Some(id) {
             return Ok(());
         }
         if self.worker.is_some() {
