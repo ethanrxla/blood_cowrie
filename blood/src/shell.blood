@@ -52,6 +52,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     s.budget -= 1
     let cmd = words[0]
     let n = words.len()
+    if s.fs.installed.contains(cmd) { return .Some(Reply { text: "$cmd: Segmentation fault\n" }) }
     if !s.functions.is_empty() {
         let defs = s.functions.clone()
         for g in defs {
@@ -305,11 +306,15 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     }
     let result = execute(mut session, line, 0)
     if result is .Some(r) { session.status = r.status }
-    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && session.pending.is_none() && session.prompt.step.is_empty() {
+    if result.is_some() { record_context(mut session, line) }
+    result
+}
+
+priv fn record_context(mut session: Session, line: str) {
+    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && !line.contains("<<") && !line.contains("\n") && session.pending.is_none() && session.prompt.step.is_empty() {
         if session.context.len() == 6 { session.context = session.context.slice(1, 6) }
         session.context.push("Command: $line (exit ${session.status})")
     }
-    result
 }
 
 // None is reserved for a single unsupported, side-effect-free dispatch.

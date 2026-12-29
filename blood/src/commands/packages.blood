@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct PackageInfo { name: str, version: str, size: u64, release: str }
+
+priv fn package_list(s: Session, w: Vec<str>) -> Vec<PackageInfo> {
+    let pkgs: Vec<PackageInfo> = []
+    let names: Vec<str> = []
+    for i in 2..w.len() {
+        let name = ""
+        for c in w[i].chars() {
+            if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
+                std.text.push_scalar(mut name, c)
+            }
+        }
+        if name.is_empty() || names.contains(name) { continue }
+        if name.len() > 128 || pkgs.len() >= 32 { break }
+        let seed = (s.next_pid + i*43 + name.len()*11) * 19
+        let version = "${seed%2}.${seed%40+1}-${seed%10+1}"
+        names.push(name.clone())
+        pkgs.push(PackageInfo { name, version, size: seed%801+100, release: "${seed%15+1}.el7" })
+    }
+    pkgs
+}
+
+priv fn package_install(mut s: Session, w: Vec<str>) -> Reply {
+    let pkgs = package_list(s, w)
+    let total: u64 = 0
+    let names: Vec<str> = []
+    for p in pkgs { total += p.size; names.push(p.name.clone()) }
+    if w[0] == "yum" { return yum_start(mut s, pkgs, total) }
+    if pkgs.is_empty() { return Reply { text: "0 upgraded, 0 newly installed, 0 to remove and ${200+s.next_pid%101} not upgraded.\n" } }
+    let text = "Reading package lists... Done\nBuilding dependency tree\nReading state information... Done\n"
+    text.push("The following NEW packages will be installed:\n  ${std.text.join(names, " ")} \n")
+    text.push("0 upgraded, ${pkgs.len()} newly installed, 0 to remove and 259 not upgraded.\n")
+    text.push("Need to get $total.2kB of archives.\nAfter this operation, ${total*22/10}.${total*22%10}kB of additional disk space will be used.\n")
+    for i in 0..pkgs.len() {
+        let p = pkgs[i]
+        text.push("Get:${i+1} http://ftp.debian.org stable/main ${p.name} ${p.version} [${p.size}.2kB]\n")
+    }
+    text.push("Fetched $total.2kB in 1s (4493B/s)\nReading package fields... Done\nReading package status... Done\n")
+    text.push("(Reading database ... 177887 files and directories currently installed.)\n")
+    for p in pkgs { text.push("Unpacking ${p.name} (from .../archives/${p.name}_${p.version}_i386.deb) ...\n") }
+    text.push("Processing triggers for man-db ...\n")
+    for p in pkgs {
+        text.push("Setting up ${p.name} (${p.version}) ...\n")
+        let path = "/usr/bin/${p.name}"
+        if !s.fs.installed.contains(p.name) && s.fs.files.len()+s.fs.dirs.len() < VFS_LIMIT {
+            s.fs.installed.push(p.name.clone())
+            s.fs.files.push(VFile { path, data: "", size: 10000+p.size*80 })
+        }
+    }
+    s.delay_ms = std.num.min(86400000u64, s.delay_ms + 5000 + pkgs.len()*5000)
+    Reply { text }
+}
+
+priv fn yum_start(mut s: Session, pkgs: Vec<PackageInfo>, total: u64) -> Reply {
+    let text = "Loaded plugins: changelog, kernel-module, ovl, priorities, tsflags, versionlock\n"
+    s.delay_ms = std.num.min(86400000u64, s.delay_ms+4100)
+    if pkgs.is_empty() {
+        text.push("Error: Need to pass a list of pkgs to install\n Mini usage:\ninstall PACKAGE...\nInstall a package or packages on your system\naliases: install-n, install-na, install-nevra\n")
+        return Reply { text }
+    }
+    let arch = s.fs.host.machine
+    text.push("${200+s.next_pid%101} packages excluded due to repository priority protections\nResolving Dependencies\n--> Running transaction check\n")
+    for p in pkgs { text.push("---> Package ${p.name}.${p.version} $arch.${p.release} will be installed\n") }
+    text.push("--> Finished Dependency Resolution\nBeginning Kernel Module Plugin\nFinished Kernel Module Plugin\n\nDependencies Resolved\n\n")
+    let bar = ""
+    for _ in 0..176 { bar.push("=") }
+    text.push("$bar\n Package\t\t\tArch\t\t\tVersion\t\t\t\tRepository\t\t\tSize\n$bar\nInstalling:\n")
+    for p in pkgs { text.push(" ${p.name}\t\t\t\t$arch\t\t\t${p.version}-${p.release}\t\t\tbase\t\t\t\t${p.size} k\n") }
+    let tenths = (total*32+500)/1000
+    text.push("\nTransaction Summary\n$bar\nInstall  ${pkgs.len()} Packages\n\nTotal download size: $total k\nInstalled size: ${tenths/10}.${tenths%10} M\nIs this ok [y/d/N]: ")
+    s.prompt = Dialogue { step: "yum", packages: pkgs.clone() }
+    Reply { text }
+}
+
+priv fn yum_answer(mut s: Session, pkgs: Vec<PackageInfo>) -> Reply {
+    let text = "Downloading packages:\nRunning transaction check\nRunning transaction test\nTransaction test succeeded\nRunning transaction\n"
+    for step in ["Installing", "Verifying"] {
+        for i in 0..pkgs.len() {
+            let p = pkgs[i]
+            text.push("  $step : ${p.name}-${p.version}-${p.release}.${s.fs.host.machine} \t\t\t\t ${i+1}/${pkgs.len()} \n")
+        }
+    }
+    text.push("\nInstalled:\n")
+    for p in pkgs { text.push("  ${p.name}.${s.fs.host.machine} ${p.size%3}:${p.version}-${p.release} \t\t") }
+    text.push("\nComplete!\n")
+    s.delay_ms = 1500+pkgs.len()*1500
+    Reply { text }
+}
+
+test "package commands create only local placeholders and simulated transactions" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "apt install demo demo")
+    assert a.text.contains("1 newly installed") && a.text.contains("Setting up demo")
+    let assert .Some(b) = dispatch(mut s, "/usr/bin/demo")
+    assert b.text == "demo: Segmentation fault\n"
+    let assert .Some(c) = dispatch(mut s, "yum install sample")
+    assert c.text.ends_with("[y/d/N]: ") && !private_input(s.prompt)
+    let assert .Some(d) = dispatch(mut s, "y")
+    assert d.text.ends_with("Complete!\n") && s.prompt.step.is_empty()
+}

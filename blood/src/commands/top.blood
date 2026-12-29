@@ -24,12 +24,14 @@ priv fn top_mib(kb: u64) -> str {
     "${top_number(value / 10, 7)}.${value % 10}"
 }
 
-priv fn top_row(mut t: TopView, pid: str, user: str, state: str, prefix: str, name: str, args: str) {
+priv struct TopLabel { name: str, args: str }
+
+priv fn top_row(mut t: TopView, pid: str, user: str, state: str, label: TopLabel, prefix: str) {
     if !t.pids.is_empty() && !t.pids.contains(pid) || !t.user.is_empty() && t.user != user { return }
     t.count += 1
     if state == "R" { t.running += 1 }
     let line = prefix.clone()
-    line.push(if t.cmdline { args.clone() } else { name.clone() })
+    line.push(if t.cmdline { label.args.clone() } else { label.name.clone() })
     let width: u64 = 0
     let cut = ""
     for c in line.chars() {
@@ -44,23 +46,24 @@ priv fn top_tasks(s: Session, w: Vec<str>, mut t: TopView) {
     if image_command("top rows") is .Some(rows) {
         for row in rows.lines() {
             let f = std.text.splitn(row, "\t", 6)
-            if f.len() == 6 && !s.fs.ended.contains(f[0]) { top_row(mut t, f[0], f[1], f[2], f[3], f[4], f[5]) }
+            if f.len() == 6 && !s.fs.ended.contains(f[0]) { top_row(mut t, f[0], f[1], f[2], TopLabel { name: f[4].clone(), args: f[5].clone() }, f[3]) }
         }
     } else {
-        top_row(mut t, "1", "root", "S", "      1 root      20   0    2100    688    516 S   0.0   0.1   0:07.00 ", "init", "init [2]")
-        top_row(mut t, "2", "root", "S", "      2 root       0 -20       0      0      0 S   0.0   0.0   0:00.00 ", "kthreadd", "[kthreadd]")
+        top_row(mut t, "1", "root", "S", TopLabel { name: "init", args: "init [2]" }, "      1 root      20   0    2100    688    516 S   0.0   0.1   0:07.00 ")
+        top_row(mut t, "2", "root", "S", TopLabel { name: "kthreadd", args: "[kthreadd]" }, "      2 root       0 -20       0      0      0 S   0.0   0.0   0:00.00 ")
     }
     let pids = [s.shell_pid - 1, s.shell_pid, s.next_pid]
     let names = ["sshd", "bash", "top"]
     let args = ["sshd: ${s.user.name}@pts/0", "-bash", std.text.join(w, " ")]
     let mem = ["  14904   8960   6720", "   8168   4864   3648", "  11600   5248   3936"]
+    let users = ["root", s.user.name.clone(), s.user.name.clone()]
     for i in 0..3 {
-        let user = if i == 0 { "root" } else { s.user.name.clone() }
+        let user = users[i]
         let state = if i == 2 { "R" } else { "S" }
         let prefix = "${top_number(pids[i], 7)} "
         std.text.push_pad_end(mut prefix, user, 8, std.text.Char(32))
         prefix.push("  20   0 ${mem[i]} $state   0.0   0.1   0:00.00 ")
-        top_row(mut t, "${pids[i]}", user, state, prefix, names[i], args[i])
+        top_row(mut t, "${pids[i]}", user, state, TopLabel { name: names[i].clone(), args: args[i].clone() }, prefix)
     }
 }
 

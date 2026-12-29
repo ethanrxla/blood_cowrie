@@ -9,6 +9,7 @@ priv const VFS_OUTPUT: u64 = 32768
 
 priv struct VFile { path: str, data: str, size: u64 = 0, archive: Option<ArchiveIndex> = .None }
 priv struct Vfs {
+    installed: Vec<str> = []
     ended: Vec<str> = []
     host: HostProfile = HostProfile {}
     shell: ProcessView = ProcessView {}

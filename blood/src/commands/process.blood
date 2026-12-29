@@ -6,6 +6,17 @@ priv fn set_clock(mut s: Session, ns: i64) {
     if ns >= s.login_ns && s.login_ns >= 0 {
         s.fs.host.elapsed = (ns - s.login_ns).to_u64() / 1000000000
     }
+    let seconds = s.fs.host.uptime + s.fs.host.elapsed
+    let days = seconds / 86400
+    let hours = seconds / 3600 % 24
+    let minutes = seconds / 60 % 60
+    s.uptime_text = ""
+    if days > 0 { s.uptime_text.push(if days == 1 { "1 day, " } else { "$days days, " }) }
+    if hours > 0 || days > 0 {
+        std.text.push_u64_pad_start(mut s.uptime_text, hours, 2, std.text.Char(32))
+        s.uptime_text.push(":")
+        std.text.push_u64_pad_start(mut s.uptime_text, minutes, 2, std.text.Char(48))
+    } else { s.uptime_text.push("$minutes min") }
     s.now_ns = ns
     let now = std.time.utc(std.time.Timestamp { ns })
     s.clock_text = std.time.format_civil(now, "%T")
@@ -81,10 +92,11 @@ priv fn process_list(s: Session, w: Vec<str>) -> Reply {
     let names = ["sshd", "bash", "ps"]
     let args = ["sshd: ${s.user.name}@pts/0", "-bash", std.text.join(w, " ")]
     let start = if all { 0u64 } else { 1u64 }
+    let users = ["root", s.user.name.clone(), s.user.name.clone()]
     for i in start..3 {
         let tty = if i == 0 { "?" } else { "pts/0" }
         if full || user {
-            std.text.push_pad_end(mut text, if i == 0 { "root" } else { s.user.name.clone() }, 8, std.text.Char(32))
+            std.text.push_pad_end(mut text, users[i], 8, std.text.Char(32))
             text.push(" ")
         }
         std.text.push_u64_pad_start(mut text, pids[i], 7, std.text.Char(32))

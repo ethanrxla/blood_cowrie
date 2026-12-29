@@ -105,15 +105,13 @@ priv fn compiler_command(mut s: Session, w: Vec<str>) -> Reply {
     change_mode(mut s.fs, ["chmod", "755", dest])
 }
 
-priv fn package_command(s: Session, w: Vec<str>) -> Reply {
+priv fn package_command(mut s: Session, w: Vec<str>) -> Reply {
     let tool = if w[0] == "yum" { "yum" } else { "apt" }
     let arg = if w.len() > 1 { w[1].clone() } else { "" }
     let key = if arg.is_empty() || arg == "--help" { "help" }
         else if arg == "-v" || arg == "version" || arg == "--version" { "version" }
         else if arg == "moo" && tool == "apt" { "moo" } else { "locked" }
-    if arg == "install" && tool == "apt" && w.len() == 2 {
-        return Reply { text: "0 upgraded, 0 newly installed, 0 to remove and ${200 + s.next_pid % 101} not upgraded.\n" }
-    }
+    if arg == "install" { return package_install(mut s, w) }
     Reply { text: image_command("$tool --$key") ?? "" }
 }
 
