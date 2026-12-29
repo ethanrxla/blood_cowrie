@@ -10,6 +10,7 @@ priv struct Identity {
 priv struct Login { user: Identity, cwd: str, previous: str, vars: Vec<VFile> }
 priv struct Dialogue {
     step: str = ""
+    read: ReadSpec = ReadSpec {}
     target: Identity = Identity {}
     login: bool = false
     command: str = ""
@@ -81,6 +82,8 @@ priv const UNCHANGED: str = "passwd: Authentication token manipulation error\npa
 priv fn abort_prompt(mut s: Session) -> Reply {
     let step = s.prompt.step.clone()
     s.prompt = Dialogue {}
+    if step.starts_with("add-") { return Reply { status: 130 } }
+    if step == "read" { return Reply { status: 1 } }
     if step == "top" { return Reply { status: 130 } }
     if step == "su" { return error_reply("su: Authentication failure", 1) }
     let prefix = if step == "current" { "" } else { "Password change has been aborted.\n" }
@@ -113,6 +116,8 @@ priv fn answer(mut s: Session, line: str) -> Reply {
     let p = s.prompt.clone()
     s.prompt = Dialogue {}
     let name = p.target.name.clone()
+    if p.step.starts_with("add-") { return adduser_answer(mut s, p, line) }
+    if p.step == "read" { return read_assign(mut s, p.read, "$line\n", false) }
     if p.step == "top" {
         let keys = std.text.split_whitespace(line)
         if keys.len() != 1 || (keys[0] != "q" && keys[0] != "Q") { s.prompt = move p }

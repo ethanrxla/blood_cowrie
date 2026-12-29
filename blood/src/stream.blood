@@ -24,6 +24,7 @@ priv struct Output {
 @derive(std.Json)
 priv struct Finish {
     kind: str = "end"
+    waiting: bool = false
     hidden: bool = false
     sha256: str = ""
     status: u8

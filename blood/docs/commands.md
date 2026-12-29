@@ -15,7 +15,7 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 | base64, tee, dd | Partial | UTF-8 base64, tee including append, bounded dd input, of= writes and byte counts. No arbitrary binary stream or accurate transfer statistics. |
 | find | Partial | One start path, type, depth, star and question-mark name filters. Traversal stops at 4,096 entries. |
 | test, command, which | Partial | String and integer comparisons, selected file predicates, bracket form, command forwarding, command -v and common executable paths. |
-| env, read, id, groups | Partial | Environment display and scoped assignments, read from supplied input, switched identities and common numeric and name options. Supplementary groups and exported variable tracking differ. |
+| env, read, id, groups | Partial | Environment display and scoped assignments, read from terminal, here string, file or shared pipe with IFS and escapes, switched identities and common numeric and name options. Supplementary groups and exported variable tracking differ. |
 | uname, free, nproc, uptime | Partial | Combined and long uname flags, free in fixed units, processor count and ignore option, formatted uptime from session display fields. No live host queries. |
 | last, ifconfig | Partial | Require transport-provided login and boot strings or a synthetic interface description. |
 | ps, cmdoutput.json | Partial | Full image supplies ps -e, -ef and aux process rows. Dynamic sshd, shell and command rows. Some columns, filtering, times and process lifetimes differ. |
@@ -24,7 +24,7 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 | python, perl, php | Partial | Selected version, help, file checks and argument errors. No interactive interpreters. |
 | su, sudo, passwd | Partial | Nested identity, su -c, hidden password prompts, retries, password changes and pipe input. Changes last one channel. Upstream sudo forwards stdin without prompting. Complex flags and interrupted compound lines differ. |
 | at, crontab, service, kill, sleep | Partial | Empty queue, unknown job, crontab options, service status list, selected signal diagnostics and delayed worker replies. No scheduler. |
-| adduser, chpasswd, finger | Partial | Missing operands, piped change validation, simulated user lookup and selected errors. No interactive adduser or event hooks. |
+| adduser, chpasswd, finger | Partial | Missing operands, piped change validation, simulated user lookup and selected errors. Interactive adduser and useradd simulate rollback and discard responses. No per-line delays or event hooks. |
 | ethtool | Ported | Bundled lo, eth0, eth1 and fallback responses. |
 | iptables, netstat, dig, ping, ssh, nc, ftpget, scp | Partial | Selected usage, version and error responses only. Interactive network sessions, DNS output, rule state and upload transport remain outside these handlers. |
 | wget, curl, tftp | Partial | Opt-in capped standalone GET to quarantine. See engine-api.md for restrictions. No byte replay, compound transfers, TFTP DNS or custom ports. |

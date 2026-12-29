@@ -69,7 +69,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
     let n = w.len()
     let arg = if n > 1 { w[1].clone() } else { "" }
     match cmd {
-        "adduser" | "useradd" if n == 1 => .Some(Reply { text: "adduser: Only one or two names allowed.\n" })
+        "adduser" | "useradd" => .Some(adduser_start(mut s, w))
         "service" if n == 1 || arg == "-h" => .Some(Reply { text: image_command("service --help") ?? "" })
         "service" if arg == "--status-all" => .Some(Reply { text: image_command("service --status-all") ?? "" })
         "perl" if arg == "-v" => .Some(Reply { text: image_command("perl --version") ?? "" })

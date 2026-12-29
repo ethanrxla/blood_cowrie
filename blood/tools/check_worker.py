@@ -83,6 +83,18 @@ def check(worker):
         assert exchange(proc, "whoami")[0] == "guest\n"
         for editor in ("nano", "vi", "vim"):
             assert exchange(proc, editor)[0] == "E558: Terminal entry not found in terminfo\n"
+        text, end = exchange(proc, "read -p 'name? ' x")
+        assert text == "name? " and end["waiting"] and not end["hidden"]
+        _, end = exchange(proc, "input text")
+        assert not end["waiting"] and exchange(proc, 'echo "$x"')[0] == "input text\n"
+        assert exchange(proc, "adduser example")[1]["hidden"]
+        assert exchange(proc, "fixture")[1]["hidden"]
+        _, end = exchange(proc, "fixture")
+        assert end["waiting"] and not end["hidden"]
+        for _ in range(11):
+            exchange(proc, "field")
+        assert "Deleting user" in exchange(proc, "yes")[0]
+        assert not exchange(proc, "no")[1]["waiting"]
         check_archives(proc)
         start = time.monotonic()
         assert exchange(proc, "sleep 1")[1]["status"] == 0

@@ -65,7 +65,22 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
         return error_reply("bash: syntax error: unexpected end of file", 2)
     }
     let result = Reply {}
-    if start > 0 && !block_part(mut s, stages.slice(0, start), depth, mut result) { return result }
+    let old_input = s.shared.clone()
+    if start > 0 {
+        let prefix = stages.slice(0, start)
+        let piped = prefix[start-1].after == "|"
+        if piped { prefix[start-1].after = "" }
+        if !block_part(mut s, prefix, depth, mut result) { return result }
+        if piped {
+            s.shared = .Some(result.text.clone())
+            result.text = ""
+        }
+    }
+    if !stages[end].source.is_empty() {
+        let read = vfs_read(s.fs, ["cat", stages[end].source.clone()], "")
+        if read.status != 0 { return read }
+        s.shared = .Some(read.text.clone())
+    }
     let body = clause(stages, mid, std.num.min(alt, end))
     let test_part = clause(stages, start, mid)
     if branch {
@@ -126,6 +141,7 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
         result.status = last
     }
     s.status = result.status
+    s.shared = move old_input
     if end + 1 < n { let _ = block_part(mut s, stages.slice(end+1, n), depth, mut result) }
     result
 }

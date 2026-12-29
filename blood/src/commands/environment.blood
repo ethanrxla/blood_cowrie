@@ -41,6 +41,15 @@ priv fn scoped_command(mut s: Session, w: Vec<str>, input: str, start: u64) -> R
     let first = i
     while i < w.len() && w[i].contains("=") { i += 1 }
     if i == w.len() && start == 0 { return assign_vars(mut s, w, 0) }
+    if start == 0 && i == 1 && w[0].starts_with("IFS=") && w[i] == "read" {
+        let saved = s.vars.clone()
+        let assigned = assign_vars(mut s, [w[0].clone()], 0)
+        if assigned.status != 0 { return assigned }
+        let answer = read_command(mut s, w.slice(i, w.len()), input)
+        s.vars.retain(|v| v.path != "IFS")
+        for old in saved { if old.path == "IFS" { s.vars.push(old.clone()) } }
+        return answer
+    }
     let original = s.vars.clone()
     let assigned = assign_vars(mut s, w.slice(first, i), 0)
     if assigned.status != 0 { s.vars = move original; return assigned }

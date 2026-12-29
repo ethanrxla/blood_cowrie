@@ -115,13 +115,7 @@ priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply>
             }
             .Some(Reply { text: out })
         }
-        "read" if w.len() <= 2 => {
-            if stdin.is_empty() { return .Some(Reply { status: 1 }) }
-            let key = if w.len() == 2 { w[1].clone() } else { "REPLY" }
-            let line = std.text.splitn(stdin, "\n", 2)
-            if line[0].len() > LINE_LIMIT { return .Some(error_reply("input limit", 1)) }
-            .Some(assign_vars(mut s, ["$key=${line[0]}"], 0))
-        }
+        "read" => .Some(read_command(mut s, w, stdin))
         "arch" => .Some(Reply { text: "${s.fs.host.machine}\n" })
         _ => vfs_command(mut s.fs, w, stdin)
     }

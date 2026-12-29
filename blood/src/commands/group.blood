@@ -55,7 +55,10 @@ priv fn group_run(mut s: Session, g: Compound, input: str, depth: u64) -> Reply 
     let stages = parse_line(g.body) ?? return error_reply("bash: syntax error", 2)
     if !g.child {
         s.nesting += 1
-        let r = run_input(mut s, stages, depth+1, input) ?? error_reply("command not found", 127)
+        let previous = s.shared.clone()
+        if s.piped { s.shared = .Some(input.clone()) }
+        let r = run_input(mut s, stages, depth+1, "") ?? error_reply("command not found", 127)
+        s.shared = move previous
         s.nesting -= 1
         return r
     }

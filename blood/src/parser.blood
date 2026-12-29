@@ -11,6 +11,7 @@ priv struct Stage {
     literal_head: bool = true
     globs: Vec<u64> = []
     source: str = ""
+    here: bool = false
     substitutions: Vec<str> = []
     redirect: str = ""
     append: bool = false
@@ -164,7 +165,7 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
             if started {
                 let text = word.to_str() ?? return .None
                 if dest != 0 {
-                    if text.is_empty() { return .None }
+                    if text.is_empty() && !part.here { return .None }
                     if dest == 60 { part.source = text } else if dest == 50 { part.error_path = text } else { part.redirect = text }
                     dest = 0
                 } else {
@@ -179,6 +180,10 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
             if c == '<' || c == '>' {
                 if dest != 0 || (c == 60 && !part.source.is_empty()) || (c == 62 && !part.redirect.is_empty()) { return .None }
                 dest = c
+                if c == 60 && i+2 < line.len() && line.byte(i+1) == 60 && line.byte(i+2) == 60 {
+                    part.here = true
+                    i += 2
+                }
                 if c == 62 && i + 1 < line.len() && line.byte(i + 1) == '>' {
                     part.append = true
                     i += 1

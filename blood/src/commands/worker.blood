@@ -5,6 +5,12 @@ priv fn worker_line(mut s: Session, config: Config, line: str, invalid: bool) ->
     needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
     let out = Output { frames: config.frames, start: std.sys.Clock.now() }
     set_clock(mut s, std.time.wall_ns())
+    if invalid {
+        s.artifact = ""
+        s.pending = .None
+        s.delay_ms = 0
+        if !s.prompt.step.is_empty() { let _ = abort_prompt(mut s) }
+    }
     let result: Option<Reply> = if invalid { .Some(error_reply("invalid input", 2)) } else { dispatch(mut s, line) }
     if !invalid && s.pending.is_some() && !config.directory.is_empty() {
         result = .Some(finish_download(mut s, config.directory, DOWNLOAD_LIMIT))
@@ -30,7 +36,7 @@ priv fn worker_line(mut s: Session, config: Config, line: str, invalid: bool) ->
         }
     }
     if config.frames {
-        let end = Finish { hidden: !s.prompt.step.is_empty(), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
+        let end = Finish { waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
             first_ns: out.first, elapsed_ns: std.sys.Clock.now() - out.start }
         let encoded = std.json.encode(end)
         std.sys.Stdio.write_out("$encoded\n") ?? return false

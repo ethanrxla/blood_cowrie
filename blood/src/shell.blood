@@ -3,6 +3,7 @@ namespace cowrie
 
 priv struct Reply { archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    shared: Option<str> = .None
     capture: bool = false
     functions: Vec<Compound> = []
     function_level: u64 = 0
@@ -274,6 +275,9 @@ priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
 priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     session.budget = 256
     session.delay_ms = 0
+    session.shared = .None
+    session.pending = .None
+    session.artifact = ""
     if !session.prompt.step.is_empty() {
         let r = if line.len() > LINE_LIMIT { abort_prompt(mut session) } else { answer(mut session, line) }
         session.status = r.status
@@ -283,8 +287,6 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
         if session.history.len() == 64 { session.history = session.history.slice(1, 64) }
         session.history.push(line.clone())
     }
-    session.pending = .None
-    session.artifact = ""
     let result = execute(mut session, line, 0)
     if result is .Some(r) { session.status = r.status }
     if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && session.pending.is_none() && session.prompt.step.is_empty() {
@@ -366,7 +368,7 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
             session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
-            let read = if st.source.is_empty() { Reply { text: pipe.clone() } }
+            let read = if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
                 read = error_reply("bash: $dest: Permission denied", 1)
@@ -378,7 +380,7 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
             session.next_pid += 1
             session.fs.process = ProcessView { comm: vfs_name(words[0]), pid: session.next_pid, parent: session.shell_pid,
                 uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
-            session.piped = piped || !st.source.is_empty()
+            session.piped = piped || st.here || !st.source.is_empty()
             let ready = read.status == 0
             let r = if !ready { read } else if st.choice is .Some(choice) {
                 case_run(mut session, choice, depth)
