@@ -9,11 +9,16 @@ priv struct RuleParser {
     ignore_case: bool
     groups: Vec<str> = []
     closed: Vec<bool> = []
+    widths: Vec<u64> = []
+    // A lookbehind may only reference groups outside its own scope.
+    reference_limit: u64 = 256
     references: bool = false
 }
 priv struct RuleNode {
     kind: u8
     behind: u64 = 0
+    lazy: bool = false
+    reference_width: u64 = 65537
     group_id: u64 = 0
     mask: Vec<bool> = []
     children: Vec<u64> = []
@@ -35,7 +40,27 @@ priv fn class_byte(code: u8, b: u8) -> bool {
     }
 }
 
+priv fn octal_digit(b: u8) -> bool { b >= '0' && b <= '7' }
+
+// Outside a class, a nonzero digit starts a reference unless three
+// consecutive octal digits form a byte escape. A leading zero is literal.
+priv fn octal_triplet(p: RuleParser) -> bool {
+    p.index+3 < p.pattern.len() && octal_digit(p.pattern.byte(p.index+1))
+        && octal_digit(p.pattern.byte(p.index+2)) && octal_digit(p.pattern.byte(p.index+3))
+}
+
 priv fn escape_byte(mut p: RuleParser, code: u8) -> Option<u8> {
+    if octal_digit(code) {
+        let value = code.to_u64()-48
+        for i in 0..2 {
+            let digit = peek_rule(p)
+            if !octal_digit(digit) { break }
+            value = value*8 + (digit.to_u64()-48)
+            p.index += 1
+        }
+        if value > 255 { return .None }
+        return .Some(value.to_u8())
+    }
     match code {
         'a' => .Some(7), 'b' => .Some(8), 'f' => .Some(12),
         'v' => .Some(11), 'n' => .Some(10), 'r' => .Some(13), 't' => .Some(9),
@@ -121,9 +146,10 @@ priv fn read_count(mut p: RuleParser) -> Option<u64> {
 // The capture evaluator uses this to locate the start of a lookbehind.
 priv fn fixed_width(nodes: Vec<RuleNode>, index: u64) -> Option<u64> {
     let node = nodes[index]
-    if node.kind == 'R' || node.low != node.high { return .None }
+    if node.low != node.high { return .None }
     let width: u64 = 0
     if node.kind == 'm' { width = 1 }
+    else if node.kind == 'R' { width = node.reference_width }
     else if node.kind == '&' || node.kind == '|' {
         let first = true
         for child in node.children {
@@ -198,13 +224,23 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                         }
                         p.groups.push(name.clone())
                         p.closed.push(false)
+                        p.widths.push(65537)
                         node.group_id = p.groups.len()
                     }
                     if node.kind != 'R' {
+                        let outer = p.reference_limit
+                        if (node.kind == '<' || node.kind == '>') && p.groups.len() < outer {
+                            p.reference_limit = p.groups.len()
+                        }
                         let .Some(inner) = rule_group(mut p, mut nodes, depth+1) else { return .None }
                         if peek_rule(p) != ')' { return .None }
                         p.index += 1
-                        if capture { p.closed[node.group_id-1] = true }
+                        p.reference_limit = outer
+                        if capture {
+                            p.closed[node.group_id-1] = true
+                            // A reference matches one capture, not the group's quantifier.
+                            if fixed_width(nodes, inner) is .Some(width) { p.widths[node.group_id-1] = width }
+                        }
                         if node.kind == '<' || node.kind == '>' {
                             let .Some(width) = fixed_width(nodes, inner) else { return .None }
                             node.behind = width
@@ -216,7 +252,7 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                 '+' | '*' | '?' | '{' | '}' => return .None,
                 _ => {
                     let escaped = if c == '\\' && p.index+1 < p.pattern.len() { p.pattern.byte(p.index+1) } else { 0u8 }
-                    if escaped >= '1' && escaped <= '9' {
+                    if escaped >= '1' && escaped <= '9' && !octal_triplet(p) {
                         p.index += 1
                         let .Some(number) = read_count(mut p) else { return .None }
                         if number > p.groups.len() || !p.closed[number-1] { return .None }
@@ -232,6 +268,10 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                     }
                 }
             }
+            if node.kind == 'R' {
+                if node.group_id > p.reference_limit { return .None }
+                node.reference_width = p.widths[node.group_id-1]
+            }
             let q = peek_rule(p)
             if q == '+' || q == '*' || q == '?' || q == '{' {
                 if node.kind != 'm' && node.kind != 'R' && c != '(' { return .None }
@@ -239,9 +279,11 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                 node.low = if q == '+' { 1 } else { 0 }
                 node.high = if q == '?' { 1 } else { 513 }
                 if q == '{' {
-                    let .Some(n) = read_count(mut p) else { return .None }
-                    node.low = n
-                    node.high = n
+                    if peek_rule(p) != ',' {
+                        let .Some(n) = read_count(mut p) else { return .None }
+                        node.low = n
+                        node.high = n
+                    }
                     if peek_rule(p) == ',' {
                         p.index += 1
                         node.high = 513
@@ -253,7 +295,7 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                     if peek_rule(p) != '}' || node.high < node.low { return .None }
                     p.index += 1
                 }
-                if peek_rule(p) == '?' { p.index += 1 }
+                if peek_rule(p) == '?' { node.lazy = true; p.index += 1 }
             }
             chain.children.push(nodes.len())
             nodes.push(node)
@@ -421,81 +463,86 @@ priv fn capture_atom(node: RuleNode, input: str, path: RulePath, insensitive: bo
     }
 }
 
+// Depth-first repetition keeps alternative order without consuming the
+// host call stack for each input byte. An emit entry ends a greedy repeat.
+priv struct RepeatChoice {
+    path: RulePath
+    count: u64
+    emit: bool = false
+}
+
 priv fn capture_paths(nodes: Vec<RuleNode>, index: u64, input: str, seed: RulePath,
     insensitive: bool, mut budget: u64) -> Option<Vec<RulePath>> {
     let node = nodes[index]
-    let current: Vec<RulePath> = [seed.clone()]
+    let pending: Vec<RepeatChoice> = [RepeatChoice { path: seed.clone(), count: 0 }]
     let result: Vec<RulePath> = []
-    if node.low == 0 { result.push(seed.clone()) }
-    for step in 0..node.high {
-        let next: Vec<RulePath> = []
-        for path in current {
-            if budget == 0 { return .None }
-            budget -= 1
-            let ends: Vec<RulePath> = []
-            if node.kind == '&' {
-                ends.push(path.clone())
-                for child in node.children {
-                    let advanced: Vec<RulePath> = []
-                    for prior in ends {
-                        let .Some(paths) = capture_paths(nodes, child, input, prior, insensitive, mut budget) else { return .None }
-                        if paths.len()+advanced.len() > 2048 { return .None }
-                        for item in paths { advanced.push(item.clone()) }
-                    }
-                    ends = advanced.clone()
-                    if ends.is_empty() { break }
-                }
-            } else if node.kind == '|' {
-                for child in node.children {
-                    let .Some(paths) = capture_paths(nodes, child, input, path, insensitive, mut budget) else { return .None }
-                    if paths.len()+ends.len() > 2048 { return .None }
-                    for item in paths { ends.push(item.clone()) }
-                }
-            } else if node.kind == '=' || node.kind == '!' || node.kind == '<' || node.kind == '>' {
-                let positive = node.kind == '=' || node.kind == '<'
-                if path.at < node.behind {
-                    if !positive { ends.push(path.clone()) }
-                } else {
-                    let origin = path.clone()
-                    origin.at -= node.behind
-                    let .Some(paths) = capture_paths(nodes, node.children[0], input, origin, insensitive, mut budget) else { return .None }
-                    if paths.is_empty() {
-                        if !positive { ends.push(path.clone()) }
-                    } else if positive {
-                        // Assertions are atomic. Do not guess Python's preferred
-                        // branch when successful paths disagree on captures.
-                        let chosen = paths[0].clone()
-                        for candidate in paths {
-                            for k in 0..chosen.starts.len() {
-                                if chosen.starts[k] != candidate.starts[k] || chosen.ends[k] != candidate.ends[k] {
-                                    return .None
-                                }
-                            }
-                        }
-                        chosen.at = path.at
-                        ends.push(chosen)
-                    }
-                }
-            } else if capture_atom(node, input, path, insensitive) is .Some(at) {
-                let advanced = path.clone()
-                advanced.at = at
-                ends.push(advanced)
-            }
-            for item in ends {
-                let updated = item.clone()
-                if node.kind == '&' && node.group_id != 0 {
-                    updated.starts[node.group_id-1] = path.at
-                    updated.ends[node.group_id-1] = updated.at
-                }
-                if step+1 >= node.low { result.push(updated.clone()) }
-                if step+1 < node.high && (path.at != updated.at || step+1 < node.low) {
-                    next.push(updated)
-                }
-                if result.len() > 2048 || next.len() > 2048 { return .None }
-            }
+    while !pending.is_empty() {
+        let choice = pending.pop() ?? return .None
+        let path = choice.path
+        let step = choice.count
+        if choice.emit || step == node.high {
+            result.push(path.clone())
+            if result.len() > 2048 { return .None }
+            continue
         }
-        if next.is_empty() { break }
-        current = next.clone()
+        if budget == 0 { return .None }
+        budget -= 1
+        if step >= node.low {
+            if node.lazy { result.push(path.clone()) }
+            else { pending.push(RepeatChoice { path: path.clone(), count: step, emit: true }) }
+            if result.len() > 2048 { return .None }
+        }
+        let ends: Vec<RulePath> = []
+        if node.kind == '&' {
+            ends.push(path.clone())
+            for child in node.children {
+                let advanced: Vec<RulePath> = []
+                for prior in ends {
+                    let .Some(paths) = capture_paths(nodes, child, input, prior, insensitive, mut budget) else { return .None }
+                    if paths.len()+advanced.len() > 2048 { return .None }
+                    for item in paths { advanced.push(item.clone()) }
+                }
+                ends = advanced.clone()
+                if ends.is_empty() { break }
+            }
+        } else if node.kind == '|' {
+            for child in node.children {
+                let .Some(paths) = capture_paths(nodes, child, input, path, insensitive, mut budget) else { return .None }
+                if paths.len()+ends.len() > 2048 { return .None }
+                for item in paths { ends.push(item.clone()) }
+            }
+        } else if node.kind == '=' || node.kind == '!' || node.kind == '<' || node.kind == '>' {
+            let positive = node.kind == '=' || node.kind == '<'
+            if path.at < node.behind {
+                if !positive { ends.push(path.clone()) }
+            } else {
+                let origin = path.clone()
+                origin.at -= node.behind
+                let .Some(paths) = capture_paths(nodes, node.children[0], input, origin, insensitive, mut budget) else { return .None }
+                if paths.is_empty() {
+                    if !positive { ends.push(path.clone()) }
+                } else if positive {
+                    // Python assertions commit to the first successful path.
+                    let chosen = paths[0].clone()
+                    chosen.at = path.at
+                    ends.push(chosen)
+                }
+            }
+        } else if capture_atom(node, input, path, insensitive) is .Some(at) {
+            let advanced = path.clone()
+            advanced.at = at
+            ends.push(advanced)
+        }
+        if ends.len()+pending.len() > 2048 { return .None }
+        for i in 0..ends.len() {
+            let updated = ends[ends.len()-1-i].clone()
+            if node.kind == '&' && node.group_id != 0 {
+                updated.starts[node.group_id-1] = path.at
+                updated.ends[node.group_id-1] = updated.at
+            }
+            let stop = path.at == updated.at && step+1 >= node.low
+            pending.push(RepeatChoice { path: updated, count: step+1, emit: stop })
+        }
     }
     .Some(result)
 }
@@ -525,11 +572,25 @@ test "capture histories retain alternatives, unset groups fail and invalid refer
     assert search_rule("(a|a){12}\\1", "aaaaaaaaaaaaa", false).is_none()
 }
 
-test "lookaround with capture histories restores the cursor and rejects ambiguous captures" {
+test "lookaround with capture histories restores the cursor and commits the first ordered capture" {
     assert search_rule("^(?=(ab))\\1$", "ab", false) == .Some(true)
     assert search_rule("^(a)(?!\\1)b", "ab", false) == .Some(true)
     assert search_rule("(?<=(a))\\1", "aa", false) == .Some(true)
     assert search_rule("(?<!(a))b\\1", "b", false) == .Some(false)
-    assert search_rule("(?=(a+))\\1", "aa", false).is_none()
+    assert search_rule("^(?=(a+))\\1$", "aa", false) == .Some(true)
+    assert search_rule("^(?=(a+?))\\1$", "aa", false) == .Some(false)
+    assert search_rule("^(?=(a|ab))\\1$", "ab", false) == .Some(false)
+    assert search_rule("^(?=(ab|a))\\1$", "ab", false) == .Some(true)
+    assert search_rule("(a)(?<=\\1)b", "ab", false) == .Some(true)
+    assert search_rule("(?<=(a)\\1)b", "aab", false).is_none()
     assert search_rule("(a+)(?<=\\1)b", "aab", false).is_none()
+}
+
+test "byte escapes and omitted repetition minima follow Python byte patterns" {
+    assert search_rule("^\\141[\\142-\\144]{,2}$", "abc", false) == .Some(true)
+    assert search_rule("^\\101{,}$", "aaa", true) == .Some(true)
+    assert search_rule("^\\0$", "\x00", false) == .Some(true)
+    assert search_rule("^[\\7]$", "\x07", false) == .Some(true)
+    assert search_rule("\\400", "a", false).is_none()
+    assert search_rule("[\\8]", "a", false).is_none()
 }

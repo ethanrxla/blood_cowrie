@@ -67,13 +67,15 @@ unsupported. Unknown fields in some sections are ignored.
   passwords, literals, wildcards, ! denial, duplicate replacement and byte
   searches delimited by / with optional ASCII i flag. Supported expressions
   include absolute and line anchors, word boundaries, alternatives, groups,
-  character classes, hex escapes, repetition, lookahead and fixed-width lookbehind. Limits are 256 pattern bytes, 12 group levels, 512 input
+  character classes, hexadecimal and octal byte escapes, repetition with optional lower bounds, lookahead and fixed-width lookbehind. Limits are 256 pattern bytes, 12 group levels, 512 input
   bytes and a per-expression evaluation budget. Unsupported syntax such as
   variable-width lookbehind fails closed. Numeric and named backreferences
   use a separate bounded evaluator with at most 32 groups, 2048 live paths
   per frontier and 100000 evaluation steps. Lookaround can use capture histories.
-  Ambiguous captures in positive assertions and backreferences used to
-  determine lookbehind width fail closed. Missing account files deny login.
+  Positive assertions commit to the first successful path in branch and
+  greedy or lazy repetition order. Lookbehind accepts fixed-width references
+  to previously closed groups. References to groups defined within the same
+  lookbehind and variable-width references fail closed. Missing account files deny login.
 * AuthRandom requires a private auth_state path. auth_class_parameters supplies
   the distinct-attempt range and FIFO cache capacity. The locked state file
   stores sensitive pair digests, up to 1024 peers and 8 MiB. Existing single-peer
