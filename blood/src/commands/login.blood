@@ -96,7 +96,7 @@ priv fn password_start(mut s: Session, w: Vec<str>, input: str) -> Reply {
     }
     s.prompt = Dialogue { target, step: if root { "new" } else { "current" } }
     let out = if root { "New password: " } else { "Changing password for $name.\nCurrent password: " }
-    if input.is_empty() { return Reply { text: out } }
+    if input.is_empty() && !s.piped { return Reply { text: out } }
     for line in input.lines() {
         if line.len() > LINE_LIMIT { break }
         let r = answer(mut s, line)

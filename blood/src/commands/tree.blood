@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Only session-created directories can be removed recursively. A prefix
+// comparison always includes the slash to preserve similarly named siblings.
+priv fn remove_tree(mut fs: Vfs, path: str) -> Reply {
+    let prefix = "$path/"
+    if !vfs_writable(path) || !fs.dirs.contains(path) || fs.cwd == path || fs.cwd.starts_with(prefix) {
+        return vfs_error("rm", path, "Permission denied")
+    }
+    fs.files.retain(|f| !f.path.starts_with(prefix))
+    fs.dirs.retain(|dir| dir != path && !dir.starts_with(prefix))
+    fs.modes.retain(|m| m.path != path && !m.path.starts_with(prefix))
+    Reply {}
+}
+
+priv fn copy_tree(mut fs: Vfs, source: str, destination: str, moving: bool) -> Reply {
+    let cmd = if moving { "mv" } else { "cp" }
+    let src = vfs_path(fs.cwd, source)
+    if !is_dir(fs, src) { return vfs_copy(mut fs, [cmd, source.clone(), destination.clone()]) }
+    let dest = vfs_path(fs.cwd, destination)
+    if is_dir(fs, dest) { dest = vfs_path(dest, vfs_name(src)) }
+    if src == "/" || src == dest || dest.starts_with("$src/") { return vfs_error(cmd, source, "Cannot copy a directory into itself") }
+    if !vfs_writable(dest) || (moving && is_dir(fs, dest)) { return vfs_error(cmd, destination, "Permission denied") }
+    let next = fs.clone()
+    let queue: Vec<str> = [src.clone()]
+    let i: u64 = 0
+    let count: u64 = 0
+    while i < queue.len() {
+        let dir = queue[i].clone()
+        let target = "$dest${dir[src.len()..]}"
+        if !is_dir(next, target) && !vfs_mkdir(mut next, target, false) { return vfs_error(cmd, target, "Cannot create directory") }
+        let listing = vfs_listing(fs, dir, true)
+        if listing.status != 0 { return listing }
+        for name in listing.text.lines() {
+            if name == "." || name == ".." { continue }
+            count += 1
+            if count >= VFS_LIMIT { return vfs_error(cmd, destination, "No space left on device") }
+            let old = vfs_path(dir, name)
+            let path = vfs_path(target, name)
+            if old.is_empty() || path.is_empty() || image_link(old).is_some() { return vfs_error(cmd, name, "Invalid path") }
+            if is_dir(fs, old) { queue.push(old.clone()); continue }
+            let data = file_data(fs, old) ?? return vfs_error(cmd, old, "Permission denied")
+            if !vfs_write(mut next, path, data, false) { return vfs_error(cmd, path, "Cannot write file") }
+            for m in fs.modes {
+                if m.path == old {
+                    next.modes.retain(|item| item.path != path)
+                    next.modes.push(VFile { path: path.clone(), data: m.data.clone() })
+                }
+            }
+        }
+        i += 1
+    }
+    if moving {
+        let r = remove_tree(mut next, src)
+        if r.status != 0 { return r }
+    }
+    fs = move next
+    Reply {}
+}
+
+test "recursive overlay copies include dot files and preserve sibling boundaries" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "mkdir -p a/d ab; echo ok > a/d/.x; cp -r a b; mv b c; rm -rf a; cat c/d/.x")
+    assert a.text == "ok\n"
+    assert is_dir(s.fs, "/home/guest/ab") && !is_dir(s.fs, "/home/guest/a")
+    let assert .Some(b) = dispatch(mut s, "cp -r c c/sub")
+    assert b.status == 1 && !is_dir(s.fs, "/home/guest/c/sub")
+    let assert .Some(c) = dispatch(mut s, "rm -rf /etc")
+    assert c.status == 1 && file_data(s.fs, "/etc/hostname").is_some()
+}

@@ -133,6 +133,7 @@ priv fn vfs_error(cmd: str, path: str, reason: str) -> Reply {
 priv fn vfs_mkdir(mut fs: Vfs, path: str, parents: bool) -> bool {
     if path.is_empty() { return false }
     if is_dir(fs, path) { return parents }
+    if file_data(fs, path).is_some() { return false }
     let dir = ""
     for name in path.split("/") {
         if name.is_empty() { continue }
@@ -250,8 +251,12 @@ priv fn vfs_read(fs: Vfs, words: Vec<str>, stdin: str) -> Reply {
 
 priv fn vfs_copy(mut fs: Vfs, words: Vec<str>) -> Reply {
     let cmd = words[0]
+    if words.len() == 4 && cmd == "cp" && (words[1] == "-r" || words[1] == "-R" || words[1] == "-a") {
+        return copy_tree(mut fs, words[2], words[3], false)
+    }
     if words.len() != 3 { return vfs_error(cmd, "", "Expected source and destination") }
     let src = vfs_path(fs.cwd, words[1])
+    if cmd == "mv" && is_dir(fs, src) { return copy_tree(mut fs, words[1], words[2], true) }
     let data = file_data(fs, src) ?? return vfs_error(cmd, src, "No such file")
     if cmd == "mv" && !vfs_writable(src) { return vfs_error(cmd, src, "Permission denied") }
     let dest = vfs_path(fs.cwd, words[2])
@@ -320,6 +325,17 @@ priv fn vfs_command(mut fs: Vfs, words: Vec<str>, stdin: str) -> Option<Reply> {
         "cat" | "head" | "tail" => .Some(vfs_read(fs, words, stdin))
         "cp" | "mv" => .Some(vfs_copy(mut fs, words))
         "touch" | "mkdir" | "rm" | "rmdir" => {
+            if cmd == "rm" && words.len() > 1 && words[1].starts_with("-") &&
+                (words[1].contains("r") || words[1].contains("R")) {
+                let force = words[1].contains("f")
+                if words.len() == 2 && !force { return .Some(usage("rm", "missing operand")) }
+                for i in 2..words.len() {
+                    let path = vfs_path(fs.cwd, words[i])
+                    let r = if is_dir(fs, path) { remove_tree(mut fs, path) } else { vfs_change(mut fs, cmd, path, force) }
+                    if r.status != 0 { return .Some(r) }
+                }
+                return .Some(Reply {})
+            }
             let flag = words.len() > 1 && ((cmd == "mkdir" && words[1] == "-p") || (cmd == "rm" && words[1] == "-f"))
             let start = if flag { 2u64 } else { 1u64 }
             if words.len() <= start && !(cmd == "rm" && flag) { return .Some(vfs_error(cmd, "", "Missing operand")) }

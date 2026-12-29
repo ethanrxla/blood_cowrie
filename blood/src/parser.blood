@@ -11,6 +11,10 @@ priv struct Stage {
     substitutions: Vec<str> = []
     redirect: str = ""
     append: bool = false
+    error_path: str = ""
+    error_append: bool = false
+    merge_error: bool = false
+    merge_before: bool = false
     after: str = ""
 }
 
@@ -57,7 +61,27 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
         let end = i == line.len()
         let c: u8 = if end { 0 } else { line.byte(i) }
         if !end && ((c < 32 && c != 9) || c == 127) { return .None }
-        if !end && (c == '"' || c == '\'') && (quote == 0 || c == quote) {
+        if !end && !started && quote == 0 && dest == 0 && (c == 49 || c == 50) &&
+            i + 1 < line.len() && line.byte(i+1) == 62 {
+            i += 1
+            let append = i + 1 < line.len() && line.byte(i+1) == 62
+            if append { i += 1 }
+            if c == 50 {
+                if !part.error_path.is_empty() || part.merge_error { return .None }
+                if !append && i + 2 < line.len() && line.byte(i+1) == 38 && line.byte(i+2) == 49 {
+                    part.merge_error = true
+                    part.merge_before = part.redirect.is_empty()
+                    i += 2
+                } else {
+                    part.error_append = append
+                    dest = 50
+                }
+            } else {
+                if !part.redirect.is_empty() { return .None }
+                part.append = append
+                dest = 62
+            }
+        } else if !end && (c == '"' || c == '\'') && (quote == 0 || c == quote) {
             quote = if quote == 0 { c } else { 0 }
             started = true
         } else if c == '\\' && quote != '\'' {
@@ -87,7 +111,7 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                 for j in start + 2..i {
                     if line.byte(j) < 32 || line.byte(j) == 127 { return .None }
                 }
-            } else if i + 1 < line.len() && (line.byte(i + 1) == 63 || line.byte(i + 1) == 36) { i += 1 }
+            } else if i + 1 < line.len() && (line.byte(i + 1) == 63 || line.byte(i + 1) == 36 || line.byte(i + 1) == 35 || line.byte(i + 1) == 64 || line.byte(i + 1) == 42) { i += 1 }
             else {
                 while i + 1 < line.len() && name_byte(line.byte(i + 1)) { i += 1 }
             }
@@ -105,7 +129,7 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                 let text = word.to_str() ?? return .None
                 if dest != 0 {
                     if text.is_empty() { return .None }
-                    if dest == 60 { part.source = text } else { part.redirect = text }
+                    if dest == 60 { part.source = text } else if dest == 50 { part.error_path = text } else { part.redirect = text }
                     dest = 0
                 } else {
                     if part.words.len() >= 128 { return .None }
@@ -125,6 +149,7 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                 }
             } else if c != ' ' && c != 9 {
                 if dest != 0 { return .None }
+                if part.words.is_empty() && (!part.redirect.is_empty() || !part.error_path.is_empty()) { part.words.push(":") }
                 if part.words.is_empty() {
                     if end && part.source.is_empty() && part.redirect.is_empty() &&
                         (result.is_empty() || result[result.len() - 1].after == ";") { break }

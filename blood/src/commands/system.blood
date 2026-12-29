@@ -97,7 +97,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             }
             .Some(error_reply("bash: kill: $arg: arguments must be process or job IDs", 1))
         }
-        "dd" => .Some(dd_command(s.fs, w, input))
+        "dd" => .Some(dd_command(mut s.fs, w, input))
         "finger" => account_command(s.fs, cmd, arg)
         "ethtool" if arg == "lo" => .Some(Reply { text: "Settings for lo:\n            Link detected: yes\n" })
         "ethtool" if n == 1 => .Some(Reply { text: "ethtool: bad command line argument(s)\nFor more information run ethtool -h\n" })
@@ -133,10 +133,11 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
 
 // Model only the bounded text stream. A byte boundary inside a Unicode scalar
 // cannot be represented by the shell's str response.
-priv fn dd_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+priv fn dd_command(mut fs: Vfs, w: Vec<str>, input: str) -> Reply {
     let block: u64 = 512
     let count = OUTPUT_LIMIT
     let source = ""
+    let dest = ""
     for i in 1..w.len() {
         let pair = std.text.splitn(w[i], "=", 2)
         let key = pair[0]
@@ -148,7 +149,8 @@ priv fn dd_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
             if key == "count" { count = std.num.min(size, OUTPUT_LIMIT) }
             else if size == 0 { return error_reply("dd: invalid number: '$value'", 1) }
             else { block = std.num.min(size, OUTPUT_LIMIT) }
-        } else if key != "of" { return error_reply("dd: unrecognized operand '$key'", 1) }
+        } else if key == "of" { dest = value.clone() }
+        else { return error_reply("dd: unrecognized operand '$key'", 1) }
     }
     let data = input.clone()
     if !source.is_empty() {
@@ -158,7 +160,8 @@ priv fn dd_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
     }
     let end = std.num.min(data.len(), block * count)
     while end > 0 && end < data.len() && data.byte(end) >= 128 && data.byte(end) < 192 { end -= 1 }
-    Reply { text: data[..end].clone(), diagnostic: "0+0 records in\n0+0 records out\n0 bytes transferred in 0.695821 secs (0 bytes/sec)\n" }
+    if !dest.is_empty() && !vfs_redirect(mut fs, dest, data[..end].clone(), false) { return vfs_error("dd", dest, "Permission denied") }
+    Reply { text: if dest.is_empty() { data[..end].clone() } else { "" }, diagnostic: "0+0 records in\n0+0 records out\n0 bytes transferred in 0.695821 secs (0 bytes/sec)\n" }
 }
 
 priv fn account_command(fs: Vfs, cmd: str, user: str) -> Option<Reply> {
