@@ -13,13 +13,16 @@ use tokio::{
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone)]
 struct Engine {
+    session: u64,
     exe: String,
     profile: String,
 }
 impl Engine {
     fn spawn(&self, mode: &str) -> Result<Child> {
         Ok(Command::new(&self.exe)
+            .env("COWRIE_BRIDGE_ID", self.session.to_string())
             .args(["--config", &self.profile, mode])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -248,17 +251,29 @@ impl server::Handler for Bridge {
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let engine = Arc::new(Engine {
+        session: 0,
         exe: args.next().ok_or("expected worker path")?,
         profile: args.next().ok_or("expected config path")?,
     });
+    let settings = engine.spawn("--ssh-settings")?.wait_with_output().await?;
+    if !settings.status.success() {
+        return Err("SSH disabled or invalid profile".into());
+    }
+    let values = std::str::from_utf8(&settings.stdout)?
+        .split_whitespace()
+        .map(str::parse::<u64>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let [port @ (0 | 2322), auth @ 1..=3600, idle @ 1..=3600] = values[..] else {
+        return Err("invalid SSH settings".into());
+    };
     let mut config = server::Config::default();
     config.keys.push(russh::keys::PrivateKey::random(
         &mut rand::rng(),
         russh::keys::Algorithm::Ed25519,
     )?);
-    config.inactivity_timeout = Some(Duration::from_secs(180));
+    config.inactivity_timeout = Some(Duration::from_secs(idle));
     let config = Arc::new(config);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port as u16)).await?;
     println!("{}", listener.local_addr()?.port());
     let slots = Arc::new(Semaphore::new(4));
     loop {
@@ -268,7 +283,10 @@ async fn main() -> Result<()> {
         };
         let (tx, rx) = oneshot::channel();
         let handler = Bridge {
-            engine: engine.clone(),
+            engine: Arc::new(Engine {
+                session: rand::random(),
+                ..(*engine).clone()
+            }),
             ready: Some(tx),
             channel: None,
             worker: None,
@@ -279,7 +297,7 @@ async fn main() -> Result<()> {
         let cfg = config.clone();
         tokio::spawn(async move {
             let _permit = slot;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(auth);
             let Ok(Ok((_handle, session))) =
                 tokio::time::timeout_at(deadline, server::start_stream(cfg, socket, handler)).await
             else {

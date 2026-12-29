@@ -25,14 +25,15 @@ priv fn options(args: Vec<str>) -> Option<Config> {
     .Some(cfg)
 }
 
-priv fn run_line(mut s: Session, config: Config, line: str, invalid: bool) -> bool
-    needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str, invalid: bool) -> bool
+    needs { std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
     let out = Output { frames: config.frames, start: std.sys.Clock.now() }
     let result: Option<Reply> = if invalid { .Some(error_reply("invalid input", 2)) } else { dispatch(mut s, line) }
     let stop = false
     if result is .Some(reply) {
         s.status = reply.status
         stop = reply.stop
+        tty_record(policy, 3, safe_text(reply.text))
         if !emit(mut out, safe_text(reply.text)) { return false }
     } else if config.model.is_empty() {
         s.status = 127
@@ -61,7 +62,7 @@ priv fn run_line(mut s: Session, config: Config, line: str, invalid: bool) -> bo
     !stop
 }
 
-priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
     let s = Session {}
     let buf = std.bytes.Bytes.with_capacity(8192)
     let line: Vec<u8> = []
@@ -83,8 +84,8 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { http.Client, st
                 sequence += 1
                 record_local(policy, "cowrie.command.input", sequence, 0)
                 let more = match parsed {
-                    .Ok(cmd) => run_line(mut s, config, cmd, overflow),
-                    .Err(_) => run_line(mut s, config, "", true),
+                    .Ok(cmd) => run_line(mut s, config, policy, cmd, overflow),
+                    .Err(_) => run_line(mut s, config, policy, "", true),
                 }
                 if s.status != 0 { record_local(policy, "cowrie.command.failed", sequence, s.status) }
                 if !more || eof { return s.status }
@@ -106,6 +107,18 @@ pub fn main() -> u8 {
             policy = local_policy(text) ?? return 2
             args = args.slice(2, args.len())
         }
+        policy.session = "${std.time.wall_ns()}"
+        if std.sys.Env.var("COWRIE_BRIDGE_ID") is .Some(id) {
+            let _ = std.num.parse_u64(id) ?? return 2
+            policy.session = id.clone()
+            policy.protocol = "ssh"
+        }
+        if args.len() == 1 && args[0] == "--telnet" { return telnet(policy) }
+        if args.len() == 1 && args[0] == "--ssh-settings" {
+            if !policy.ssh_enabled || policy.userdb.is_empty() { return 2 }
+            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds}\n") ?? return 2
+            return 0
+        }
         if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }
         let .Some(cfg) = options(args) else {
             std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
@@ -116,7 +129,9 @@ pub fn main() -> u8 {
         transport.allow_private_ips = true
         provide { http.DnsLookup, http.Client.Reactor(transport) } {
             record_local(policy, "cowrie.session.connect", 0, 0)
+            tty_record(policy, 1, "")
             let status = serve(cfg, policy)
+            tty_record(policy, 2, "")
             record_local(policy, "cowrie.session.closed", 0, status)
             status
         }

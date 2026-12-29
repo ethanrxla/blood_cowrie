@@ -75,7 +75,7 @@ test "userdb priority denial wildcard and duplicate replacement" {
 }
 
 // One bounded request per subprocess. EOF terminates the JSON object.
-priv fn authenticate(policy: LocalPolicy) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn authenticate(policy: LocalPolicy) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let db = std.sys.Fs.read_text(policy.userdb) ?? return 2
     let input: Vec<u8> = []
     let buf = std.bytes.Bytes.with_capacity(4096)

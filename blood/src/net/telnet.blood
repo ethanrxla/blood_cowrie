@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn telnet_send(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str_range(text, 0, text.len())
+    std.sys.Net.send(fd, bytes.view_of()) ?? return false
+    true
+}
+
+// State persists across reads, including split IAC sequences and CR NUL.
+priv struct Terminal { state: u8 = 0, cr: bool = false, line: Vec<u8> = [] }
+priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
+    if t.state == 1 {
+        t.state = if byte >= 251 && byte <= 254 { 2 } else if byte == 250 { 3 } else { 0 }
+        return 0
+    }
+    if t.state == 2 { t.state = 0; return 0 }
+    if t.state == 3 { if byte == 255 { t.state = 4 }; return 0 }
+    if t.state == 4 { t.state = if byte == 240 { 0 } else { 3 }; return 0 }
+    if byte == 255 { t.state = 1; return 0 }
+    let skip = t.cr && (byte == 10 || byte == 0)
+    t.cr = byte == 13
+    if skip { return 0 }
+    if byte == 10 || byte == 13 { return 1 }
+    if byte == 4 { return 2 }
+    if byte == 8 || byte == 127 {
+        if !t.line.is_empty() { let _ = t.line.pop() ?? return 2 }
+        return 0
+    }
+    if t.line.len() >= limit { return 2 }
+    t.line.push(byte)
+    0
+}
+
+priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let poll = std.sys.Poll.open() ?? return
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? return
+    let events: Vec<std.sys.PollEvent> = []
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let t = Terminal {}
+    let session = Session {}
+    let login = ""
+    let phase: u8 = 0
+    let seq: u64 = 0
+    let deadline = std.sys.Clock.now() + policy.auth_seconds * 1000000000
+    if !telnet_send(fd, "login: ") { return }
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return }
+        let ready = std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now)) ?? return
+        if ready == 0 { return }
+        buf.clear()
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? return
+        if n == 0 { return }
+        for i in 0..n {
+            let limit = if phase == 0 { 128u64 } else if phase == 1 { 512u64 } else { policy.line_bytes }
+            let action = telnet_byte(mut t, buf.view_of()[i], limit)
+            if action == 0 { continue }
+            if action == 2 { return }
+            let line = t.line.to_str() ?? return
+            t.line.clear()
+            if phase == 0 {
+                login = line.clone()
+                phase = 1
+                std.sys.Net.send(fd, b"\xff\xfb\x01Password: ") ?? return
+                continue
+            }
+            if phase == 1 {
+                std.sys.Net.send(fd, b"\xff\xfc\x01\r\n") ?? return
+                if !userdb_accept(db, Attempt { user: login.clone(), password: line.clone() }) {
+                    record_local(policy, "cowrie.login.failed", 0, 1)
+                    let _ = telnet_send(fd, "Login incorrect\r\n")
+                    return
+                }
+                record_local(policy, "cowrie.login.success", 0, 0)
+                phase = 2
+            } else {
+                seq += 1
+                record_local(policy, "cowrie.command.input", seq, 0)
+                let reply = dispatch(mut session, line) ?? error_reply("command not found", 127)
+                session.status = reply.status
+                if reply.status != 0 { record_local(policy, "cowrie.command.failed", seq, reply.status) }
+                tty_record(policy, 3, safe_text(reply.text))
+                if !telnet_send(fd, std.text.replace(safe_text(reply.text), "\n", "\r\n")) || reply.stop { return }
+            }
+            deadline = std.sys.Clock.now() + policy.idle_seconds * 1000000000
+            if !telnet_send(fd, "$ ") { return }
+        }
+    }
+}
+
+priv fn telnet(policy: LocalPolicy) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if !policy.telnet_enabled { return 2 }
+    let db = std.sys.Fs.read_text(policy.userdb) ?? return 2
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(policy.telnet_port), std.sys.ListenOptions {}) ?? return 2
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? return 2
+    std.sys.Stdio.write_out("$port\n") ?? return 2
+    while true {
+        let fd = std.sys.Net.accept(listener) ?? return 1
+        let current = policy.clone()
+        current.session = "${std.time.wall_ns()}"
+        current.protocol = "telnet"
+        tty_record(current, 1, "")
+        record_local(current, "cowrie.session.connect", 0, 0)
+        terminal_session(fd, current, db)
+        tty_record(current, 2, "")
+        std.sys.Net.close_quiet(move fd)
+        record_local(current, "cowrie.session.closed", 0, 0)
+    }
+    0
+}
+
+test "telnet negotiation and CRLF do not leak into commands" {
+    let t = Terminal {}
+    let input: Vec<u8> = [255, 253, 1, 255, 250, 24, 1, 255, 240, 97]
+    for b in input { assert telnet_byte(mut t, b, 1) == 0 }
+    assert t.line.len() == 1 && t.line[0] == 97
+    assert telnet_byte(mut t, 98, 1) == 2
+    assert telnet_byte(mut t, 13, 1) == 1
+    assert telnet_byte(mut t, 10, 1) == 0
+}

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run from blood/ with bridge and worker paths. Uses only a temporary lab profile."""
 from pathlib import Path
+import json
 import os
 import statistics
 import subprocess
@@ -14,14 +15,15 @@ with tempfile.TemporaryDirectory() as folder:
     db = root / "userdb.txt"
     db.write_text("guest:x:fixture\n")
     profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+                       .replace("enabled = false", "enabled = true", 1).replace("2322", "0")
                        .replace("json_stderr = false", "json_stderr = true"))
     ask = root / "ask"
     ask.write_bytes(b"#!/bin/sh\necho fixture\n")
     ask.chmod(0o700)
     client = "C:/Program Files/Git/usr/bin/ssh.exe" if os.name == "nt" else "ssh"
     env = dict(os.environ, SSH_ASKPASS=ask.as_posix(), SSH_ASKPASS_REQUIRE="force", DISPLAY=":0")
-    with subprocess.Popen([sys.argv[1], sys.argv[2], profile], stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, text=True) as bridge:
+    with tempfile.TemporaryFile(mode="w+") as audit, subprocess.Popen([sys.argv[1], sys.argv[2], profile], stdout=subprocess.PIPE,
+                          stderr=audit, text=True) as bridge:
         try:
             port = int(bridge.stdout.readline())
             assert port > 1024 and port not in (2222, 22022)
@@ -43,7 +45,12 @@ with tempfile.TemporaryDirectory() as folder:
         finally:
             bridge.terminate()
             bridge.wait(timeout=5)
-            events = bridge.stderr.read()
+            audit.seek(0)
+            events = audit.read()
             assert "fixture" not in events
+            rows = [json.loads(line) for line in events.splitlines()]
+            assert all(r["protocol"] == "ssh" for r in rows)
+            assert {r["session"] for r in rows if r["eventid"] == "cowrie.session.closed"} == {
+                r["session"] for r in rows if r["eventid"] == "cowrie.login.success"}
             assert "cowrie.session.closed" in events
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events

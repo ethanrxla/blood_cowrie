@@ -1,13 +1,42 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-// Stdio has one session per process. Never take command text or reply data.
 @derive(std.Json)
-priv struct LocalEvent { eventid: str, sequence: u64, status: u8 }
+priv struct LocalEvent {
+    eventid: str
+    sequence: u64
+    status: u8
+    session: str
+    timestamp: str
+    protocol: str
+}
 
 priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
-    needs { std.sys.Stdio } {
+    needs { std.sys.Stdio, std.sys.Clock } {
     if policy.json_stderr {
-        std.sys.Stdio.eprintln(std.json.encode(LocalEvent { eventid: eventid.clone(), sequence, status }))
+        let stamp = std.time.Timestamp { ns: std.time.wall_ns() }
+        let event = LocalEvent { eventid: eventid.clone(), sequence, status,
+            session: policy.session.clone(), timestamp: std.time.format_rfc3339(stamp),
+            protocol: policy.protocol.clone() }
+        std.sys.Stdio.eprintln(std.json.encode(event))
     }
+}
+
+// Cowrie UML <iLiiLL>. Only post-authentication terminal output is eligible.
+priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if policy.tty_dir.is_empty() { return }
+    let stamp = std.time.wall_ns().to_u64()
+    let data = std.bytes.Bytes.new()
+    data.push_u32_le(op)
+    data.push_u32_le(0)
+    data.push_u32_le(text.len().to_u32())
+    data.push_u32_le(if op == 3 { 2 } else { 0 })
+    data.push_u32_le((stamp / 1000000000).to_u32())
+    data.push_u32_le(((stamp / 1000) % 1000000).to_u32())
+    data.push_str_range(text, 0, text.len())
+    let path = "${policy.tty_dir}/${policy.session}.tty"
+    let fd = std.sys.Fs.open(path, .Append) ?? { std.sys.Stdio.eprintln("tty open failed"); return }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    std.sys.Fs.write_all(fd, data.view_of()) ?? std.sys.Stdio.eprintln("tty write failed")
 }

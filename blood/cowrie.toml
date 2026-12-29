@@ -3,8 +3,9 @@
 line_bytes = 4096
 [output]
 json_stderr = false
+tty_dir = ""
 
-# Reserved integration settings (inactive).
+# Listeners require explicit opt-in and a readable lab userdb.
 [honeypot]
 hostname = "svr04"
 auth_class = "UserDB"
