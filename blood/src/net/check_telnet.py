@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run from blood/ with the worker path."""
 from pathlib import Path
+import json
 import socket
 import subprocess
 import sys
@@ -22,12 +23,13 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
         assert subprocess.run([sys.argv[1], "--config", "cowrie.toml", mode], timeout=3).returncode == 2
     profile.write_text(sample.replace("etc/userdb.txt", db.as_posix())
                        .replace("[telnet]\nenabled = false", "[telnet]\nenabled = true")
+                       .replace("json_stderr = false", "json_stderr = true")
                        .replace('backend = "disabled"', 'backend = "ollama"')
                        .replace('model = ""', 'model = "fixture"')
                        .replace('port = 11434', f'port = {model.server_port}')
                        .replace('tty_dir = ""', f'tty_dir = "{root.as_posix()}"')
                        .replace("port = 2323", "port = 0").replace("idle_timeout = 180", "idle_timeout = 1"))
-    with subprocess.Popen([sys.argv[1], "--config", profile, "--telnet"], stdout=subprocess.PIPE) as server:
+    with tempfile.TemporaryFile(mode="w+") as audit, subprocess.Popen([sys.argv[1], "--config", profile, "--telnet"], stdout=subprocess.PIPE, stderr=audit) as server:
         try:
             port = int(server.stdout.readline())
             for password in (b"wrong", b"fixture", b"fixture"):
@@ -43,6 +45,13 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                         assert b"Login incorrect" in data and b"/home" not in data, data
                     else:
                         assert b"/home/guest\r\n" in data, data
+            with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+                assert sock.recv(100) == b"login: "
+                sock.sendall(bytes([255, 251, 31]))
+                assert sock.makefile("rb").read(3) == bytes([255, 253, 31])
+                sock.sendall(bytes([255, 250, 31, 0, 120, 0, 35, 255, 240]))
+                sock.sendall(bytes([255, 250, 31, 1, 255, 240]))
+                assert sock.recv(1) == b""
             assert not model.seen
             with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
                 def until(marker):
@@ -82,4 +91,10 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
         finally:
             server.terminate()
             server.wait(timeout=5)
+        audit.seek(0)
+        rows = [json.loads(row) for row in audit]
+        assert any(e["eventid"] == "cowrie.telnet.option" and e["command"] == "WILL"
+                   and e["option_name"] == "NAWS" and e["option_byte"] == 31 for e in rows)
+        assert any(e["eventid"] == "cowrie.client.size" and (e["width"], e["height"]) == (120, 35) for e in rows)
+        assert any(e["eventid"] == "cowrie.telnet.error" for e in rows)
 print("Telnet login, negotiation, command, idle timeout, reconnect, streaming, fallback and playback passed")

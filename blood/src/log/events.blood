@@ -9,6 +9,9 @@ priv struct LocalEvent {
     session: str
     timestamp: str
     protocol: str
+    option_name: str = ""
+    option_byte: u8 = 0
+    command: str = ""
     width: u32 = 0
     height: u32 = 0
     version: str = ""
@@ -36,7 +39,8 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration,
             src_ip: if policy.protocol == "stdio" { "" } else { policy.peer.clone() },
             dst_ip: if policy.protocol == "stdio" { "" } else { "127.0.0.1" },
-            width: policy.width, height: policy.height, version: policy.version.clone(),
+            option_name: policy.option_name.clone(), option_byte: policy.option_byte,
+            command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
             src_port: policy.peer_port, dst_port: policy.local_port }
         let encoded = std.json.encode(event)

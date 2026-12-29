@@ -28,7 +28,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert [f["status"] for f in frames if f["kind"] == "end"] == [0, 2, 0, 2], frames
     events = [json.loads(row) for row in result.stderr.splitlines()]
     assert all(set(e) == {"eventid", "sequence", "status", "protocol", "timestamp", "session",
-                          "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch"} for e in events)
+                          "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch",
+                          "command", "option_byte", "option_name"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
     assert events[0]["eventid"] == "cowrie.session.connect"

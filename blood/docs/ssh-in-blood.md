@@ -18,7 +18,10 @@ only the intended transport and choose port 0 to allocate an ephemeral port.
   Never reuse a production host key. ssh.ssh_version sets the identification
   line and defaults to SSH-2.0-BloodCowrie.
 * Telnet runs as `WORKER --config PROFILE --telnet`. It prints its port too.
-  It serves one client at a time. Do not expose plaintext Telnet externally.
+  It serves one client at a time. Negotiation emits cowrie.telnet.option
+  with command, option_name and option_byte. NAWS reports width and height
+  through cowrie.client.size. Invalid or oversized subnegotiation frames
+  emit cowrie.telnet.error and end the connection. Do not expose plaintext Telnet externally.
 * Stdio runs as `WORKER --config PROFILE --frames`. Omit --frames for plain text.
 
 Run these fixtures from blood/ with absolute executable paths. They create
