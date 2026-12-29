@@ -17,6 +17,12 @@ priv struct Terminal {
     cr: bool = false
     line: Vec<u8> = []
     editing: bool = false
+    history: Vec<str> = []
+    head: u64 = 0
+    depth: u64 = 0
+    draft: Vec<u8> = []
+    suffix: Vec<u8> = []
+    redraw: bool = false
     escape: u8 = 0
     right: Vec<u8> = [] // reversed suffix, nearest byte last
 }
@@ -43,6 +49,50 @@ priv fn cursor_right(mut t: Terminal, remove: bool) {
     }
 }
 
+// Post-login only. Leading whitespace opts out of recall.
+priv fn remember_line(mut t: Terminal, line: str) {
+    t.depth = 0
+    t.draft.clear()
+    t.suffix.clear()
+    if line.is_empty() || line.len() > 512 || line.byte(0) <= 32 { return }
+    if !t.history.is_empty() && t.history[(t.head+31)%32] == line { return }
+    if t.history.len() < 32 { t.history.push(line.clone()) }
+    else { t.history[t.head] = line.clone() }
+    t.head = (t.head+1)%32
+}
+
+priv fn recall_line(mut t: Terminal, older: bool) {
+    if older {
+        if t.depth == t.history.len() { return }
+        if t.depth == 0 {
+            t.draft = t.line.clone()
+            t.suffix = t.right.clone()
+        }
+        t.depth += 1
+    } else {
+        if t.depth == 0 { return }
+        t.depth -= 1
+    }
+    if t.depth == 0 {
+        t.line = t.draft.clone()
+        t.right = t.suffix.clone()
+    } else {
+        let line = t.history[(t.head+32-t.depth)%32]
+        t.line.clear()
+        t.right.clear()
+        for i in 0..line.len() { t.line.push(line.byte(i)) }
+    }
+    t.redraw = true
+}
+
+priv fn redraw_line(t: Terminal) -> str {
+    let tail: Vec<u8> = []
+    for i in 0..t.right.len() { tail.push(t.right[t.right.len()-1-i]) }
+    let left = safe_text(t.line.to_str() ?? "")
+    let right = safe_text(tail.to_str() ?? "")
+    "\r\x1b[2K$ $left\x1b7$right\x1b8"
+}
+
 // Consume cursor keys only in the post-login command editor. CSI state
 // survives packet boundaries and Telnet option negotiation.
 priv fn cursor_key(mut t: Terminal, byte: u8) -> bool {
@@ -61,8 +111,10 @@ priv fn cursor_key(mut t: Terminal, byte: u8) -> bool {
         }
         if state == 3 && byte == '~' { cursor_right(mut t, true); return true }
         if state != 2 { return true }
-        key = match byte { 'D' => 2, 'C' => 6, 'H' => 1, 'F' => 5, _ => return true, }
+        key = match byte { 'A' => 16, 'B' => 14, 'D' => 2, 'C' => 6, 'H' => 1, 'F' => 5, _ => return true, }
     }
+    if key == 16 || key == 14 { recall_line(mut t, key == 16); return true }
+    if key == 12 { t.redraw = true; return true }
     if key == 2 || key == 1 {
         while !t.line.is_empty() {
             let b = t.line.pop() ?? return true
@@ -108,7 +160,7 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
         while !t.right.is_empty() { cursor_right(mut t, false) }
         return 1
     }
-    if byte == 3 { t.escape = 0; t.line.clear(); t.right.clear(); return 6 }
+    if byte == 3 { t.depth = 0; t.draft.clear(); t.suffix.clear(); t.escape = 0; t.line.clear(); t.right.clear(); return 6 }
     if t.editing && cursor_key(mut t, byte) { return 0 }
     if byte == 21 { t.line.clear(); return 0 }
     if byte == 23 {
@@ -177,6 +229,10 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
         for i in 0..n {
             let limit = if phase == 0 { 128u64 } else if phase == 1 { 512u64 } else { policy.line_bytes }
             let action = telnet_byte(mut t, buf.view_of()[i], limit)
+            if t.redraw {
+                t.redraw = false
+                if !telnet_send(fd, redraw_line(t)) { return }
+            }
             if action == 0 { continue }
             if action == 2 { return }
             if action == 6 {
@@ -223,6 +279,7 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 t.editing = true
                 phase = 2
             } else {
+                remember_line(mut t, line)
                 seq += 1
                 record_local(policy, "cowrie.command.input", seq, 0)
                 let more = provide { TelnetOutput(fd, policy) } {
@@ -307,4 +364,17 @@ test "cursor edits count the suffix against the limit and cancel both halves" {
     assert telnet_byte(mut t, 99, 2) == 2
     assert telnet_byte(mut t, 3, 2) == 6
     assert t.line.is_empty() && t.right.is_empty()
+}
+
+test "command history wraps, suppresses duplicates and restores a split draft" {
+    let t = Terminal { editing: true }
+    for i in 0..35 { remember_line(mut t, "cmd$i") }
+    remember_line(mut t, "cmd34")
+    remember_line(mut t, " private")
+    t.line.push(97)
+    t.right.push(98)
+    for i in 0..33 { recall_line(mut t, true) }
+    assert t.line.to_str()? == "cmd3"
+    for i in 0..32 { recall_line(mut t, false) }
+    assert t.line.to_str()? == "a" && t.right.to_str()? == "b"
 }

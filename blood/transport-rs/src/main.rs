@@ -18,6 +18,7 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 struct Engine {
     cap: usize,
+    line_bytes: usize,
     seconds: u64,
     peer: std::net::SocketAddr,
     local_port: u16,
@@ -55,6 +56,9 @@ struct Bridge {
     channel: Option<ChannelId>,
     pending: Vec<u8>,
     right: Vec<u8>, // reversed suffix of the PTY input line
+    history: std::collections::VecDeque<Vec<u8>>,
+    depth: usize,
+    draft: (Vec<u8>, Vec<u8>),
     escape: u8,
     cr: bool,
     pty: bool,
@@ -87,6 +91,68 @@ impl Bridge {
                 break;
             }
         }
+    }
+
+    fn remember(&mut self) {
+        self.depth = 0;
+        self.draft = Default::default();
+        if self.pending.len() > 512
+            || self.pending.first().is_none_or(|b| *b <= 32)
+            || self.history.back() == Some(&self.pending)
+            || std::str::from_utf8(&self.pending).is_err()
+        {
+            return;
+        }
+        if self.history.len() == 32 {
+            self.history.pop_front();
+        }
+        self.history.push_back(self.pending.clone());
+    }
+
+    fn recall(&mut self, older: bool) -> bool {
+        if older {
+            if self.depth == self.history.len() {
+                return false;
+            }
+            if self.depth == 0 {
+                self.draft = (self.pending.clone(), self.right.clone());
+            }
+            self.depth += 1;
+        } else {
+            if self.depth == 0 {
+                return false;
+            }
+            self.depth -= 1;
+        }
+        if self.depth == 0 {
+            (self.pending, self.right) = std::mem::take(&mut self.draft);
+        } else {
+            self.pending
+                .clone_from(&self.history[self.history.len() - self.depth]);
+            self.right.clear();
+        }
+        true
+    }
+
+    // Editor output stays on this PTY and bypasses the playback pipe.
+    fn redraw(&self, id: ChannelId, s: &mut Session) -> Result<()> {
+        let visible = |line: &[u8]| {
+            String::from_utf8_lossy(line)
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect::<String>()
+        };
+        let tail: Vec<_> = self.right.iter().rev().copied().collect();
+        s.data(
+            id,
+            format!(
+                "\r\x1b[2K$ {}\x1b7{}\x1b8",
+                visible(&self.pending),
+                visible(&tail)
+            )
+            .into_bytes(),
+        )?;
+        Ok(())
     }
 
     fn cursor_key(&mut self, b: u8) -> bool {
@@ -401,7 +467,11 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn exec_request(&mut self, id: ChannelId, data: &[u8], s: &mut Session) -> Result<()> {
-        if data == [3] || data.len() > 4096 || data.contains(&10) || data.contains(&13) {
+        if data == [3]
+            || data.len() > self.engine.line_bytes
+            || data.contains(&10)
+            || data.contains(&13)
+        {
             s.channel_failure(id)?;
             return Ok(());
         }
@@ -451,6 +521,8 @@ impl server::Handler for Bridge {
                     self.pending.clear();
                     self.right.clear();
                     self.escape = 0;
+                    self.depth = 0;
+                    self.draft = Default::default();
                     self.last_status = 130;
                     // The worker consumes this control record without dispatching a command.
                     let stdin = self
@@ -461,6 +533,18 @@ impl server::Handler for Bridge {
                     stdin.write_all(b"\x03\n").await?;
                     terminal_data(s, id, &mut self.events, self.engine.playback, "^C\r\n$ ")
                         .await?;
+                }
+                12 if self.pty && self.escape == 0 => self.redraw(id, s)?,
+                16 | 14 if self.pty && self.escape == 0 => {
+                    if self.recall(b == 16) {
+                        self.redraw(id, s)?;
+                    }
+                }
+                b'A' | b'B' if self.pty && self.escape == 2 => {
+                    self.escape = 0;
+                    if self.recall(b == b'A') {
+                        self.redraw(id, s)?;
+                    }
                 }
                 _ if self.pty && !matches!(b, 10 | 13) && self.cursor_key(b) => continue,
                 21 if self.pty => self.pending.clear(),
@@ -495,6 +579,7 @@ impl server::Handler for Bridge {
                     self.escape = 0;
                     self.pending.extend(self.right.drain(..).rev());
                     if self.pty {
+                        self.remember();
                         terminal_data(s, id, &mut self.events, self.engine.playback, "\r\n")
                             .await?;
                     }
@@ -502,7 +587,9 @@ impl server::Handler for Bridge {
                         break;
                     }
                 }
-                _ if self.pending.len() + self.right.len() < 4096 => self.pending.push(b),
+                _ if self.pending.len() + self.right.len() < self.engine.line_bytes => {
+                    self.pending.push(b)
+                }
                 _ => return Err("line limit".into()),
             }
         }
@@ -531,6 +618,7 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let engine = Arc::new(Engine {
         cap: 0,
+        line_bytes: 0,
         seconds: 0,
         peer: ([127, 0, 0, 1], 0).into(),
         local_port: 0,
@@ -559,6 +647,7 @@ async fn main() -> Result<()> {
         total @ 1..=256,
         per_ip @ 1..=256,
         playback @ 0..=1,
+        line_bytes @ 1..=4096,
     ] = values[..]
     else {
         return Err("invalid SSH settings".into());
@@ -599,6 +688,7 @@ async fn main() -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let connection = Arc::new(Engine {
             cap: cap as usize,
+            line_bytes: line_bytes as usize,
             seconds,
             peer,
             local_port: socket.local_addr()?.port(),
@@ -630,6 +720,9 @@ async fn main() -> Result<()> {
             worker: None,
             pending: vec![],
             right: vec![],
+            history: Default::default(),
+            depth: 0,
+            draft: Default::default(),
             escape: 0,
             cr: false,
             pty: false,

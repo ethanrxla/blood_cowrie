@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                        .replace("enabled = false", "enabled = true", 1).replace("2322", "0")
                        .replace('backend = "disabled"', 'backend = "ollama"')
                        .replace('model = ""', 'model = "fixture"')
+                       .replace("line_bytes = 4096", "line_bytes = 64")
                        .replace("port = 11434", f"port = {model.server_port}")
                        .replace("json_stderr = false", "json_stderr = true"))
     ask = root / "ask"
@@ -88,6 +89,12 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     assert negotiated.returncode == 0 and negotiated.stdout == b"/home/guest\n", negotiated
                     tested.append(algorithm)
                     print("Negotiated", algorithm)
+            exact = ssh("password", "guest@127.0.0.1", "echo " + "a"*59)
+            assert exact.returncode == 0 and exact.stdout == b"a"*59 + b"\n", exact
+            over = ssh("password", "guest@127.0.0.1", "echo " + "b"*60)
+            assert over.returncode != 0 and not over.stdout, over
+            over = ssh("password", "-tt", "guest@127.0.0.1", payload=b"x"*64+b"\x01y\x15pwd\r\x04")
+            assert over.returncode != 0 and b"/home/guest" not in over.stdout, over
             elapsed = []
             for method in ["password"] * 5 + ["keyboard-interactive"]:
                 start = time.perf_counter()
@@ -96,6 +103,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
             result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15\x17wrong\xce\xb1 \t\x17whoam\xce\xb1\x7fi\x1b[H\x1b[C\xce\xb1\x1b[D\x1b[3~\x1b[F\x02\x04i\rexit\r")
             assert b"^C\r\n$ " in result.stdout and b"guest\r\n" in result.stdout, result
+            edited = ssh("password", "-tt", "guest@127.0.0.1",
+                         payload=b"\x10pwd\rwhami\x01\x06\x06\x1b[A\x1b[Bo\x0c\r\x10\r\x04")
+            assert edited.returncode == 0, edited
+            assert edited.stdout.count(b"\x1b[2K") == 4, edited
+            assert b"\r\x1b[2K$ pwd\x1b7\x1b8" in edited.stdout
+            assert b"\r\x1b[2K$ wh\x1b7ami\x1b8" in edited.stdout
+            assert b"\r\x1b[2K$ who\x1b7ami\x1b8" in edited.stdout
+            assert edited.stdout.count(b"\r\nguest\r\n") == 2, edited
             for payload, status in [(b"\x04", 0), (b"false\r\x04", 1), (b"discard\x03\x04", 130)]:
                 closed = ssh("password", "-tt", "guest@127.0.0.1", payload=payload)
                 assert closed.returncode == status, closed
@@ -190,6 +205,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                         output.extend(raw[24:24+size])
                     raw = raw[24+size:]
                 assert ops[0] == 1 and ops[-1] == 2
+                assert b"\x1b[2K" not in output and b"whoami" not in output
                 recordings.append(bytes(output))
             assert b"/home/guest\n" in recordings
             assert "\u03b1b\n".encode() in recordings

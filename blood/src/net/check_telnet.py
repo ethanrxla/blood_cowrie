@@ -72,6 +72,20 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 sock.sendall(b"\xb1\x7fd\x01\x1b[")
                 sock.sendall(b"C\xce\xb1\x1b[D\x1b[3~\x05\x02\x04d\r\n")
                 assert until(b"$ ") == b"/home/guest\r\n$ "
+                # Recall pwd, restore a draft with a suffix and redraw before submission.
+                sock.sendall(b"whami\x01\x06\x06\x1b[")
+                sock.sendall(b"A")
+                assert until(b"\x1b8") == b"\r\x1b[2K$ pwd\x1b7\x1b8"
+                sock.sendall(b"\x1b[B")
+                assert until(b"\x1b8") == b"\r\x1b[2K$ wh\x1b7ami\x1b8"
+                sock.sendall(b"o\x0c")
+                assert until(b"\x1b8") == b"\r\x1b[2K$ who\x1b7ami\x1b8"
+                sock.sendall(b"\r\n")
+                assert until(b"$ ") == b"guest\r\n$ "
+                sock.sendall(b"\x10")
+                assert until(b"\x1b8") == b"\r\x1b[2K$ whoami\x1b7\x1b8"
+                sock.sendall(b"\x03")
+                assert until(b"$ ") == b"^C\r\n$ "
                 assert not model.seen
                 sock.sendall(b"fixture-command\r\n")
                 first = until("\u03b1".encode())
@@ -96,6 +110,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     if op == 3 and direction == 2:
                         output.extend(raw[24:24+size])
                     raw = raw[24+size:]
+            assert b"\x1b[2K" not in output and b"whoami" not in output
             assert "\u03b1b\r\n".encode() in output and b"fixture" not in output
         finally:
             server.terminate()

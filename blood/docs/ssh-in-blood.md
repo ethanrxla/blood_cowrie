@@ -44,7 +44,7 @@ COWRIE_LOCAL_PORT come from the accepted socket. Diagnostics and optional JSON g
 
 | Mode | Input and result |
 | --- | --- |
-| --ssh-settings | Prints port, auth and idle seconds, upload bytes and seconds, total and per-IP limits and the playback flag. Two more lines give identification and host key path. A zero byte cap disables uploads. |
+| --ssh-settings | Prints port, auth and idle seconds, upload bytes and seconds, total and per-IP limits, playback flag and command byte limit. Two more lines give identification and host key path. A zero byte cap disables uploads. |
 | --transport-events | One pipe per connection. S denotes session start. A carries a JSON array of six comma-separated client name-lists, M the malformed KEXINIT body length and U an unexpected pre-negotiation message number. Each ends with LF. D and E carry LF-terminated JSON for refused forwarding and environment requests. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. Malformed or truncated frames finalize playback and close the session with status 1. |
 | --auth | One JSON object with user and password via stdin, bounded to 4096 bytes. Exit 0 accepts, 1 rejects, 2 signals bad input or config. |
 | --frames | One LF-delimited command per line. JSON data frames carry text. The final end frame carries status, stop, source and timing. |
@@ -57,8 +57,8 @@ The reader accepts one key/value per line, whole-line comments and simple quoted
 strings. The profile is limited to 16 KiB after reading. General TOML syntax is
 unsupported. Unknown fields in some sections are ignored.
 
-* limits.line_bytes sets the command ceiling from 1 through 4096. SSH additionally
-  limits incoming lines to 4096. ssh and telnet split listen_endpoints into
+* limits.line_bytes sets the command ceiling from 1 through 4096. The bridge enforces
+  the configured ceiling on exec requests and shell input before dispatch. ssh and telnet split listen_endpoints into
   address and port. Only localhost with port 0 or 2322 (SSH) or 2323 (Telnet)
   is accepted. SSH allows one channel per connection. limits.max_connections
   and limits.per_ip default to 16 total and 4 per address and accept 1 to 256. authentication_timeout and idle_timeout are seconds. SSH also has
@@ -127,8 +127,11 @@ unsupported. Unknown fields in some sections are ignored.
   Ctrl-W erases trailing spaces and tabs plus the preceding word, and
   backspace removes one UTF-8 scalar. SSH PTY and post-login Telnet support
   Left/Right, Home/End, Ctrl-B/F, Ctrl-A/E, Delete and Ctrl-D at the cursor.
-  The pending suffix counts toward the line limit. The server does not
-  redraw the edited line or provide history. Ctrl-D on an empty SSH line
+  The pending suffix counts toward the line limit. Up/Down and Ctrl-P/N recall
+  up to 32 post-login commands of at most 512 bytes, skipping consecutive
+  duplicates and lines beginning with whitespace. Returning to the draft
+  restores the cursor. Recall and Ctrl-L redraw the line for the connected
+  client only. Editor redraws bypass playback. History lasts one session. Ctrl-D on an empty SSH line
   returns the most recent status to the client. Running commands are synchronous.
   Forwarding is always refused. Its event separates claimed orig_ip and
   orig_port from the socket peer. The requested destination is never resolved.
