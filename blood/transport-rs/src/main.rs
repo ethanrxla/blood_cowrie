@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use russh::{
+    Channel, ChannelId, Pty,
+    server::{self, Auth, Msg, Session},
+};
+use std::{process::Stdio, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout, Command},
+    sync::{Semaphore, oneshot},
+    time::timeout,
+};
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Error>;
+
+struct Engine {
+    exe: String,
+    profile: String,
+}
+impl Engine {
+    fn spawn(&self, mode: &str) -> Result<Child> {
+        Ok(Command::new(&self.exe)
+            .args(["--config", &self.profile, mode])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?)
+    }
+}
+struct Worker {
+    child: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+struct Bridge {
+    engine: Arc<Engine>,
+    ready: Option<oneshot::Sender<()>>,
+    worker: Option<Worker>,
+    channel: Option<ChannelId>,
+    pending: Vec<u8>,
+    cr: bool,
+    pty: bool,
+}
+impl Bridge {
+    async fn login(&mut self, user: &str, password: &str) -> Result<Auth> {
+        if user.len() > 128 || password.len() > 512 {
+            return Ok(Auth::reject());
+        }
+        let mut proc = self.engine.spawn("--auth")?;
+        let input = serde_json::to_vec(&serde_json::json!({"user":user,"password":password}))?;
+        proc.stdin.take().unwrap().write_all(&input).await?;
+        if proc.wait().await?.success() {
+            if let Some(tx) = self.ready.take() {
+                let _ = tx.send(());
+            }
+            return Ok(Auth::Accept);
+        }
+        Ok(Auth::reject())
+    }
+    fn start(&mut self, id: ChannelId, s: &mut Session) -> Result<bool> {
+        if self.worker.is_some() || self.channel != Some(id) {
+            s.channel_failure(id)?;
+            return Ok(false);
+        }
+        let mut child = self.engine.spawn("--frames")?;
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        self.worker = Some(Worker { child, lines });
+        s.channel_success(id)?;
+        Ok(true)
+    }
+    async fn line(&mut self, id: ChannelId, s: &mut Session, exec: bool) -> Result<bool> {
+        let w = self.worker.as_mut().ok_or("no worker")?;
+        self.pending.push(b'\n');
+        w.child
+            .stdin
+            .as_mut()
+            .ok_or("closed worker")?
+            .write_all(&self.pending)
+            .await?;
+        self.pending.clear();
+        while let Some(row) = w.lines.next_line().await? {
+            let frame: serde_json::Value = serde_json::from_str(&row)?;
+            match frame["kind"].as_str() {
+                Some("data") => {
+                    let text = frame["text"].as_str().ok_or("bad data")?;
+                    s.data(
+                        id,
+                        if self.pty {
+                            text.replace('\n', "\r\n")
+                        } else {
+                            text.to_owned()
+                        }
+                        .into_bytes(),
+                    )?;
+                }
+                Some("end") => {
+                    if exec || frame["stop"] == true {
+                        // EOF lets Blood emit its close record before kill_on_drop.
+                        drop(w.child.stdin.take());
+                        timeout(Duration::from_secs(2), w.child.wait()).await??;
+                        s.exit_status_request(
+                            id,
+                            frame["status"].as_u64().ok_or("bad status")?.try_into()?,
+                        )?;
+                        s.eof(id)?;
+                        s.close(id)?;
+                        return Ok(false);
+                    }
+                    s.data(id, b"$ ".to_vec())?;
+                    return Ok(true);
+                }
+                _ => return Err("invalid worker frame".into()),
+            }
+        }
+        Err("worker stopped".into())
+    }
+}
+impl server::Handler for Bridge {
+    type Error = Error;
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth> {
+        self.login(user, password).await
+    }
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth> {
+        let Some(mut answers) = response else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Password: ".into(), false)].into(),
+            });
+        };
+        let Some(answer) = answers.next() else {
+            return Ok(Auth::reject());
+        };
+        if answers.next().is_some() {
+            return Ok(Auth::reject());
+        }
+        self.login(user, std::str::from_utf8(&answer)?).await
+    }
+    async fn channel_open_session(
+        &mut self,
+        c: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<()> {
+        if self.channel.is_none() {
+            self.channel = Some(c.id());
+            reply.accept().await;
+        }
+        Ok(())
+    }
+    async fn pty_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        s: &mut Session,
+    ) -> Result<()> {
+        self.pty = true;
+        s.channel_success(id)?;
+        Ok(())
+    }
+    async fn window_change_request(
+        &mut self,
+        id: ChannelId,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        s: &mut Session,
+    ) -> Result<()> {
+        s.channel_success(id)?;
+        Ok(())
+    }
+    async fn env_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        _: &str,
+        s: &mut Session,
+    ) -> Result<()> {
+        s.channel_success(id)?;
+        Ok(())
+    }
+    async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        if self.start(id, s)? {
+            s.data(id, b"$ ".to_vec())?;
+        }
+        Ok(())
+    }
+    async fn exec_request(&mut self, id: ChannelId, data: &[u8], s: &mut Session) -> Result<()> {
+        if data.len() > 4096 || data.contains(&10) || data.contains(&13) {
+            s.channel_failure(id)?;
+            return Ok(());
+        }
+        if self.start(id, s)? {
+            self.pending.extend_from_slice(data);
+            self.line(id, s, true).await?;
+        }
+        Ok(())
+    }
+    async fn data(&mut self, id: ChannelId, data: &[u8], s: &mut Session) -> Result<()> {
+        if self.channel != Some(id) || self.worker.is_none() {
+            return Err("unexpected data".into());
+        }
+        for &b in data {
+            let skip = self.cr && b == 10;
+            self.cr = b == 13;
+            if skip {
+                continue;
+            }
+            match b {
+                4 => {
+                    s.eof(id)?;
+                    s.close(id)?;
+                    break;
+                }
+                8 | 127 => {
+                    self.pending.pop();
+                }
+                10 | 13 => {
+                    if self.pty {
+                        s.data(id, b"\r\n".to_vec())?;
+                    }
+                    if !self.line(id, s, false).await? {
+                        break;
+                    }
+                }
+                _ if self.pending.len() < 4096 => self.pending.push(b),
+                _ => return Err("line limit".into()),
+            }
+        }
+        Ok(())
+    }
+    async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        s.close(id)?;
+        Ok(())
+    }
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let engine = Arc::new(Engine {
+        exe: args.next().ok_or("expected worker path")?,
+        profile: args.next().ok_or("expected config path")?,
+    });
+    let mut config = server::Config::default();
+    config.keys.push(russh::keys::PrivateKey::random(
+        &mut rand::rng(),
+        russh::keys::Algorithm::Ed25519,
+    )?);
+    config.inactivity_timeout = Some(Duration::from_secs(180));
+    let config = Arc::new(config);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    println!("{}", listener.local_addr()?.port());
+    let slots = Arc::new(Semaphore::new(4));
+    loop {
+        let (socket, _) = listener.accept().await?;
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let (tx, rx) = oneshot::channel();
+        let handler = Bridge {
+            engine: engine.clone(),
+            ready: Some(tx),
+            channel: None,
+            worker: None,
+            pending: vec![],
+            cr: false,
+            pty: false,
+        };
+        let cfg = config.clone();
+        tokio::spawn(async move {
+            let _permit = slot;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+            let Ok(Ok((_handle, session))) =
+                tokio::time::timeout_at(deadline, server::start_stream(cfg, socket, handler)).await
+            else {
+                return;
+            };
+            tokio::pin!(session);
+            tokio::select! {
+            _=&mut session=>{},
+            Ok(Ok(()))=tokio::time::timeout_at(deadline,rx)=>{let _=timeout(Duration::from_secs(3600),session).await;},
+            _=tokio::time::sleep_until(deadline)=>{}
+            }
+        });
+    }
+}

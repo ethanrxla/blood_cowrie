@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-@derive(Copy)
 priv struct LocalPolicy {
+    userdb: str = ""
     line_bytes: u64 = LINE_LIMIT
     json_stderr: bool = false
 }
@@ -47,6 +47,13 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                 if value != "true" && value != "false" { return .None }
                 policy.json_stderr = value == "true"
                 output = true
+            }
+            "[honeypot]" => {
+                if key == "userdb" {
+                    if !policy.userdb.is_empty() || value.len() < 3 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.userdb = portion(value, 1, value.len()-1)
+                }
+                if key == "auth_class" && value != "\"UserDB\"" { return .None }
             }
             "" => return .None,
             _ => if key == "enabled" && value != "false" { return .None },

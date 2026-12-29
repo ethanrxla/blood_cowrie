@@ -106,6 +106,7 @@ pub fn main() -> u8 {
             policy = local_policy(text) ?? return 2
             args = args.slice(2, args.len())
         }
+        if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }
         let .Some(cfg) = options(args) else {
             std.sys.Stdio.eprintln("usage: cowrie [--config FILE] [--frames] [--ollama MODEL] [--port LOCAL_PORT]")
             return 2

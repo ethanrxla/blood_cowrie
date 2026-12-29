@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""Run from blood/ with bridge and worker paths. Uses only a temporary lab profile."""
+from pathlib import Path
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    profile = root / "profile.toml"
+    db = root / "userdb.txt"
+    db.write_text("guest:x:fixture\n")
+    profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+                       .replace("json_stderr = false", "json_stderr = true"))
+    ask = root / "ask"
+    ask.write_bytes(b"#!/bin/sh\necho fixture\n")
+    ask.chmod(0o700)
+    client = "C:/Program Files/Git/usr/bin/ssh.exe" if os.name == "nt" else "ssh"
+    env = dict(os.environ, SSH_ASKPASS=ask.as_posix(), SSH_ASKPASS_REQUIRE="force", DISPLAY=":0")
+    with subprocess.Popen([sys.argv[1], sys.argv[2], profile], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as bridge:
+        try:
+            port = int(bridge.stdout.readline())
+            assert port > 1024 and port not in (2222, 22022)
+            def ssh(method, *args, payload=b""):
+                return subprocess.run([client, "-F", "/dev/null", "-p", str(port),
+                    "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+(root/"hosts").as_posix(),
+                    "-o", "NumberOfPasswordPrompts=1", "-o", "PreferredAuthentications="+method,
+                    *args], input=payload, capture_output=True, env=env, timeout=12)
+            assert ssh("password", "other@127.0.0.1", "pwd").returncode == 255
+            elapsed = []
+            for method in ["password"] * 5 + ["keyboard-interactive"]:
+                start = time.perf_counter()
+                result = ssh(method, "guest@127.0.0.1", "pwd")
+                elapsed.append((time.perf_counter()-start)*1000)
+                assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
+            result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoami\rexit\r")
+            assert b"guest\r\n" in result.stdout, result
+            print("password SSH process through pwd median ms", statistics.median(elapsed[:5]))
+        finally:
+            bridge.terminate()
+            bridge.wait(timeout=5)
+            events = bridge.stderr.read()
+            assert "fixture" not in events
+            assert "cowrie.session.closed" in events
+        assert "cowrie.login.success" in events and "cowrie.login.failed" in events
