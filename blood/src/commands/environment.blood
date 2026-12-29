@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Only characters from unquoted expansions delimit fields. Literal text
+// adjoining a substitution belongs to its first or last field.
+priv fn split_expansion(word: str, values: Vec<str>, mut words: Vec<str>) -> bool {
+    let field = ""
+    let keep = false
+    let i: u64 = 0
+    while i < word.len() {
+        let start = i
+        while i < word.len() && word.byte(i) != 1 && word.byte(i) != 2 { i += 1 }
+        if i > start { field.push(word[start..i]); keep = true }
+        if i == word.len() { break }
+        let quoted = word.byte(i) == 2
+        let index = word.byte(i+1).to_u64()-1
+        i += 2
+        if index >= values.len() { return false }
+        if quoted { field.push(values[index]); keep = true; continue }
+        for c in values[index].chars() {
+            if c == 32 || c == 9 || c == 10 {
+                if keep {
+                    if words.len() >= 128 { return false }
+                    words.push(field.clone())
+                    field = ""
+                    keep = false
+                }
+            } else {
+                std.text.push_scalar(mut field, c)
+                keep = true
+            }
+        }
+    }
+    if keep { words.push(move field) }
+    words.len() <= 128
+}
+
+priv fn scoped_command(mut s: Session, w: Vec<str>, input: str, start: u64) -> Reply {
+    let i = start
+    if start == 1 && w[i] == "--" { i += 1 }
+    let first = i
+    while i < w.len() && w[i].contains("=") { i += 1 }
+    if i == w.len() && start == 0 { return assign_vars(mut s, w, 0) }
+    let original = s.vars.clone()
+    let assigned = assign_vars(mut s, w.slice(first, i), 0)
+    if assigned.status != 0 { s.vars = move original; return assigned }
+    let r = if i == w.len() { environment(s, ["env"]) }
+        else { builtin(mut s, w.slice(i, w.len()), input) ?? error_reply("${w[i]}: command not found", 127) }
+    s.vars = move original
+    r
+}
+
+priv fn forward_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let cmd = w[0]
+    let i: u64 = 1
+    while i < w.len() {
+        if w[i] == "--" { i += 1; break }
+        if cmd == "setsid" && (w[i] == "-f" || w[i] == "-w" || w[i] == "-c") { i += 1; continue }
+        break
+    }
+    if i == w.len() {
+        if cmd == "nohup" { return usage(cmd, "missing operand") }
+        if cmd == "setsid" { return error_reply("setsid: no command specified", 1) }
+        return Reply {}
+    }
+    let r = builtin(mut s, w.slice(i, w.len()), input) ?? return error_reply("$cmd: failed to run command '${w[i]}': No such file or directory", 127)
+    if cmd == "exec" { r.stop = true }
+    r
+}
+
+test "temporary environment and compound unquoted field splitting" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, r"X=one; X=two printenv X; env X=three printenv X; echo $X")
+    assert a.text == "two\nthree\none\n"
+    let assert .Some(b) = dispatch(mut s, r"X='a b'; printf '<%s>' pre${X}post")
+    assert b.text == "<prea><bpost>"
+    let assert .Some(c) = dispatch(mut s, r"X=; echo ${X-alt} ${X:-fallback} ${X+set}")
+    assert c.text == "fallback set\n"
+}

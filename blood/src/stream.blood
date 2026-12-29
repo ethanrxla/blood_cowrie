@@ -76,7 +76,7 @@ priv fn consume_record(mut d: Decoder) -> Option<str> {
 priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Output) -> bool
     needs { http.Client, std.sys.Stdio, std.sys.Clock } {
     let context = std.text.join(s.context, "\n")
-    let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host lab, user ${s.user.name}, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
+    let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host ${s.fs.host.name}, user ${s.user.name}, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
     let body = Generate { model: config.model.clone(), prompt }
     let req = http.ClientRequest.post("http://127.0.0.1:${config.port}/api/generate")
         .with_json(body)

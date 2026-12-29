@@ -105,7 +105,7 @@ priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply>
             args[0] = "ls"
             vfs_command(mut s.fs, args, stdin)
         }
-        "users" | "logname" => .Some(Reply { text: "guest\n" })
+        "users" | "logname" => .Some(Reply { text: "${s.user.name}\n" })
         "groups" => {
             if w.len() == 1 { return .Some(Reply { text: "${s.user.name} \n" }) }
             let out = ""
@@ -122,7 +122,7 @@ priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply>
             if line[0].len() > LINE_LIMIT { return .Some(error_reply("input limit", 1)) }
             .Some(assign_vars(mut s, ["$key=${line[0]}"], 0))
         }
-        "arch" => .Some(Reply { text: "x86_64\n" })
+        "arch" => .Some(Reply { text: "${s.fs.host.machine}\n" })
         _ => vfs_command(mut s.fs, w, stdin)
     }
 }

@@ -90,7 +90,10 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             .Some(Reply { text })
         }
         "export" => .Some(assign_vars(mut s, words, 1))
-        _ if cmd.contains("=") => .Some(assign_vars(mut s, words, 0))
+        _ if cmd.contains("=") => .Some(scoped_command(mut s, words, input, 0))
+        "env" if n > 1 => .Some(scoped_command(mut s, words, input, 1))
+        "nohup" | "setsid" | "exec" | "builtin" => .Some(forward_command(mut s, words, input))
+        "command" if n > 1 && words[1] != "-v" && words[1] != "-V" => .Some(forward_command(mut s, words, input))
         "exit" | "logout" => {
             let code = if n < 2 { s.status } else {
                 let num = std.num.parse_i64(words[1]) ?? return .Some(Reply { text: "bash: exit: ${words[1]}: numeric argument required\n", stop: true, status: 2 })
@@ -120,16 +123,8 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             .Some(Reply { text: image_command("sudo usage") ?? "" })
         }
         "nano" | "vi" | "vim" => .Some(Reply { text: "E558: Terminal entry not found in terminfo\n" })
-        "hostname" => .Some(Reply { text: if n == 1 { "lab\n" } else { "hostname: you must be root to change the host name\n" } })
-        "uname" => {
-            let value = if n == 1 || words[1] == "-s" { "Linux" }
-                else if words[1] == "-m" { "x86_64" }
-                else if words[1] == "-n" { "lab" }
-                else if words[1] == "-r" { "6.1.0" }
-                else if words[1] == "-a" { "Linux lab 6.1.0 x86_64 GNU/Linux" }
-                else { return .Some(error_reply("uname: unsupported option", 1)) }
-            .Some(Reply { text: "$value\n" })
-        }
+        "hostname" => .Some(Reply { text: if n == 1 || words[1] == "-s" || words[1] == "-f" { "${s.fs.host.name}\n" } else { "hostname: you must be root to change the host name\n" } })
+        "uname" => .Some(uname_command(s.fs.host, words))
         "wget" | "dget" | "curl" | "tftp" if n > 1 => {
             s.pending = download_request(words)
             .Some(error_reply("$cmd: transfer failed", 1))
@@ -164,6 +159,12 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
 
 priv fn assign_vars(mut s: Session, words: Vec<str>, start: u64) -> Reply {
     for i in start..words.len() {
+        if start == 1 && !words[i].contains("=") {
+            let key = words[i]
+            if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
+            for j in 0..key.len() { if !name_byte(key.byte(j)) { return error_reply("invalid assignment", 1) } }
+            continue
+        }
         let pos = std.text.find(words[i], "=") ?? return error_reply("invalid assignment", 1)
         let key = words[i][..pos].clone()
         if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
@@ -190,7 +191,7 @@ priv fn variable(s: Session, key: str) -> str {
         "?" => "${s.status}",
         "HOME" => s.user.home.clone(),
         "USER" | "LOGNAME" => s.user.name.clone(),
-        "HOSTNAME" => "lab",
+        "HOSTNAME" => s.fs.host.name.clone(),
         "PWD" => s.fs.cwd.clone(),
         "OLDPWD" => s.fs.previous.clone(),
         "SHELL" => "/bin/bash",
@@ -208,10 +209,18 @@ priv fn parameter(s: Session, token: str) -> str {
         for _ in value.chars() { count += 1 }
         return "$count"
     }
-    let parts = std.text.splitn(expr, ":-", 2)
-    let value = variable(s, parts[0])
-    if value.is_empty() && parts.len() == 2 { return parts[1].clone() }
-    value
+    for op in [":-", ":+", "-", "+"] {
+        let parts = std.text.splitn(expr, op, 2)
+        if parts.len() != 2 { continue }
+        let value = variable(s, parts[0])
+        let present = !value.is_empty()
+        if !op.starts_with(":") {
+            for v in s.vars { if v.path == parts[0] { present = true } }
+        }
+        if op.ends_with("+") { return if present { parts[1].clone() } else { "" } }
+        return if present { value } else { parts[1].clone() }
+    }
+    variable(s, expr)
 }
 
 // Markers 1 and 2 cannot occur in input. Insert values once, never tokenize as shell code.
@@ -309,8 +318,8 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
                 let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
                 if st.globs.contains(index) {
                     if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
-                } else if w.len() == 2 && w.byte(0) == 1 {
-                    for field in std.text.split_whitespace(value) { words.push(field.clone()) }
+                } else if !values.is_empty() && w.contains("\x01") && !w.contains("=") {
+                    if !split_expansion(w, values, mut words) { return .Some(error_reply("expansion limit", 2)) }
                 } else { words.push(move value) }
                 if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
             }
@@ -320,6 +329,7 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
             let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
+            session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             let read = if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
@@ -330,6 +340,8 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
             }
             if session.next_pid >= 4194303 { session.next_pid = session.shell_pid + 1 }
             session.next_pid += 1
+            session.fs.process = ProcessView { comm: vfs_name(words[0]), pid: session.next_pid, parent: session.shell_pid,
+                uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
             session.piped = piped || !st.source.is_empty()
             let ready = read.status == 0
             let r = if !ready { read } else { match builtin(mut session, words, read.text) {

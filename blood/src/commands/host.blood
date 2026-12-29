@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct HostProfile {
+    name: str = "lab"
+    machine: str = "x86_64"
+    release: str = "6.1.0"
+    build: str = "#1 SMP PREEMPT_DYNAMIC Debian 6.1.0"
+    uptime: u64 = 60
+    elapsed: u64 = 0
+}
+
+priv struct ProcessView {
+    pid: u64 = 1
+    parent: u64 = 0
+    comm: str = "systemd"
+    args: str = "/sbin/init"
+    uid: str = "0"
+    gid: str = "0"
+}
+
+priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
+    let h = fs.host
+    match path {
+        "/proc/sys/kernel/hostname" => return .Some("${h.name}\n"),
+        "/proc/sys/kernel/osrelease" => return .Some("${h.release}\n"),
+        "/proc/sys/kernel/ostype" => return .Some("Linux\n"),
+        "/proc/sys/kernel/version" => return .Some("${h.build}\n"),
+        "/proc/version" => return .Some("Linux version ${h.release} (debian-kernel@lists.debian.org) ${h.build}\n"),
+        "/proc/uptime" => return .Some("${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00\n"),
+        _ => {}
+    }
+    if !path.starts_with("/proc/self/") && !path.starts_with("/proc/1/") { return .None }
+    let p = if path.starts_with("/proc/1/") { ProcessView {} } else { fs.process.clone() }
+    let name = vfs_name(path)
+    if name == "comm" { return .Some("${p.comm}\n") }
+    if name == "cmdline" { return .Some("${p.args}\x00") }
+    let state = if p.pid == 1 { "S" } else { "R" }
+    if name == "stat" {
+        let text = "${p.pid} (${p.comm}) $state ${p.parent} ${p.pid} ${p.parent} 34816 ${p.pid} 4194304"
+        for _ in 0..43 { text.push(" 0") }
+        text.push("\n")
+        return .Some(text)
+    }
+    if name == "status" {
+        let text = "Name:\t${p.comm}\nUmask:\t0022\nState:\t$state\nTgid:\t${p.pid}\nNgid:\t0\nPid:\t${p.pid}\nPPid:\t${p.parent}\nTracerPid:\t0\n"
+        text.push("Uid:\t${p.uid}\t${p.uid}\t${p.uid}\t${p.uid}\nGid:\t${p.gid}\t${p.gid}\t${p.gid}\t${p.gid}\n")
+        text.push("FDSize:\t64\nGroups:\t${p.gid} \nThreads:\t1\n")
+        return .Some(text)
+    }
+    .None
+}
+
+priv fn uname_command(h: HostProfile, w: Vec<str>) -> Reply {
+    let flags = ""
+    for i in 1..w.len() {
+        let arg = w[i]
+        if arg == "--help" { return Reply { text: image_command("uname --help") ?? "" } }
+        if arg.starts_with("--") {
+            let flag = match arg {
+                "--all" => "a", "--kernel-name" => "s", "--kernel-release" => "r",
+                "--kernel-version" => "v", "--operating-system" => "o", "--nodename" => "n",
+                "--machine" | "--processor" | "--hardware-platform" => "m",
+                _ => return usage("uname", "unrecognized option '$arg'"),
+            }
+            flags.push(flag)
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            for c in arg[1..].chars() {
+                let flag = ""
+                std.text.push_scalar(mut flag, c)
+                if !"asrvonmpi".contains(flag) { return usage("uname", "invalid option -- '$flag'") }
+                flags.push(flag)
+            }
+        } else { return usage("uname", "extra operand '$arg'") }
+    }
+    let all = flags.contains("a")
+    let data: Vec<str> = []
+    if all || flags.is_empty() || flags.contains("s") { data.push("Linux") }
+    if all || flags.contains("n") { data.push(h.name.clone()) }
+    if all || flags.contains("r") { data.push(h.release.clone()) }
+    if all || flags.contains("v") { data.push(h.build.clone()) }
+    if all || flags.contains("m") || flags.contains("i") || flags.contains("p") { data.push(h.machine.clone()) }
+    if all || flags.contains("o") { data.push("GNU/Linux") }
+    Reply { text: "${std.text.join(data, " ")}\n" }
+}
+
+test "profile is consistent across commands and proc reads" {
+    let s = Session {}
+    s.fs.host = HostProfile { name: "node", machine: "aarch64", release: "6.1" }
+    let assert .Some(a) = dispatch(mut s, "uname -nrm; hostname; cat /etc/hostname /proc/sys/kernel/osrelease /proc/self/comm /proc/1/comm")
+    assert a.text == "node 6.1 aarch64\nnode\nnode\n6.1\ncat\nsystemd\n"
+    let assert .Some(b) = dispatch(mut s, "cat /proc/self/status")
+    assert b.text.contains("Uid:\t1000") && b.text.contains("PPid:\t28104")
+}

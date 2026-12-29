@@ -53,7 +53,7 @@ priv fn power_command(mut s: Session, w: Vec<str>) -> Reply {
     let reason = if w[0] == "reboot" || w[1] == "-r" { "reboot" } else { "maintenance" }
     let stamp = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: s.now_ns }), "%a %b %e %T %Y")
     s.delay_ms += 3000
-    Reply { text: "\nBroadcast message from root@lab (pts/0) ($stamp):\n\nThe system is going down for $reason NOW!\n", stop: true }
+    Reply { text: "\nBroadcast message from root@${s.fs.host.name} (pts/0) ($stamp):\n\nThe system is going down for $reason NOW!\n", stop: true }
 }
 
 priv fn git_command(mut fs: Vfs, w: Vec<str>) -> Reply {

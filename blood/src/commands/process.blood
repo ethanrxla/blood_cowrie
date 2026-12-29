@@ -3,6 +3,9 @@ namespace cowrie
 
 priv fn set_clock(mut s: Session, ns: i64) {
     if s.login_ns == 0 { s.login_ns = ns }
+    if ns >= s.login_ns && s.login_ns >= 0 {
+        s.fs.host.elapsed = (ns - s.login_ns).to_u64() / 1000000000
+    }
     s.now_ns = ns
     let now = std.time.utc(std.time.Timestamp { ns })
     s.clock_text = std.time.format_civil(now, "%T")

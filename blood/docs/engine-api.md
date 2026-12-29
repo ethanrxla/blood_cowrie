@@ -31,3 +31,7 @@ Supported requests are standalone HTTP(S) GET and TFTP octet reads (-g -r file [
 ## Time and processes
 
 Call set_clock(mut s, std.time.wall_ns()) before dispatch. The first call sets login time. Supply a positive shell_pid and next_pid above it when assigning a session process range. After dispatch, wait s.delay_ms before emitting the reply, subject to the channel timeout. The streaming worker does this itself. Delay applies to a complete input line. The worker does not impose delay on ordinary commands. Configure s.uptime_text and peer_text for the simulated host.
+
+## Host profile
+
+Configure s.fs.host (HostProfile) with name, machine, release, build and starting uptime in seconds. Kernel and host commands and the generated /proc files use this profile. The filesystem image still supplies CPU and distribution data, so use a matching image. The command opening /proc/self determines its simulated name and PID. Redirections see the shell. Process status, stat and uptime fields are approximations. Only the worker updates its clock automatically.

@@ -4,30 +4,35 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 
 | Python module or fixture | Status | Implemented behavior and gaps |
 | --- | --- | --- |
-| base | Partial | whoami, users, hostname, history including -c, export, unset, set, umask display, jobs, alias display, true, false and colon. Missing date, w, who, job control and most state changes. |
-| bash | Partial | exit and logout. No interactive nested shell or script interpreter. |
-| fs, mkdir, rm, ls | Partial | pwd, cd including previous directory, cp, mv, touch, mkdir -p, rmdir, rm -f, ls -a and dir. No recursive copy or removal, long format or permission metadata. |
-| cat, headtail, echo | Partial | stdin and file reads, cat -n and -b, head and tail counts, echo -n and common -e escapes. Some flags and mixed stdout and stderr differ. |
+| base | Partial | whoami, users, hostname, history, help, date, w, who, yes (bounded), variable changes, chattr diagnostics, shift, loop control, true, false and Cowrie no-ops. No functions, terminal reset or full job control. |
+| bash | Partial | sh and bash accept -c, pipes, text scripts, nested prompts, positional arguments and exit codes. Single-line clauses only. |
+| fs, mkdir, rm, ls | Partial | pwd, cd including previous directory, cp, mv, touch, mkdir -p, rmdir, recursive overlay copy, move and removal, ls -laAd and dir. No recursive symlink copying or removal of immutable image directories. |
+| chmod | Partial | Three octal digits, +x, a+x, -x and session-local mode display. No general symbolic expressions or complete access checks. |
+| cat, headtail, echo | Partial | stdin and file reads, cat -n and -b, head and tail counts, echo -n and common -e escapes. Mixed stdout and stderr and some flags differ. |
 | basename, printf | Partial | basename suffix and multiple names, dirname, printf strings, decimal placeholders and common escapes. No binary or full formatting support. |
 | sort, uniq, grep, wc, tr | Partial | Lexical sort -r/-u, adjacent deduplication -c/-d/-u, literal grep -ivncq, wc lines, words, bytes and characters, tr literal and ASCII case transforms. No regex engine, numeric sort or locale handling. |
 | awk, cut, sed | Partial | One print field, one delimited field and literal substitutions. No programs, regular expressions or in-place edits. |
-| base64, tee, dd | Partial | UTF-8 base64, tee including append, bounded dd input, byte counts and statistics. No arbitrary binary stream or dd output file. |
-| find | Partial | One start path, type, depth and single-star name filters. Traversal stops at 4,096 entries. |
-| test, command, which | Partial | String and integer comparisons, selected file predicates, bracket form, command -v and common executable paths. |
-| env, read, id, groups | Partial | Environment display, read from input, seed user and common identity options. No account switching. |
-| uname, free, nproc, uptime | Partial | Selected uname flags, free in fixed units, processor count and ignore option, formatted uptime from session display fields. No live host queries. |
+| base64, tee, dd | Partial | UTF-8 base64, tee including append, bounded dd input, of= writes and byte counts. No arbitrary binary stream or accurate transfer statistics. |
+| find | Partial | One start path, type, depth, star and question-mark name filters. Traversal stops at 4,096 entries. |
+| test, command, which | Partial | String and integer comparisons, selected file predicates, bracket form, command forwarding, command -v and common executable paths. |
+| env, read, id, groups | Partial | Environment display and scoped assignments, read from supplied input, switched identities and common numeric and name options. Supplementary groups and exported variable tracking differ. |
+| uname, free, nproc, uptime | Partial | Combined and long uname flags, free in fixed units, processor count and ignore option, formatted uptime from session display fields. No live host queries. |
 | last, ifconfig | Partial | Require transport-provided login and boot strings or a synthetic interface description. |
-| ps, cmdoutput.json | Partial | Full build renders ps -e from bundled process rows. Times and session processes are incomplete. |
+| ps, cmdoutput.json | Partial | Full image supplies ps -e, -ef and aux process rows. Dynamic sshd, shell and command rows. Some columns, filtering, times and process lifetimes differ. |
 | lspci | Ported | Static bundled output. |
-| busybox, git, python, perl, php, su, sudo | Partial | Local applet dispatch and selected version, help and argument errors. No interpreters, authentication or remote execution. |
-| at, crontab, service, kill, sleep | Partial | Empty queue, unknown job, crontab -l, service status list, selected signal diagnostics and sleep 0. No scheduler or timed waits. |
-| adduser, passwd, finger | Partial | Missing operands, simulated user lookup and selected errors. No interactive password collection. |
-| ethtool, iptables, ping, ssh, nc, ftpget, tftp, scp | Partial | Selected usage, version and error responses. No network operations or upload handling in dispatch. |
-| wget, curl, tar, unzip | Partial | Usage and help only. Missing fetch, quarantine and archive extraction. |
-| apt, chmod, chpasswd, dig, gcc, netstat, nohup, shutdown, top, yum | Partial | Literal help or version responses only. |
-| du, locate, enable, ulimit | Partial | Default du output and selected static files. Missing dynamic options. |
-| txtcmds | Partial | Full build imports all files by basename, merging the duplicate sync. Terminal control bytes are stripped on emission. |
-| Remaining modes across modules | Missing | Full Python option parity, interactive processes, session event hooks and equivalent command tests. |
+| busybox, git, gcc | Partial | Local applet dispatch, simulated init, clone and status, empty executable placeholder for simulated compilation. No compiler or repository network access. |
+| python, perl, php | Partial | Selected version, help, file checks and argument errors. No interactive interpreters. |
+| su, sudo, passwd | Partial | Nested identity, su -c, hidden password prompts, retries, password changes and pipe input. Changes last one channel. Upstream sudo forwards stdin without prompting. Complex flags and interrupted compound lines differ. |
+| at, crontab, service, kill, sleep | Partial | Empty queue, unknown job, crontab options, service status list, selected signal diagnostics and delayed worker replies. No scheduler. |
+| adduser, chpasswd, finger | Partial | Missing operands, piped change validation, simulated user lookup and selected errors. No interactive adduser or event hooks. |
+| ethtool | Ported | Bundled lo, eth0, eth1 and fallback responses. |
+| iptables, netstat, dig, ping, ssh, nc, ftpget, scp | Partial | Selected usage, version and error responses only. Interactive network sessions, DNS output, rule state and upload transport remain outside these handlers. |
+| wget, curl, tftp | Partial | Opt-in capped standalone GET to quarantine. See engine-api.md for restrictions. No byte replay, compound transfers, TFTP DNS or retry support. |
+| tar, unzip | Partial | Usage and help only. The text filesystem cannot represent arbitrary binary archives. |
+| apt, yum, shutdown | Partial | Help, versions, lock errors, apt moo, simulated reboot and shutdown. No package install progress or confirmation dialogue. |
+| du, locate, enable, ulimit, nohup | Partial | Default du, bundled locate data, builtin listing and validation, core limit and local command forwarding. No detachment or full options. |
+| top | Partial | Usage and version text. Live frame rendering and key handling remain open. |
+| txtcmds | Partial | The full build imports files by basename, merging duplicate sync. As in the seed, nano, vi and vim show E558. Terminal control bytes are stripped on emission. |
 
 ## Filesystem and build
 
@@ -39,4 +44,6 @@ Lookups check the per-session vectors before immutable tables. Writes stay under
 
 ## Parser boundaries
 
-Parsing precedes effects. Substitutions run in cloned sessions with a depth limit of four. Expansion never delegates to an OS shell. The parser covers lists, conditional chains, pipelines, input and output redirection, quotes, variables, status, simple braced defaults and lengths, tilde and both command substitution forms. It lacks general globbing, arithmetic, full field splitting in compound words, descriptor routing, background execution and asynchronous substitutions. Pipeline state and redirect error ordering can differ from Bash.
+The parser supports lists, conditional chains, pipes, quotes, comments, input and output redirection, 1>, 2>, 2>>, 2>&1, variables, status, positional arguments, braced defaults and lengths, tilde, both command substitution forms, field splitting, final-component * and ? patterns, integer arithmetic, negation and single-line if, for, while and until clauses. A dispatch limits nested work to 256 command or loop steps. No expansion invokes a host shell.
+
+Remaining differences include functions, case, elif, grouped commands, heredocs, multiline continuations, background execution, assignment expansion, recursive arithmetic variable expressions, mixed wildcard quoting, pipeline state and descriptor ordering. Some errors and diagnostics share one output buffer. The Python command suite has not been ported in full.
