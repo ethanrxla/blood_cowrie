@@ -143,6 +143,18 @@ priv fn receive_tftp(server: std.sys.SocketAddr, remote: str, cap: u64) -> Optio
 // never service a user-selected URL.
 priv fn finish_download(mut s: Session, dir: str, limit: u64) -> Reply
     needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Call } {
+    if s.pending.is_none() { return Reply { status: 1 } }
+    let reply = store_download(mut s, dir, limit)
+    s.transferred = true
+    let text = s.transfer_prefix.clone()
+    s.transfer_prefix = ""
+    if text.len()+reply.text.len() > OUTPUT_LIMIT { s.tail.clear(); return error_reply("output limit", 1) }
+    text.push(reply.text)
+    resume_list(mut s, Reply { text, status: reply.status })
+}
+
+priv fn store_download(mut s: Session, dir: str, limit: u64) -> Reply
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Call } {
     let d = s.pending.clone() ?? return Reply { status: 1 }
     s.pending = .None
     s.status = 1

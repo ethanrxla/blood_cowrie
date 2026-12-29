@@ -83,6 +83,8 @@ priv fn switch_start(mut s: Session, w: Vec<str>) -> Reply {
 priv const UNCHANGED: str = "passwd: Authentication token manipulation error\npasswd: password unchanged\n"
 
 priv fn abort_prompt(mut s: Session) -> Reply {
+    s.tail.clear()
+    s.join_op = ""
     let step = s.prompt.step.clone()
     s.prompt = Dialogue {}
     if step.starts_with("ssh-") { return Reply { status: 130 } }

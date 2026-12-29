@@ -33,3 +33,18 @@ test "su restores identity and sudo forwards pipe input" {
     let assert .Some(e) = dispatch(mut s, "ignored")
     assert e.text == "root\n" && s.user.name == "guest"
 }
+
+test "prompt suspension resumes once without replaying the command prefix" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "echo first; read x && echo $$x; echo done")
+    assert a.text == "first\n"
+    let assert .Some(b) = dispatch(mut s, "value")
+    assert b.text == "value\ndone\n" && s.tail.is_empty()
+    let _ = dispatch(mut s, "passwd && echo no || echo failed")
+    let assert .Some(c) = dispatch(mut s, "")
+    assert c.text.ends_with("failed\n") && !c.text.contains("no\n")
+    let _ = dispatch(mut s, "read x; touch unexpected")
+    let _ = abort_prompt(mut s)
+    let _ = dispatch(mut s, "true")
+    assert file_data(s.fs, "/home/guest/unexpected").is_none()
+}

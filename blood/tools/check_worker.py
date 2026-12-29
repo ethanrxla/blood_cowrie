@@ -103,6 +103,19 @@ def check(worker):
             exchange(proc, "field")
         assert "Deleting user" in exchange(proc, "yes")[0]
         assert not exchange(proc, "no")[1]["waiting"]
+        assert exchange(proc, "cat <<'END' > document")[1]["waiting"]
+        assert exchange(proc, "literal $USER; echo other")[1]["waiting"]
+        assert not exchange(proc, "END")[1]["waiting"]
+        assert exchange(proc, "cat document")[0] == "literal $USER; echo other\n"
+        assert "literal $USER" not in exchange(proc, "history")[0]
+        assert exchange(proc, "read x && echo $x")[1]["waiting"]
+        assert exchange(proc, "response")[0] == "response\n"
+        assert exchange(proc, "if true; then")[1]["waiting"]
+        assert exchange(proc, "echo continued")[1]["waiting"]
+        assert exchange(proc, "fi")[0] == "continued\n"
+        assert "ESTABLISHED" in exchange(proc, "netstat -an")[0]
+        assert "Permission denied" in exchange(proc, "iptables -L")[0]
+        assert "NOERROR" in exchange(proc, "dig sensor.invalid")[0]
         check_archives(proc)
         start = time.monotonic()
         assert exchange(proc, "sleep 1")[1]["status"] == 0

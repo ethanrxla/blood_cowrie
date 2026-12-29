@@ -26,6 +26,11 @@ priv struct Session {
     delay_ms: u64 = 0
     shell_pid: u64 = 28104
     next_pid: u64 = 28105
+    transfer_lists: bool = false
+    transferred: bool = false
+    transfer_prefix: str = ""
+    tail: Vec<Stage> = []
+    join_op: str = ""
     pending: Option<Download> = .None
     artifact: str = ""
     user: Identity = Identity {}
@@ -295,11 +300,16 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     session.shared = .None
     session.pending = .None
     session.artifact = ""
+    session.transferred = false
+    session.transfer_prefix = ""
     if !session.prompt.step.is_empty() {
         let r = if line.len() > LINE_LIMIT { abort_prompt(mut session) } else { answer(mut session, line) }
         session.status = r.status
+        if session.prompt.step.is_empty() && !session.tail.is_empty() { return .Some(resume_list(mut session, r)) }
         return .Some(r)
     }
+    session.tail.clear()
+    session.join_op = ""
     if session.interactive && line.len() <= LINE_LIMIT && needs_more(line) {
         session.prompt = Dialogue { step: "more", command: line.clone() }
         return .Some(Reply { text: "> ", status: session.status })
@@ -343,6 +353,24 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
 }
 
 priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: str) -> Option<Reply> {
+    run_list(mut session, stages, depth, input, true)
+}
+
+priv fn resume_list(mut s: Session, result: Reply) -> Reply {
+    let tail = std.mem.take(mut s.tail)
+    let run = (s.join_op != "&&" || result.status == 0) && (s.join_op != "||" || result.status != 0)
+    s.join_op = ""
+    s.status = result.status
+    if result.stop || tail.is_empty() { return result.clone() }
+    let next = run_list(mut s, tail, 0, "", run) ?? error_reply("${tail[0].words[0]}: command not found", 127)
+    if result.text.len() + next.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    let text = result.text.clone()
+    text.push(next.text)
+    s.status = next.status
+    Reply { text, status: next.status, stop: next.stop }
+}
+
+priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: str, initial: bool) -> Option<Reply> {
     if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
     for index in 0..stages.len() {
         if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
@@ -353,10 +381,11 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
     if stages.is_empty() { return .Some(Reply { status: session.status }) }
     let out = ""
     let pipe = input.clone()
-    let run = true
+    let run = initial
     let piped = !input.is_empty()
     let invert = false
-    for st in stages {
+    for stage_index in 0..stages.len() {
+        let st = stages[stage_index]
         if run {
             let values: Vec<str> = []
             let size: u64 = 0
@@ -432,7 +461,17 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
                 },
             } }
             session.piped = false
-            if stages.len() != 1 || depth != 0 || !st.redirect.is_empty() { session.pending = .None }
+            if session.pending.is_some() {
+                if depth != 0 || session.nesting > 0 || session.transferred || !st.redirect.is_empty() ||
+                    !st.error_path.is_empty() || st.merge_error || st.after == "|" || piped || invert {
+                    session.pending = .None
+                } else if session.transfer_lists {
+                    session.transfer_prefix = out.clone()
+                    session.tail = stages.slice(stage_index+1, stages.len())
+                    session.join_op = st.after.clone()
+                    return .Some(r)
+                } else if stages.len() != 1 { session.pending = .None }
+            }
             pipe = ""
             if r.status != 0 && r.diagnostic.is_empty() && words[0] != "grep" {
                 r.diagnostic = r.text.clone()
@@ -465,7 +504,13 @@ priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: s
                 if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
                 out.push(r.diagnostic)
             }
-            if !session.prompt.step.is_empty() { return .Some(Reply { text: out, status: r.status }) }
+            if !session.prompt.step.is_empty() {
+                if depth == 0 && st.after != "|" && stage_index+1 < stages.len() {
+                    session.tail = stages.slice(stage_index+1, stages.len())
+                    session.join_op = st.after.clone()
+                }
+                return .Some(Reply { text: out, status: r.status })
+            }
             if !session.signal.is_empty() { return .Some(Reply { text: out, status: r.status }) }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }

@@ -79,3 +79,18 @@ test "TFTP blocks reject gaps, duplicates do not grow the artifact, and binary b
     let assert .Some(d) = download_request(["tftp", "example.invalid", "-c", "get", "dir/example"])
     assert d.remote == "dir/example" && d.dest == "example"
 }
+
+test "an enabled list resumes after exactly one transfer with its real status" {
+    provide { std.sys.Host } {
+        provide { std.sim.SimDisk, std.sys.SimFs, ArtifactFixture, http.Call.Loopback } {
+            std.sys.Fs.create_dir("/objects")?
+            let s = Session { transfer_lists: true }
+            let _ = dispatch(mut s, "echo before; wget -q -O test https://fixture.invalid/sample && echo after")
+            let ok = finish_download(mut s, "/objects", 3)
+            assert ok.text == "before\nafter\n" && ok.status == 0 && s.pending.is_none()
+            let _ = dispatch(mut s, "curl https://fixture.invalid/sample && echo bad || echo failed")
+            let bad = finish_download(mut s, "/objects", 2)
+            assert bad.text == "curl: transfer failed\nfailed\n" && bad.status == 0 && s.pending.is_none()
+        }
+    }
+}
