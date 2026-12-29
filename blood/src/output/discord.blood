@@ -58,3 +58,14 @@ test "alert fields are restricted to event IDs and numbers" {
     e.eventid = "other"
     assert alert_text(std.json.encode(e)).is_none()
 }
+
+test "alert delivery only acknowledges successful HTTP responses" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/accepted", 204u16, "")
+        http.ClientStubCtrl.on_post("/limited", 429u16, "")
+        http.ClientStubCtrl.on_post("/failed", 503u16, "")
+        assert post_alert("https://example.test/accepted", "fixture")
+        assert !post_alert("https://example.test/limited", "fixture")
+        assert !post_alert("https://example.test/failed", "fixture")
+    }
+}

@@ -10,27 +10,14 @@ priv fn portion(value: str, start: u64, end: u64) -> str {
     buf.to_str() ?? ""
 }
 
-priv fn folded(value: str) -> str {
-    let result = ""
-    for c in value.chars() {
-        std.text.push_scalar(mut result, if c >= 65 && c <= 90 { c + 32 } else { c })
-    }
-    result
-}
-
-// Literal search expressions cover the bundled example. Reject unsupported
-// operators for the whole decision so a deny rule cannot fall through.
+// Invalid or over-budget expressions deny the login.
 priv fn rule_matches(rule: str, value: str) -> Option<bool> {
     if rule == "*" { return .Some(true) }
     let insensitive = rule.ends_with("/i")
     let suffix: u64 = if insensitive { 2 } else { 1 }
     if rule.starts_with("/") && (insensitive || rule.ends_with("/")) && rule.len() > suffix + 1 {
         let pattern = portion(rule, 1, rule.len() - suffix)
-        for symbol in [".","*","+","?","[","]","(",")","{","}","|","\\","^","$"] {
-            if pattern.contains(symbol) { return .None }
-        }
-        if insensitive { return .Some(folded(value).contains(folded(pattern))) }
-        return .Some(value.contains(pattern))
+        return search_rule(pattern, value, insensitive)
     }
     .Some(rule == value)
 }

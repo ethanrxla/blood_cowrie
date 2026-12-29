@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""Compare the local worker's supported byte patterns with Python re.search."""
+from pathlib import Path
+import json
+import re
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory() as directory:
+    db = Path(directory) / "rules.txt"
+    profile = Path(directory) / "worker.toml"
+    profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix()))
+
+    def decision(value):
+        run = subprocess.run([sys.argv[1], "--config", profile, "--auth"],
+                             input=json.dumps({"user": "lab", "password": value}).encode(),
+                             capture_output=True, timeout=5)
+        assert run.returncode in (0, 1), run
+        return run.returncode == 0
+
+    checks = 0
+    for pattern in (r"^a(b|c)+$", r"^([a-z]+|guest)[0-9]{2,3}$", r"^\w+\d?$",
+                    r"[^A-C]\s", r"^a.*c$", r"^(ab){2}$", r"^x\.y$", r"^(a?)*$"):
+        for flag in ("", "i"):
+            db.write_text(f"/^lab$/:x:!/{pattern}/{flag}\n*:x:*\n")
+            regex = re.compile(pattern.encode(), re.I if flag else 0)
+            for value in ("abc", "aBc", "ROOT42", "z ", "abab", "x.y", "A", ""):
+                assert decision(value) == (regex.search(value.encode()) is None), (pattern, flag, value)
+                checks += 1
+    for invalid in ("[", "a{5,1}", "(?=a)", r"(a)\1"):
+        db.write_text(f"lab:x:!/{invalid}/\n*:x:*\n")
+        assert not decision("other")
+    print(checks, "Python byte-regex comparisons and 4 refusal cases passed")

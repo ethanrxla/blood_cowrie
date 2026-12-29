@@ -20,6 +20,7 @@ struct Engine {
     seconds: u64,
     peer: std::net::SocketAddr,
     local_port: u16,
+    playback: bool,
     session: u64,
     exe: String,
     profile: String,
@@ -54,6 +55,22 @@ struct Bridge {
     pending: Vec<u8>,
     cr: bool,
     pty: bool,
+}
+async fn terminal_data(
+    s: &mut Session,
+    id: ChannelId,
+    pipe: &mut tokio::process::ChildStdin,
+    playback: bool,
+    text: &str,
+) -> Result<()> {
+    s.data(id, text.as_bytes().to_vec())?;
+    if playback {
+        let mut record = vec![b'T'];
+        serde_json::to_writer(&mut record, text)?;
+        record.push(b'\n');
+        pipe.write_all(&record).await?;
+    }
+    Ok(())
 }
 impl Bridge {
     async fn login(&mut self, user: &str, password: &str) -> Result<Auth> {
@@ -98,15 +115,12 @@ impl Bridge {
             match frame["kind"].as_str() {
                 Some("data") => {
                     let text = frame["text"].as_str().ok_or("bad data")?;
-                    s.data(
-                        id,
-                        if self.pty {
-                            text.replace('\n', "\r\n")
-                        } else {
-                            text.to_owned()
-                        }
-                        .into_bytes(),
-                    )?;
+                    let rendered = if self.pty {
+                        text.replace('\n', "\r\n")
+                    } else {
+                        text.to_owned()
+                    };
+                    terminal_data(s, id, &mut self.events, self.engine.playback, &rendered).await?;
                 }
                 Some("end") => {
                     if exec || frame["stop"] == true {
@@ -121,7 +135,7 @@ impl Bridge {
                         s.close(id)?;
                         return Ok(false);
                     }
-                    s.data(id, b"$ ".to_vec())?;
+                    terminal_data(s, id, &mut self.events, self.engine.playback, "$ ").await?;
                     return Ok(true);
                 }
                 _ => return Err("invalid worker frame".into()),
@@ -254,7 +268,7 @@ impl server::Handler for Bridge {
     }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
         if self.start(id, s)? {
-            s.data(id, b"$ ".to_vec())?;
+            terminal_data(s, id, &mut self.events, self.engine.playback, "$ ").await?;
         }
         Ok(())
     }
@@ -314,7 +328,8 @@ impl server::Handler for Bridge {
                 }
                 10 | 13 => {
                     if self.pty {
-                        s.data(id, b"\r\n".to_vec())?;
+                        terminal_data(s, id, &mut self.events, self.engine.playback, "\r\n")
+                            .await?;
                     }
                     if !self.line(id, s, false).await? {
                         break;
@@ -343,6 +358,7 @@ async fn main() -> Result<()> {
         seconds: 0,
         peer: ([127, 0, 0, 1], 0).into(),
         local_port: 0,
+        playback: false,
         session: 0,
         exe: args.next().ok_or("expected worker path")?,
         profile: args.next().ok_or("expected config path")?,
@@ -363,6 +379,7 @@ async fn main() -> Result<()> {
         seconds @ 1..=600,
         total @ 1..=256,
         per_ip @ 1..=256,
+        playback @ 0..=1,
     ] = values[..]
     else {
         return Err("invalid SSH settings".into());
@@ -401,6 +418,7 @@ async fn main() -> Result<()> {
             seconds,
             peer,
             local_port: socket.local_addr()?.port(),
+            playback: playback == 1,
             session: rand::random(),
             ..(*engine).clone()
         });

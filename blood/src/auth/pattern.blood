@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Byte-oriented search for administrator rules. Each bit in a frontier
+// represents a possible input offset. No recursive input backtracking.
+priv struct RuleParser { pattern: str, index: u64 = 0, ignore_case: bool }
+priv struct RuleNode {
+    kind: u8
+    mask: Vec<bool> = []
+    children: Vec<u64> = []
+    low: u64 = 1
+    high: u64 = 1
+}
+
+priv fn peek_rule(p: RuleParser) -> u8 {
+    if p.index < p.pattern.len() { p.pattern.byte(p.index) } else { 0 }
+}
+
+priv fn class_byte(code: u8, b: u8) -> bool {
+    let digit = b >= '0' && b <= '9'
+    let word = digit || b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+    let space = b == 32 || (b >= 9 && b <= 13)
+    match code {
+        'd' => digit, 'D' => !digit, 'w' => word, 'W' => !word,
+        's' => space, 'S' => !space, _ => false,
+    }
+}
+
+priv fn read_mask(mut p: RuleParser) -> Option<Vec<bool>> {
+    let mask: Vec<bool> = []
+    for i in 0..256 { mask.push(false) }
+    let group = peek_rule(p) == '['
+    if group { p.index += 1 }
+    let negative = group && peek_rule(p) == '^'
+    if negative { p.index += 1 }
+    let first = true
+    while true {
+        let c = peek_rule(p)
+        if c == 0 { return .None }
+        p.index += 1
+        if group && c == ']' && !first { break }
+        first = false
+        let lo = c
+        let category: u8 = 0
+        if c == '\\' {
+            lo = peek_rule(p)
+            p.index += 1
+            match lo {
+                'w' | 'W' | 's' | 'S' | 'd' | 'D' => category = lo,
+                'n' => lo = 10, 'r' => lo = 13, 't' => lo = 9,
+                _ => if lo == 0 || class_byte('w', lo) { return .None },
+            }
+        }
+        let hi = lo
+        if group && peek_rule(p) == '-' && p.index + 1 < p.pattern.len() && p.pattern.byte(p.index+1) != ']' {
+            hi = p.pattern.byte(p.index+1)
+            if category != 0 || hi == '\\' || hi < lo { return .None }
+            p.index += 2
+        }
+        for i in 0..256 {
+            let b = i.to_u8()
+            if category != 0 { mask[i] = mask[i] || class_byte(category,b) }
+            else if !group && c == '.' { mask[i] = b != 10 }
+            else if b >= lo && b <= hi { mask[i] = true }
+        }
+        if !group { break }
+    }
+    if p.ignore_case {
+        for i in 65..91 {
+            let either = mask[i] || mask[i+32]
+            mask[i] = either
+            mask[i+32] = either
+        }
+    }
+    if negative { for i in 0..256 { mask[i] = !mask[i] } }
+    .Some(mask)
+}
+
+priv fn read_count(mut p: RuleParser) -> Option<u64> {
+    let start = p.index
+    while peek_rule(p) >= '0' && peek_rule(p) <= '9' { p.index += 1 }
+    if start == p.index { return .None }
+    let n = std.num.parse_u64(portion(p.pattern, start, p.index)) ?? return .None
+    if n > 512 { return .None }
+    .Some(n)
+}
+
+priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> Option<u64> {
+    if depth > 12 { return .None }
+    let choices = RuleNode { kind: '|' }
+    while true {
+        let chain = RuleNode { kind: '&' }
+        while p.index < p.pattern.len() {
+            let c = peek_rule(p)
+            if c == ')' || c == '|' { break }
+            let node = RuleNode { kind: 'm' }
+            match c {
+                '(' => {
+                    p.index += 1
+                    let .Some(inner) = rule_group(mut p, mut nodes, depth+1) else { return .None }
+                    if peek_rule(p) != ')' { return .None }
+                    p.index += 1
+                    node.kind = '&'
+                    node.children.push(inner)
+                }
+                '^' | '$' => { node.kind = c; p.index += 1 }
+                '+' | '*' | '?' | '{' | '}' => return .None,
+                _ => {
+                    let .Some(mask) = read_mask(mut p) else { return .None }
+                    node.mask = mask.clone()
+                }
+            }
+            let q = peek_rule(p)
+            if q == '+' || q == '*' || q == '?' || q == '{' {
+                if c == '^' || c == '$' { return .None }
+                p.index += 1
+                node.low = if q == '+' { 1 } else { 0 }
+                node.high = if q == '?' { 1 } else { 513 }
+                if q == '{' {
+                    let .Some(n) = read_count(mut p) else { return .None }
+                    node.low = n
+                    node.high = n
+                    if peek_rule(p) == ',' {
+                        p.index += 1
+                        node.high = 513
+                        if peek_rule(p) != '}' {
+                            let .Some(m) = read_count(mut p) else { return .None }
+                            node.high = m
+                        }
+                    }
+                    if peek_rule(p) != '}' || node.high < node.low { return .None }
+                    p.index += 1
+                }
+                if peek_rule(p) == '?' { p.index += 1 }
+            }
+            chain.children.push(nodes.len())
+            nodes.push(node)
+        }
+        choices.children.push(nodes.len())
+        nodes.push(chain)
+        if peek_rule(p) != '|' { break }
+        p.index += 1
+    }
+    let index = nodes.len()
+    nodes.push(choices)
+    .Some(index)
+}
+
+priv fn advance_rule(nodes: Vec<RuleNode>, index: u64, input: str, from: Vec<bool>, mut budget: u64) -> Option<Vec<bool>> {
+    let node = nodes[index]
+    let current = from.clone()
+    let result: Vec<bool> = []
+    for i in 0..from.len() { result.push(node.low == 0 && from[i]) }
+    for step in 0..node.high {
+        if budget < from.len() { return .None }
+        budget -= from.len()
+        let next: Vec<bool> = []
+        for i in 0..from.len() { next.push(false) }
+        match node.kind {
+            '&' => {
+                next = current.clone()
+                for child in node.children {
+                    let .Some(out) = advance_rule(nodes, child, input, next, mut budget) else { return .None }
+                    next = out.clone()
+                }
+            }
+            '|' => {
+                for child in node.children {
+                    let .Some(out) = advance_rule(nodes, child, input, current, mut budget) else { return .None }
+                    for i in 0..from.len() { next[i] = next[i] || out[i] }
+                }
+            }
+            '^' => next[0] = current[0],
+            '$' => {
+                next[input.len()] = current[input.len()]
+                if !input.is_empty() && input.ends_with("\n") { next[input.len()-1] = current[input.len()-1] }
+            }
+            _ => for i in 0..input.len() {
+                if current[i] && node.mask[input.byte(i).to_u64()] { next[i+1] = true }
+            },
+        }
+        let any = false
+        let changed = false
+        for i in 0..from.len() {
+            if next[i] { any = true }
+            if next[i] != current[i] { changed = true }
+        }
+        if step+1 >= node.low || !changed {
+            for i in 0..from.len() { result[i] = result[i] || next[i] }
+        }
+        if !any || !changed { break }
+        current = next.clone()
+    }
+    .Some(result)
+}
+
+priv fn search_rule(pattern: str, value: str, insensitive: bool) -> Option<bool> {
+    if pattern.len() > 256 || value.len() > 512 { return .None }
+    let p = RuleParser { pattern: pattern.clone(), ignore_case: insensitive }
+    let nodes: Vec<RuleNode> = []
+    let .Some(root) = rule_group(mut p, mut nodes, 0) else { return .None }
+    if p.index != pattern.len() { return .None }
+    let positions: Vec<bool> = []
+    for i in 0..(value.len()+1) { positions.push(true) }
+    let budget: u64 = 2000000
+    let .Some(out) = advance_rule(nodes, root, value, positions, mut budget) else { return .None }
+    for ok in out { if ok { return .Some(true) } }
+    .Some(false)
+}
+
+test "bounded byte rule search handles anchors grouping classes and repetition" {
+    assert search_rule("^([a-z]+|guest)[0-9]{2,3}$", "ROOT42", true) == .Some(true)
+    assert search_rule("^([a-z]+|guest)[0-9]{2,3}$", "ROOT42", false) == .Some(false)
+    assert search_rule("a.*b", "xabc", false) == .Some(true)
+    assert search_rule("^[^a-c]\\d+\\.?$", "z21.", false) == .Some(true)
+    assert search_rule("^(ab){2}$", "ab", false) == .Some(false)
+    assert search_rule("(broken", "x", false).is_none()
+    assert search_rule("(?=x)", "x", false).is_none()
+}

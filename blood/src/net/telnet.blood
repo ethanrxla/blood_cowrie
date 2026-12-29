@@ -83,11 +83,14 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 let reply = dispatch(mut session, line) ?? error_reply("command not found", 127)
                 session.status = reply.status
                 if reply.status != 0 { record_local(policy, "cowrie.command.failed", seq, reply.status) }
-                tty_record(policy, 3, safe_text(reply.text))
-                if !telnet_send(fd, std.text.replace(safe_text(reply.text), "\n", "\r\n")) || reply.stop { return }
+                let rendered = std.text.replace(safe_text(reply.text), "\n", "\r\n")
+                if !telnet_send(fd, rendered) { return }
+                tty_record(policy, 3, rendered)
+                if reply.stop { return }
             }
             deadline = std.sys.Clock.now() + policy.idle_seconds * 1000000000
             if !telnet_send(fd, "$ ") { return }
+            tty_record(policy, 3, "$ ")
         }
     }
 }

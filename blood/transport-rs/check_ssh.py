@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import struct
 import statistics
 import socket
 from contextlib import ExitStack
@@ -19,8 +20,11 @@ with tempfile.TemporaryDirectory() as folder:
     db = root / "userdb.txt"
     quarantine = root / "quarantine"
     quarantine.mkdir()
+    playback = root / "tty"
+    playback.mkdir()
     db.write_text("guest:x:fixture\n")
     profile.write_text(Path("cowrie.toml").read_text().replace("etc/userdb.txt", db.as_posix())
+                       .replace('tty_dir = ""', f'tty_dir = "{playback.as_posix()}"')
                        .replace('quarantine_dir = ""', f'quarantine_dir = "{quarantine.as_posix()}"')
                        .replace("enabled = false", "enabled = true", 1).replace("2322", "0")
                        .replace("json_stderr = false", "json_stderr = true"))
@@ -110,4 +114,21 @@ with tempfile.TemporaryDirectory() as folder:
                 r["session"] for r in rows if r["eventid"] == "cowrie.session.connect"}
             assert sum(r["eventid"] == "cowrie.session.file_upload" for r in rows) == 2
             assert "cowrie.session.closed" in events
+            recordings = []
+            for path in playback.glob("*.tty"):
+                raw = path.read_bytes()
+                assert b"fixture" not in raw
+                ops = []
+                output = bytearray()
+                while raw:
+                    op, _, size, direction, _, _ = struct.unpack_from("<6I", raw)
+                    ops.append(op)
+                    if op == 3:
+                        assert direction == 2
+                        output.extend(raw[24:24+size])
+                    raw = raw[24+size:]
+                assert ops[0] == 1 and ops[-1] == 2
+                recordings.append(bytes(output))
+            assert b"/home/guest\n" in recordings
+            assert any(b"$ " in out and b"guest\r\n" in out for out in recordings)
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events

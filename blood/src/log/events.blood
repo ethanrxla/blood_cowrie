@@ -66,10 +66,13 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
     std.sys.Fs.write_all(fd, data.view_of()) ?? std.sys.Stdio.eprintln("tty write failed")
 }
 
-// The bridge emits fixed one-byte notifications only. EOF closes the session
+// Single-byte events and T-prefixed JSON output strings share this pipe. EOF closes the session
 // even if no shell was opened or authentication failed.
 priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let buf = std.bytes.Bytes.with_capacity(256)
+    let writing = false
+    let opened = false
+    let payload: Vec<u8> = []
     let start = std.sys.Clock.now()
     record_local(policy, "cowrie.session.connect", 0, 0)
     while true {
@@ -77,7 +80,23 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
         let n = std.sys.Stdio.read_in(mut buf) ?? return 1
         if n == 0 { break }
         for i in 0..n {
-            let name = match buf.view_of()[i] {
+            let byte = buf.view_of()[i]
+            if writing {
+                if byte == 10 {
+                    let raw = payload.to_str() ?? return 1
+                    let .Ok(text) = try std.json.decode<str>(raw) else { return 1 }
+                    if !opened { tty_record(policy, 1, ""); opened = true }
+                    tty_record(policy, 3, text)
+                    payload.clear()
+                    writing = false
+                } else {
+                    if payload.len() >= 786432 { return 1 }
+                    payload.push(byte)
+                }
+                continue
+            }
+            if byte == 'T' { writing = true; continue }
+            let name = match byte {
                 'D' => "cowrie.direct-tcpip.request",
                 'E' => "cowrie.client.var",
                 'W' => "cowrie.client.size",
@@ -86,6 +105,7 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
             record_local(policy, name, 0, 0)
         }
     }
+    if opened { tty_record(policy, 2, "") }
     write_event(policy, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000000)
     0
 }
