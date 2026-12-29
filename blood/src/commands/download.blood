@@ -15,6 +15,10 @@ priv fn download_request(w: Vec<str>) -> Option<Download> {
             i += 1
             if i == w.len() { return .None }
             d.dest = w[i].clone()
+        } else if tftp && arg == "-c" {
+            if i + 2 >= w.len() || w[i+1] != "get" { return .None }
+            i += 2
+            d.remote = w[i].clone()
         } else if tftp && arg == "-r" {
             i += 1
             if i == w.len() { return .None }
@@ -74,6 +78,17 @@ priv fn fetch_http(url: str, cap: u64) -> Option<Vec<u8>> needs { http.Call } {
     .Some(response.body.clone())
 }
 
+// A duplicate DATA block can mean the previous ACK was lost. Re-ACK
+// it without appending the payload or charging the size limit twice.
+priv fn tftp_block(mut data: Vec<u8>, packet: [u8], block: u64, cap: u64) -> Option<bool> {
+    if packet.len() < 4 || packet.len() > 516 || packet[0] != 0 || packet[1] != 3 { return .None }
+    let number = packet[2].to_u64() * 256 + packet[3].to_u64()
+    if block > 1 && number + 1 == block { return .Some(false) }
+    if number != block || data.len() + packet.len() - 4 > cap { return .None }
+    for i in 4..packet.len() { data.push(packet[i]) }
+    .Some(true)
+}
+
 priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
     let server = std.sys.SocketAddr.parse_ip(d.url, 69) ?? return .None
     if !server.is_v4() || http.is_private(server.ip().text()) { return .None }
@@ -90,7 +105,9 @@ priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net
     let data: Vec<u8> = []
     let block: u64 = 1
     let peer = server
+    let retries: u64 = 0
     while true {
+        if std.sys.Clock.now() - started >= 15000000000 || retries > 3 { return .None }
         let sent = std.sys.Net.send_to(fd, peer, packet.view_of()) ?? return .None
         if sent != packet.len() { return .None }
         let elapsed = std.sys.Clock.now() - started
@@ -98,14 +115,14 @@ priv fn fetch_tftp(d: Download, cap: u64) -> Option<Vec<u8>> needs { std.sys.Net
         let events: Vec<std.sys.PollEvent> = []
         let wait = std.num.min(5000000000u64, 15000000000u64 - elapsed)
         let count = std.sys.Poll.wait(mut poll, mut events, .Some(wait)) ?? return .None
-        if count == 0 { return .None }
+        if count == 0 { retries += 1; continue }
         let rx = std.bytes.Bytes.new()
         let info = std.sys.Net.recv_from(fd, mut rx, 517) ?? return .None
         if info.addr.ip() != server.ip() || (block > 1 && info.addr != peer) || info.len < 4 || info.len > 516 { return .None }
         let b = rx.view_of()
-        if b[0] != 0 || b[1] != 3 || b[2].to_u64() * 256 + b[3].to_u64() != block { return .None }
-        if data.len() + info.len - 4 > cap { return .None }
-        for i in 4..info.len { data.push(b[i]) }
+        let fresh = tftp_block(mut data, b, block, cap) ?? return .None
+        if !fresh { retries += 1; continue }
+        retries = 0
         peer = info.addr
         packet = [0, 4, b[2], b[3]]
         if info.len < 516 {

@@ -125,6 +125,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "nano" | "vi" | "vim" => .Some(Reply { text: "E558: Terminal entry not found in terminfo\n" })
         "hostname" => .Some(Reply { text: if n == 1 || words[1] == "-s" || words[1] == "-f" { "${s.fs.host.name}\n" } else { "hostname: you must be root to change the host name\n" } })
         "uname" => .Some(uname_command(s.fs.host, words))
+        "tftp" if n == 1 => .Some(error_reply("usage: tftp [-h] [-c C C] [-l L] [-g G] [-p P] [-r R] [hostname]", 1))
         "wget" | "dget" | "curl" | "tftp" if n > 1 => {
             s.pending = download_request(words)
             .Some(error_reply("$cmd: transfer failed", 1))

@@ -27,7 +27,7 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 | adduser, chpasswd, finger | Partial | Missing operands, piped change validation, simulated user lookup and selected errors. No interactive adduser or event hooks. |
 | ethtool | Ported | Bundled lo, eth0, eth1 and fallback responses. |
 | iptables, netstat, dig, ping, ssh, nc, ftpget, scp | Partial | Selected usage, version and error responses only. Interactive network sessions, DNS output, rule state and upload transport remain outside these handlers. |
-| wget, curl, tftp | Partial | Opt-in capped standalone GET to quarantine. See engine-api.md for restrictions. No byte replay, compound transfers, TFTP DNS or retry support. |
+| wget, curl, tftp | Partial | Opt-in capped standalone GET to quarantine. See engine-api.md for restrictions. No byte replay, compound transfers, TFTP DNS or custom ports. |
 | tar, unzip | Partial | Usage and help only. The text filesystem cannot represent arbitrary binary archives. |
 | apt, yum, shutdown | Partial | Help, versions, lock errors, apt moo, simulated reboot and shutdown. No package install progress or confirmation dialogue. |
 | du, locate, enable, ulimit, nohup | Partial | Default du, bundled locate data, builtin listing and validation, core limit and local command forwarding. No detachment or full options. |

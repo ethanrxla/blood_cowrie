@@ -67,3 +67,15 @@ test "mock GET quarantines the response without exposing its bytes to the shell"
         }
     }
 }
+
+test "TFTP blocks reject gaps, duplicates do not grow the artifact, and binary bytes survive" {
+    let data: Vec<u8> = []
+    assert tftp_block(mut data, b"\x00\x03\x00\x01\xff\x00", 1, 2) == .Some(true)
+    assert tftp_block(mut data, b"\x00\x03\x00\x01\xff\x00", 2, 2) == .Some(false)
+    assert tftp_block(mut data, b"\x00\x03\x00\x03", 2, 2).is_none()
+    assert tftp_block(mut data, b"\x00\x03\x00\x02a", 2, 2).is_none()
+    assert tftp_block(mut data, b"\x00\x03\x00\x02", 2, 2) == .Some(true)
+    assert data.len() == 2 && data[0] == 255 && data[1] == 0
+    let assert .Some(d) = download_request(["tftp", "example.invalid", "-c", "get", "dir/example"])
+    assert d.remote == "dir/example" && d.dest == "example"
+}
