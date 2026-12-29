@@ -26,6 +26,17 @@ priv struct LocalEvent {
     height: u32 = 0
     version: str = ""
     fingerprint: str = ""
+    hassh: str = ""
+    hasshAlgorithms: str = ""
+    kexAlgs: Vec<str> = []
+    keyAlgs: Vec<str> = []
+    encCS: Vec<str> = []
+    macCS: Vec<str> = []
+    compCS: Vec<str> = []
+    langCS: Vec<str> = []
+    kexalg: str = ""
+    messagenum: u32 = 0
+    datalen: u32 = 0
     arch: str = ""
     src_ip: str = ""
     src_port: u16 = 0
@@ -68,6 +79,9 @@ priv fn event_message(e: LocalEvent) -> str {
     match e.eventid {
         "cowrie.session.connect" => "New connection: ${e.src_ip}:${e.src_port} (${e.dst_ip}:${e.dst_port}) [session: ${e.session}]",
         "cowrie.session.closed" => "Connection lost after ${e.duration_ms} milliseconds",
+        "cowrie.client.kex" => "SSH client hassh fingerprint: ${e.hassh}",
+        "cowrie.client.kex_unexpected" => "Unexpected exchange message before KEXINIT",
+        "cowrie.client.malformed_packet" => "Malformed SSH key exchange packet",
         "cowrie.client.size" => "Terminal Size: ${e.width} ${e.height}",
         "cowrie.client.version" => "Remote SSH version: ${e.version}",
         "cowrie.telnet.option" => "Telnet ${e.command} ${e.option_name}",
@@ -82,6 +96,21 @@ priv fn event_message(e: LocalEvent) -> str {
         "cowrie.session.file_upload" => "Upload quarantined (${e.shasum})",
         _ => e.eventid.clone(),
     }
+}
+
+// HASSH uses MD5 only as a compatibility identifier, never for authentication.
+priv fn client_hassh(text: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str_range(text, 0, text.len())
+    let digest = std.crypto.md5(bytes.view_of())
+    let hex = "0123456789abcdef"
+    let encoded: Vec<u8> = []
+    for i in 0..16 {
+        let value = digest[i].to_u64()
+        encoded.push(hex.byte(value / 16))
+        encoded.push(hex.byte(value % 16))
+    }
+    encoded.to_str() ?? ""
 }
 
 priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8,
@@ -110,6 +139,24 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
         }
         if eventid == "cowrie.log.open" || eventid == "cowrie.log.closed" {
             event.ttylog = "${policy.session}.tty"
+        }
+        if eventid == "cowrie.client.kex" && policy.offers.len() == 6 {
+            let a = policy.offers
+            event.kexAlgs = std.text.split(a[0], ",")
+            event.keyAlgs = std.text.split(a[1], ",")
+            event.encCS = std.text.split(a[2], ",")
+            event.macCS = std.text.split(a[3], ",")
+            event.compCS = std.text.split(a[4], ",")
+            event.langCS = std.text.split(a[5], ",")
+            event.hasshAlgorithms = "${a[0]};${a[2]};${a[3]};${a[4]}"
+            event.hassh = client_hassh(event.hasshAlgorithms)
+        }
+        if eventid == "cowrie.client.kex_unexpected" {
+            event.messagenum = policy.unexpected_kex
+        }
+        if eventid == "cowrie.client.malformed_packet" {
+            event.messagenum = 20
+            event.datalen = policy.malformed_length
         }
         event.message = event_message(event)
         let encoded = std.json.encode(event)
@@ -198,6 +245,22 @@ priv fn read_transport_events(policy: LocalPolicy, mut playback: LocalPolicy, mu
                         event.metadata = meta.clone()
                         let id = if writing == 'D' { "cowrie.direct-tcpip.request" } else { "cowrie.client.var" }
                         record_local(event, id, 0, 0)
+                    } else if writing == 'A' {
+                        let .Ok(lists) = try std.json.decode<Vec<str>>(raw) else { return 1 }
+                        if lists.len() != 6 || raw.len() > 70020 { return 1 }
+                        let event = policy.clone()
+                        event.offers = lists.clone()
+                        record_local(event, "cowrie.client.kex", 0, 0)
+                    } else if writing == 'U' {
+                        let event = policy.clone()
+                        let number = std.num.parse_u32(raw) ?? return 1
+                        if number != 30 && number != 32 && number != 34 { return 1 }
+                        event.unexpected_kex = number
+                        record_local(event, "cowrie.client.kex_unexpected", 0, 1)
+                    } else if writing == 'M' {
+                        let event = policy.clone()
+                        event.malformed_length = std.num.parse_u32(raw) ?? return 1
+                        record_local(event, "cowrie.client.malformed_packet", 0, 1)
                     } else if writing == 'K' {
                         if !raw.starts_with("SHA256:") || raw.len() > 96 { return 1 }
                         let event = policy.clone()
@@ -224,7 +287,7 @@ priv fn read_transport_events(policy: LocalPolicy, mut playback: LocalPolicy, mu
                 }
                 continue
             }
-            if byte == 'D' || byte == 'E' || byte == 'K' || byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
+            if byte == 'U' || byte == 'A' || byte == 'M' || byte == 'D' || byte == 'E' || byte == 'K' || byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
             let name = match byte {
                 'S' => "cowrie.session.params",
                 _ => return 1,

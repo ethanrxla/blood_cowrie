@@ -79,12 +79,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                            "guest@127.0.0.1", "pwd")
             assert settings.returncode == 0, settings
             supported = subprocess.check_output([client, "-Q", "kex"], text=True).splitlines()
+            tested = []
             for algorithm in ("mlkem768x25519-sha256", "sntrup761x25519-sha512",
                               "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"):
                 if algorithm in supported:
                     negotiated = ssh("password", "-o", "KexAlgorithms=" + algorithm,
                                      "guest@127.0.0.1", "pwd")
                     assert negotiated.returncode == 0 and negotiated.stdout == b"/home/guest\n", negotiated
+                    tested.append(algorithm)
                     print("Negotiated", algorithm)
             elapsed = []
             for method in ["password"] * 5 + ["keyboard-interactive"]:
@@ -141,6 +143,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             events = audit.read()
             assert "fixture" not in events
             rows = [json.loads(line) for line in events.splitlines()]
+            offers = [r for r in rows if r["eventid"] == "cowrie.client.kex"]
+            assert offers and len(offers) == len({r["session"] for r in offers})
+            for algorithm in tested:
+                assert any(r["kexAlgs"][0] == algorithm for r in offers), algorithm
+            for offer in offers:
+                canonical = ";".join(",".join(offer[k]) for k in ("kexAlgs", "encCS", "macCS", "compCS"))
+                assert canonical == offer["hasshAlgorithms"] and offer["keyAlgs"]
+                assert hashlib.md5(canonical.encode(), usedforsecurity=False).hexdigest() == offer["hassh"]
             assert any(r["eventid"] == "cowrie.client.fingerprint" and r["fingerprint"] == expected_fingerprint for r in rows)
             assert Path(str(test_identity) + ".pub").read_text().split()[1] not in events
             assert any(r["eventid"] == "cowrie.client.version" and r["version"].startswith("SSH-") for r in rows)

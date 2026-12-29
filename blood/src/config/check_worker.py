@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert all(set(e) == {"eventid", "sequence", "status", "protocol", "timestamp", "session",
                           "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch",
                           "command", "option_byte", "option_name", "duration_ms", "sensor", "message", "fingerprint", "ttylog",
-                          "orig_ip", "orig_port", "name", "value"} for e in events)
+                          "orig_ip", "orig_port", "name", "value", "hassh", "hasshAlgorithms",
+                          "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
     assert events[0]["eventid"] == "cowrie.session.connect"
@@ -64,6 +65,14 @@ with tempfile.TemporaryDirectory() as directory:
         recording = (Path(directory) / f"{session}.tty").read_bytes()
         assert rows[-2]["size"] == len(recording) == 74
         assert struct.unpack_from("<6I", recording, 50)[:4] == (2, 0, 0, 0)
+    result = subprocess.run([sys.argv[1], "--config", str(profile), "--transport-events"],
+                            env=env, input=b"M6\nU34\n", capture_output=True, timeout=5, check=True)
+    malformed = json.loads(result.stderr.splitlines()[1])
+    assert malformed["eventid"] == "cowrie.client.malformed_packet"
+    assert malformed["messagenum"] == 20 and malformed["datalen"] == 6 and "data" not in malformed
+    unexpected = json.loads(result.stderr.splitlines()[2])
+    assert unexpected["eventid"] == "cowrie.client.kex_unexpected"
+    assert unexpected["messagenum"] == 34 and unexpected["kexalg"] == ""
     logfile = Path(directory) / "sessions.jsonl"
     profile.write_text(sample.replace('json_file = ""', f'json_file = "{logfile.as_posix()}"')
                        .replace('sensor_name = "blood-cowrie"', 'sensor_name = "test-sensor"'))

@@ -45,7 +45,7 @@ COWRIE_LOCAL_PORT come from the accepted socket. Diagnostics and optional JSON g
 | Mode | Input and result |
 | --- | --- |
 | --ssh-settings | Prints port, auth and idle seconds, upload bytes and seconds, total and per-IP limits and the playback flag. Two more lines give identification and host key path. A zero byte cap disables uploads. |
-| --transport-events | One pipe per connection. S denotes session start. D and E carry LF-terminated JSON for refused forwarding and environment requests. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. Malformed or truncated frames finalize playback and close the session with status 1. |
+| --transport-events | One pipe per connection. S denotes session start. A carries a JSON array of six comma-separated client name-lists, M the malformed KEXINIT body length and U an unexpected pre-negotiation message number. Each ends with LF. D and E carry LF-terminated JSON for refused forwarding and environment requests. W carries two space-separated dimensions, K a public key fingerprint, V a JSON client version and T a JSON output string. These four payloads end with LF. EOF closes playback and the session. Malformed or truncated frames finalize playback and close the session with status 1. |
 | --auth | One JSON object with user and password via stdin, bounded to 4096 bytes. Exit 0 accepts, 1 rejects, 2 signals bad input or config. |
 | --frames | One LF-delimited command per line. JSON data frames carry text. The final end frame carries status, stop, source and timing. |
 | --upload | One complete binary payload via stdin. Exit 0 means Blood atomically wrote the SHA-256 named file. No remote path or mode is passed. |
@@ -142,14 +142,22 @@ unsupported. Unknown fields in some sections are ignored.
 
 ## Event coverage
 
-A source audit against src/cowrie/core/eventids.py found 17 of 51 upstream
-IDs in Blood producers. The Discord consumer accepts those same 17 IDs.
-This counts identifiers, not complete field parity. The 34 absent IDs fall
+The SSH observer reads at most a 255-byte identification line plus LF
+and a first packet with a length field of at most 35000. It forwards bytes
+unchanged to russh. Blood builds cowrie.client.kex from the offered lists
+and computes HASSH using MD5 for compatibility only. This identifier does
+not authenticate clients. The first-packet parser reports malformed KEXINIT
+bodies with message number and length only, and reports unexpected exchange
+messages 30, 32 and 34 before KEXINIT with an empty kexalg. It does not
+inspect later packets, rekeys or encrypted data. No raw packet is logged.
+
+A source audit against src/cowrie/core/eventids.py found 20 of 51 upstream
+IDs in Blood producers. The Discord consumer accepts those same 20 IDs.
+This counts identifiers, not complete field parity. The 31 absent IDs fall
 into these groups.
 
 | Count | Missing events | Reason |
 | ---: | --- | --- |
-| 3 | client.kex, client.kex_unexpected, client.malformed_packet | The bridge does not report raw SSH negotiation or packet parser details. An internal pipe failure is not a client packet error. |
 | 5 | command.chpasswd, command.success, session.input, session.file_download and its failed variant | These need command-specific callbacks from the integrated shell. An exit code of zero alone does not establish a Cowrie command.success event. |
 | 2 | telnet.exploit_attempt and telnet.exploit_success | Telnet handles option errors without emulating vulnerable services. |
 | 11 | direct-tcpip data, JA4, JA4H, redirect and tunnel, tunnelproxy-tcpip data, five proxy events | Forwarding is refused and there is no proxy backend. |

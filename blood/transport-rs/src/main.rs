@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+mod hello;
 mod upload;
 use russh::{
     Channel, ChannelId, Pty,
@@ -45,7 +46,7 @@ struct Worker {
 }
 struct Bridge {
     engine: Arc<Engine>,
-    events: tokio::process::ChildStdin,
+    events: tokio::io::DuplexStream,
     ready: Option<oneshot::Sender<()>>,
     worker: Option<Worker>,
     stream: Option<Channel<Msg>>,
@@ -63,7 +64,7 @@ struct Bridge {
 async fn terminal_data(
     s: &mut Session,
     id: ChannelId,
-    pipe: &mut tokio::process::ChildStdin,
+    pipe: &mut tokio::io::DuplexStream,
     playback: bool,
     text: &str,
 ) -> Result<()> {
@@ -606,8 +607,16 @@ async fn main() -> Result<()> {
             ..(*engine).clone()
         });
         let mut logger = connection.spawn("--transport-events")?;
-        let events = logger.stdin.take().unwrap();
+        let mut pipe = logger.stdin.take().unwrap();
+        let (events, mut reader) = tokio::io::duplex(8192);
+        let (hello_tx, hello_rx) = oneshot::channel();
+        let socket = hello::Hello::new(socket, hello_tx);
         tokio::spawn(async move {
+            if let Ok(frame) = hello_rx.await {
+                let _ = pipe.write_all(frame.as_bytes()).await;
+            }
+            let _ = tokio::io::copy(&mut reader, &mut pipe).await;
+            drop(pipe);
             let _ = logger.wait().await;
         });
         let handler = Bridge {

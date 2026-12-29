@@ -10,6 +10,9 @@ priv struct LocalPolicy {
     maximum: u64 = 5
     cache_size: u64 = 10
     peer: str = "127.0.0.1"
+    offers: Vec<str> = []
+    unexpected_kex: u32 = 0
+    malformed_length: u32 = 0
     metadata: ChannelMetadata = ChannelMetadata {}
     peer_port: u16 = 0
     local_port: u16 = 0

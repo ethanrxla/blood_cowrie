@@ -15,6 +15,7 @@ priv fn alert_text(line: str) -> Option<str> {
         "cowrie.command.input" | "cowrie.command.failed" |
         "cowrie.session.file_upload" | "cowrie.direct-tcpip.request" |
         "cowrie.telnet.option" | "cowrie.telnet.error" |
+        "cowrie.client.kex_unexpected" | "cowrie.client.kex" | "cowrie.client.malformed_packet" |
         "cowrie.session.params" | "cowrie.client.version" | "cowrie.client.fingerprint" | "cowrie.client.size" | "cowrie.client.var" => {},
         _ => return .None,
     }
