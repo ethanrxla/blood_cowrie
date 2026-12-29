@@ -21,6 +21,7 @@ priv struct LocalPolicy {
     session: str = ""
     protocol: str = "stdio"
     tty_dir: str = ""
+    tty_started: u64 = 0
     spool: str = ""
     discord: bool = false
     ssh_version: str = "SSH-2.0-BloodCowrie"

@@ -69,7 +69,10 @@ unsupported. Unknown fields in some sections are ignored.
   include absolute and line anchors, word boundaries, alternatives, groups,
   character classes, hex escapes, repetition, lookahead and fixed-width lookbehind. Limits are 256 pattern bytes, 12 group levels, 512 input
   bytes and a per-expression evaluation budget. Unsupported syntax such as
-  variable-width lookbehind and backreferences fails closed. Missing account files deny login.
+  variable-width lookbehind fails closed. Numeric and named backreferences
+  use a separate bounded evaluator with at most 32 groups, 2048 live paths
+  per frontier and 100000 evaluation steps. Combining lookaround with
+  references is unsupported. Missing account files deny login.
 * AuthRandom requires a private auth_state path. auth_class_parameters supplies
   the distinct-attempt range and FIFO cache capacity. The locked state file
   stores sensitive pair digests, up to 1024 peers and 8 MiB. Existing single-peer
@@ -96,6 +99,9 @@ unsupported. Unknown fields in some sections are ignored.
   text. Independent SSH event and command writers can emit out of order.
   This stream covers a subset of Cowrie events.
 * output.tty_dir enables UML output records. Use an existing private directory.
+  cowrie.log.open and cowrie.log.closed identify each recording by basename.
+  The close record reports duration_ms and the on-disk byte count including
+  record headers. Python Cowrie instead reports channel traffic bytes.
   SSH records the rendered payload, including prompts, CRLF and model deltas.
   Telnet records post-login prompts, local replies and streamed model output. Stdio records local
   replies. Input is excluded. Output can contain sensitive text. An abrupt

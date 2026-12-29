@@ -192,8 +192,9 @@ priv fn telnet(policy: LocalPolicy) -> u8 needs { http.Client, std.sys.Net, std.
         current.protocol = "telnet"
         current.local_port = port
         let start = std.sys.Clock.now()
-        tty_record(current, 1, "")
         record_local(current, "cowrie.session.connect", 0, 0)
+        current.tty_started = start
+        tty_record(current, 1, "")
         terminal_session(fd, current, db)
         tty_record(current, 2, "")
         std.sys.Net.close_quiet(move fd)

@@ -3,9 +3,18 @@ namespace cowrie
 
 // Byte-oriented search for administrator rules. Each bit in a frontier
 // represents a possible input offset. No recursive input backtracking.
-priv struct RuleParser { pattern: str, index: u64 = 0, ignore_case: bool }
+priv struct RuleParser {
+    pattern: str
+    index: u64 = 0
+    ignore_case: bool
+    groups: Vec<str> = []
+    closed: Vec<bool> = []
+    references: bool = false
+    assertions: bool = false
+}
 priv struct RuleNode {
     kind: u8
+    group_id: u64 = 0
     mask: Vec<bool> = []
     children: Vec<u64> = []
     low: u64 = 1
@@ -129,6 +138,19 @@ priv fn fixed_width(nodes: Vec<RuleNode>, index: u64) -> Option<u64> {
     .Some(width * node.low)
 }
 
+priv fn group_name(mut p: RuleParser, stop: u8) -> Option<str> {
+    let start = p.index
+    while p.index < p.pattern.len() && peek_rule(p) != stop {
+        let b = peek_rule(p)
+        if !class_byte('w', b) || (p.index == start && class_byte('d', b)) { return .None }
+        p.index += 1
+    }
+    if start == p.index || p.index == p.pattern.len() { return .None }
+    let name = portion(p.pattern, start, p.index)
+    p.index += 1
+    .Some(name)
+}
+
 priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> Option<u64> {
     if depth > 12 { return .None }
     let choices = RuleNode { kind: '|' }
@@ -142,31 +164,66 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
                 '(' => {
                     p.index += 1
                     node.kind = '&'
-                    if peek_rule(p) == '?' {
+                    let capture = peek_rule(p) != '?'
+                    let name = ""
+                    if !capture {
                         p.index += 1
                         let mode = peek_rule(p)
-                        if mode == '=' || mode == '!' { node.kind = mode }
-                        else if mode == '<' {
+                        p.index += 1
+                        if mode == 'P' {
+                            let tag = peek_rule(p)
                             p.index += 1
+                            if tag != '<' && tag != '=' { return .None }
+                            let .Some(label) = group_name(mut p, if tag == '<' { 62u8 } else { 41u8 }) else { return .None }
+                            name = label.clone()
+                            if tag == '=' {
+                                node.kind = 'R'
+                                for i in 0..p.groups.len() {
+                                    if p.groups[i] == name && p.closed[i] { node.group_id = i+1; break }
+                                }
+                                if node.group_id == 0 { return .None }
+                                p.references = true
+                            } else { capture = true }
+                        } else if mode == '=' || mode == '!' { node.kind = mode; p.assertions = true }
+                        else if mode == '<' {
                             let sign = peek_rule(p)
                             if sign != '=' && sign != '!' { return .None }
+                            p.index += 1
+                            p.assertions = true
                             node.kind = if sign == '=' { '<' } else { '>' }
                         } else if mode != ':' { return .None }
+                    }
+                    if capture {
+                        if !name.is_empty() {
+                            for previous in p.groups { if previous == name { return .None } }
+                        }
+                        p.groups.push(name.clone())
+                        p.closed.push(false)
+                        node.group_id = p.groups.len()
+                    }
+                    if node.kind != 'R' {
+                        let .Some(inner) = rule_group(mut p, mut nodes, depth+1) else { return .None }
+                        if peek_rule(p) != ')' { return .None }
                         p.index += 1
+                        if capture { p.closed[node.group_id-1] = true }
+                        if node.kind == '<' || node.kind == '>' {
+                            if fixed_width(nodes, inner).is_none() { return .None }
+                        }
+                        node.children.push(inner)
                     }
-                    let .Some(inner) = rule_group(mut p, mut nodes, depth+1) else { return .None }
-                    if peek_rule(p) != ')' { return .None }
-                    p.index += 1
-                    if node.kind == '<' || node.kind == '>' {
-                        if fixed_width(nodes, inner).is_none() { return .None }
-                    }
-                    node.children.push(inner)
                 }
                 '^' | '$' => { node.kind = c; p.index += 1 }
                 '+' | '*' | '?' | '{' | '}' => return .None,
                 _ => {
                     let escaped = if c == '\\' && p.index+1 < p.pattern.len() { p.pattern.byte(p.index+1) } else { 0u8 }
-                    if escaped == 'A' || escaped == 'Z' || escaped == 'b' || escaped == 'B' {
+                    if escaped >= '1' && escaped <= '9' {
+                        p.index += 1
+                        let .Some(number) = read_count(mut p) else { return .None }
+                        if number > p.groups.len() || !p.closed[number-1] { return .None }
+                        node.kind = 'R'
+                        node.group_id = number
+                        p.references = true
+                    } else if escaped == 'A' || escaped == 'Z' || escaped == 'b' || escaped == 'B' {
                         node.kind = escaped
                         p.index += 2
                     } else {
@@ -177,7 +234,7 @@ priv fn rule_group(mut p: RuleParser, mut nodes: Vec<RuleNode>, depth: u64) -> O
             }
             let q = peek_rule(p)
             if q == '+' || q == '*' || q == '?' || q == '{' {
-                if node.kind != 'm' && c != '(' { return .None }
+                if node.kind != 'm' && node.kind != 'R' && c != '(' { return .None }
                 p.index += 1
                 node.low = if q == '+' { 1 } else { 0 }
                 node.high = if q == '?' { 1 } else { 513 }
@@ -291,6 +348,10 @@ priv fn search_rule(pattern: str, value: str, insensitive: bool) -> Option<bool>
     let nodes: Vec<RuleNode> = []
     let .Some(root) = rule_group(mut p, mut nodes, 0) else { return .None }
     if p.index != pattern.len() { return .None }
+    if p.references {
+        if p.assertions || p.groups.len() > 32 { return .None }
+        return capture_search(nodes, root, value, p.groups.len(), insensitive)
+    }
     let positions: Vec<bool> = []
     for i in 0..(value.len()+1) { positions.push(true) }
     let budget: u64 = 2000000
@@ -317,4 +378,124 @@ test "bounded byte rule search handles anchors grouping classes and repetition" 
     assert search_rule("(?<!ab)e", "abe", false) == .Some(false)
     assert search_rule("(?<=ab|c)e", "ce", false).is_none()
     assert search_rule("(?<=a+)b", "ab", false).is_none()
+}
+
+// A backreference depends on the capture history at an offset. Keep these
+// histories separate only for rules that need them. Bound both the live
+// alternatives and total work. A refusal propagates to the entire decision.
+priv struct RulePath {
+    at: u64
+    starts: Vec<u64>
+    ends: Vec<u64>
+}
+
+priv fn rule_fold(b: u8, insensitive: bool) -> u8 {
+    if insensitive && b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn capture_atom(node: RuleNode, input: str, path: RulePath, insensitive: bool) -> Option<u64> {
+    let i = path.at
+    match node.kind {
+        'm' => if i < input.len() && node.mask[input.byte(i).to_u64()] { .Some(i+1) } else { .None },
+        '^' | 'A' => if i == 0 { .Some(i) } else { .None },
+        'Z' => if i == input.len() { .Some(i) } else { .None },
+        '$' => if i == input.len() || (i+1 == input.len() && input.byte(i) == 10) { .Some(i) } else { .None },
+        'b' | 'B' => {
+            let left = i > 0 && class_byte('w', input.byte(i-1))
+            let right = i < input.len() && class_byte('w', input.byte(i))
+            if (left != right) == (node.kind == 'b') { .Some(i) } else { .None }
+        }
+        'R' => {
+            let start = path.starts[node.group_id-1]
+            if start > input.len() { return .None }
+            let length = path.ends[node.group_id-1] - start
+            if i + length > input.len() { return .None }
+            for k in 0..length {
+                if rule_fold(input.byte(start+k), insensitive) != rule_fold(input.byte(i+k), insensitive) {
+                    return .None
+                }
+            }
+            .Some(i+length)
+        }
+        _ => .None,
+    }
+}
+
+priv fn capture_paths(nodes: Vec<RuleNode>, index: u64, input: str, seed: RulePath,
+    insensitive: bool, mut budget: u64) -> Option<Vec<RulePath>> {
+    let node = nodes[index]
+    let current: Vec<RulePath> = [seed.clone()]
+    let result: Vec<RulePath> = []
+    if node.low == 0 { result.push(seed.clone()) }
+    for step in 0..node.high {
+        let next: Vec<RulePath> = []
+        for path in current {
+            if budget == 0 { return .None }
+            budget -= 1
+            let ends: Vec<RulePath> = []
+            if node.kind == '&' {
+                ends.push(path.clone())
+                for child in node.children {
+                    let advanced: Vec<RulePath> = []
+                    for prior in ends {
+                        let .Some(paths) = capture_paths(nodes, child, input, prior, insensitive, mut budget) else { return .None }
+                        if paths.len()+advanced.len() > 2048 { return .None }
+                        for item in paths { advanced.push(item.clone()) }
+                    }
+                    ends = advanced.clone()
+                    if ends.is_empty() { break }
+                }
+            } else if node.kind == '|' {
+                for child in node.children {
+                    let .Some(paths) = capture_paths(nodes, child, input, path, insensitive, mut budget) else { return .None }
+                    if paths.len()+ends.len() > 2048 { return .None }
+                    for item in paths { ends.push(item.clone()) }
+                }
+            } else if capture_atom(node, input, path, insensitive) is .Some(at) {
+                let advanced = path.clone()
+                advanced.at = at
+                ends.push(advanced)
+            }
+            for item in ends {
+                let updated = item.clone()
+                if node.kind == '&' && node.group_id != 0 {
+                    updated.starts[node.group_id-1] = path.at
+                    updated.ends[node.group_id-1] = updated.at
+                }
+                if step+1 >= node.low { result.push(updated.clone()) }
+                if step+1 < node.high && (path.at != updated.at || step+1 < node.low) {
+                    next.push(updated)
+                }
+                if result.len() > 2048 || next.len() > 2048 { return .None }
+            }
+        }
+        if next.is_empty() { break }
+        current = next.clone()
+    }
+    .Some(result)
+}
+
+priv fn capture_search(nodes: Vec<RuleNode>, root: u64, input: str, count: u64, insensitive: bool) -> Option<bool> {
+    let seed = RulePath { at: 0, starts: [], ends: [] }
+    for i in 0..count {
+        seed.starts.push(input.len()+1)
+        seed.ends.push(0)
+    }
+    let budget: u64 = 100000
+    for pos in 0..(input.len()+1) {
+        seed.at = pos
+        let .Some(paths) = capture_paths(nodes, root, input, seed, insensitive, mut budget) else { return .None }
+        if !paths.is_empty() { return .Some(true) }
+    }
+    .Some(false)
+}
+
+test "capture histories retain alternatives, unset groups fail and invalid references refuse" {
+    assert search_rule("^(a|ab)\\1$", "abab", false) == .Some(true)
+    assert search_rule("^(a)?b\\1$", "b", false) == .Some(false)
+    assert search_rule("^(?P<word>[a-z]+)-(?P=word)$", "Lab-lab", true) == .Some(true)
+    assert search_rule("^(?P<word>[a-z]+)-(?P=word)$", "lab-labs", true) == .Some(false)
+    assert search_rule("(a)\\2", "a", false).is_none()
+    assert search_rule("(a\\1)", "a", false).is_none()
+    assert search_rule("(a|a){12}\\1", "aaaaaaaaaaaaa", false).is_none()
 }

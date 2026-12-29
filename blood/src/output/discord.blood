@@ -9,6 +9,7 @@ priv fn alert_text(line: str) -> Option<str> {
     let .Ok(e) = try std.json.decode<LocalEvent>(line) else { return .None }
     let id = std.num.parse_u64(e.session) ?? return .None
     match e.eventid {
+        "cowrie.log.open" | "cowrie.log.closed" |
         "cowrie.session.connect" | "cowrie.session.closed" |
         "cowrie.login.success" | "cowrie.login.failed" |
         "cowrie.command.input" | "cowrie.command.failed" |

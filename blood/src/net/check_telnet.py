@@ -105,5 +105,9 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                    and e["option_name"] == "NAWS" and e["option_byte"] == 31 for e in rows)
         assert any(e["eventid"] == "cowrie.client.size" and (e["width"], e["height"]) == (120, 35) for e in rows)
         assert any(e["eventid"] == "cowrie.telnet.error" for e in rows)
+        closed = [e for e in rows if e["eventid"] == "cowrie.log.closed"]
+        assert len(closed) == 5
+        for event in closed:
+            assert (root / event["ttylog"]).stat().st_size == event["size"]
         assert any(e["eventid"] == "cowrie.session.closed" and e["duration_ms"] >= 950 for e in rows)
 print("Telnet login, negotiation, Ctrl-C, command, idle timeout, reconnect, streaming, fallback and playback passed")

@@ -24,14 +24,16 @@ with tempfile.TemporaryDirectory() as directory:
                     r"[^A-C]\s", r"^a.*c$", r"^(ab){2}$", r"^x\.y$", r"^(a?)*$", r"\A\w+\Z",
                     r"\babc\b", r"\Bbc", r"^[\x41-\x5a]+", r"^(?!abc)\w+$", r"a(?=b)c?",
                     r"(?=([a-z]+)[0-9])\w+", r"^[^\x20]+$", r"(?<=a)b", r"(?<!a)b",
-                    r"(?<=ab|xy)c", r"(?<=\w{2})\d"):
+                    r"(?<=ab|xy)c", r"(?<=\w{2})\d", r"(a)\1", r"^([a-z]+)\1$",
+                    r"^(a|ab)\1$", r"^(a)?b\1$", r"^(?P<word>\w+)-(?P=word)$",
+                    r"^([a-z])([0-9])\2\1$", r"^([a-z])+\1$", r"^()\1$"):
         for flag in ("", "i"):
             db.write_text(f"/^lab$/:x:!/{pattern}/{flag}\n*:x:*\n")
             regex = re.compile(pattern.encode(), re.I if flag else 0)
-            for value in ("abc", "aBc", "ROOT42", "z ", "abab", "x.y", "A", ""):
+            for value in ("abc", "aBc", "ROOT42", "z ", "abab", "x.y", "A", "", "aa", "aA", "b", "abc-ABC", "a11a", "aba", "abb"):
                 assert decision(value) == (regex.search(value.encode()) is None), (pattern, flag, value)
                 checks += 1
-    for invalid in ("[", "a{5,1}", "(?<=a+)", r"(a)\1"):
+    for invalid in ("[", "a{5,1}", "(?<=a+)", r"(a)\2"):
         db.write_text(f"lab:x:!/{invalid}/\n*:x:*\n")
         assert not decision("other")
     print(checks, "Python byte-regex comparisons and 4 refusal cases passed")

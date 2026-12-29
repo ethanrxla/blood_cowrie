@@ -151,8 +151,9 @@ pub fn main() -> u8 {
                 return 2
             }
             if policy.protocol != "ssh" { record_local(policy, "cowrie.session.connect", 0, 0) }
-            tty_record(policy, 1, "")
             let started = std.sys.Clock.now()
+            policy.tty_started = started
+            tty_record(policy, 1, "")
             let status = serve(cfg, policy)
             tty_record(policy, 2, "")
             if policy.protocol != "ssh" {

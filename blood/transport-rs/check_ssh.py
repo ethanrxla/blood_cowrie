@@ -154,7 +154,11 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             assert "cowrie.session.closed" in events
             recordings = []
             for path in playback.glob("*.tty"):
+                lifecycle = [r for r in rows if r["ttylog"] == path.name]
+                assert [r["eventid"] for r in lifecycle] == ["cowrie.log.open", "cowrie.log.closed"], lifecycle
+                assert all(r["session"] == path.stem for r in lifecycle)
                 raw = path.read_bytes()
+                assert lifecycle[1]["size"] == len(raw)
                 assert b"fixture" not in raw
                 ops = []
                 output = bytearray()

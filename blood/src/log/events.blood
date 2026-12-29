@@ -26,6 +26,7 @@ priv struct LocalEvent {
     duration: u64 = 0
     duration_ms: u64 = 0
     sensor: str = ""
+    ttylog: str = ""
     message: str = ""
 }
 
@@ -57,6 +58,8 @@ priv fn event_message(e: LocalEvent) -> str {
         "cowrie.client.version" => "Remote SSH version: ${e.version}",
         "cowrie.telnet.option" => "Telnet ${e.command} ${e.option_name}",
         "cowrie.session.params" => "",
+        "cowrie.log.open" => "Opening TTY Log: ${e.ttylog}",
+        "cowrie.log.closed" => "Closing TTY Log: ${e.ttylog} after ${e.duration_ms} milliseconds",
         "cowrie.login.success" => "Login succeeded",
         "cowrie.login.failed" => "Login failed",
         "cowrie.command.input" => "Command received",
@@ -81,6 +84,9 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
             src_port: policy.peer_port, dst_port: policy.local_port }
+        if eventid == "cowrie.log.open" || eventid == "cowrie.log.closed" {
+            event.ttylog = "${policy.session}.tty"
+        }
         event.message = event_message(event)
         let encoded = std.json.encode(event)
         if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
@@ -116,7 +122,13 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
     let path = "${policy.tty_dir}/${policy.session}.tty"
     let fd = std.sys.Fs.open(path, .Append) ?? { std.sys.Stdio.eprintln("tty open failed"); return }
     defer { std.sys.Fs.close(move fd) ?? () }
-    std.sys.Fs.write_all(fd, data.view_of()) ?? std.sys.Stdio.eprintln("tty write failed")
+    std.sys.Fs.write_all(fd, data.view_of()) ?? { std.sys.Stdio.eprintln("tty write failed"); return }
+    if op == 1 { record_local(policy, "cowrie.log.open", 0, 0) }
+    if op == 2 {
+        let size = std.sys.Fs.size(fd) ?? { std.sys.Stdio.eprintln("tty size failed"); return }
+        let elapsed = (std.sys.Clock.now() - policy.tty_started) / 1000000
+        write_event(policy, "cowrie.log.closed", 0, 0, "", size, elapsed)
+    }
 }
 
 // Single-byte events and T-prefixed JSON output strings share this pipe. EOF closes the session
@@ -125,6 +137,7 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
     let buf = std.bytes.Bytes.with_capacity(256)
     let writing: u8 = 0
     let opened = false
+    let playback = policy.clone()
     let payload: Vec<u8> = []
     let start = std.sys.Clock.now()
     record_local(policy, "cowrie.session.connect", 0, 0)
@@ -139,8 +152,12 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
                     let raw = payload.to_str() ?? return 1
                     if writing == 'T' {
                         let .Ok(text) = try std.json.decode<str>(raw) else { return 1 }
-                        if !opened { tty_record(policy, 1, ""); opened = true }
-                        tty_record(policy, 3, text)
+                        if !opened {
+                            playback.tty_started = std.sys.Clock.now()
+                            tty_record(playback, 1, "")
+                            opened = true
+                        }
+                        tty_record(playback, 3, text)
                     } else if writing == 'K' {
                         if !raw.starts_with("SHA256:") || raw.len() > 96 { return 1 }
                         let event = policy.clone()
@@ -177,7 +194,7 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
             record_local(policy, name, 0, 0)
         }
     }
-    if opened { tty_record(policy, 2, "") }
+    if opened { tty_record(playback, 2, "") }
     write_event(policy, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000)
     0
 }
