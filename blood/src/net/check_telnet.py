@@ -121,6 +121,9 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                    and e["option_name"] == "NAWS" and e["option_byte"] == 31 for e in rows)
         assert any(e["eventid"] == "cowrie.client.size" and (e["width"], e["height"]) == (120, 35) for e in rows)
         assert any(e["eventid"] == "cowrie.telnet.error" for e in rows)
+        logins = [(e["eventid"][13:], e["username"], e["password"]) for e in rows if e["eventid"].startswith("cowrie.login.")]
+        assert logins[0] == ("failed", "guest", "wrong") and ("success", "guest", "fixture") in logins, logins
+        assert any(e["eventid"] == "cowrie.command.input" and e["input"] == "fixture-command" for e in rows)
         closed = [e for e in rows if e["eventid"] == "cowrie.log.closed"]
         assert len(closed) == 5
         for event in closed:

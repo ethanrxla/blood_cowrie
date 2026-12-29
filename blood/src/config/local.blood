@@ -28,9 +28,12 @@ priv struct LocalPolicy {
     tty_started: u64 = 0
     spool: str = ""
     discord: bool = false
-    ssh_version: str = "SSH-2.0-BloodCowrie"
+    ssh_version: str = "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
     host_key: str = ""
     version: str = ""
+    username: str = ""
+    password: str = ""
+    input: str = ""
     fingerprint: str = ""
     option_name: str = ""
     option_byte: u8 = 0

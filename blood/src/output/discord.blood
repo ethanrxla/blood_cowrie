@@ -2,46 +2,30 @@
 namespace cowrie
 
 @derive(std.Json)
-priv struct Notification { content: str }
+priv struct Mentions { parse: Vec<str> = [] }
 
-// Minimize data at rest as well as on the wire.
 @derive(std.Json)
-priv struct QueuedAlert {
-    eventid: str
-    session: str
-    sequence: u64
-    status: u8
-}
+priv struct Notification { content: str, allowed_mentions: Mentions = Mentions {} }
 
-priv fn queue_fields(event: LocalEvent) -> QueuedAlert {
-    QueuedAlert { eventid: event.eventid.clone(), session: event.session.clone(),
-        sequence: event.sequence, status: event.status }
-}
+// Discord rejects messages over 2000 characters. The JSON log keeps the full text.
+const ALERT_TEXT: u64 = 1600
 
-priv fn parse_alert(line: str) -> Option<QueuedAlert> {
-    let decoded = try std.json.decode<QueuedAlert>(line)
-    if decoded is .Ok(alert) { return .Some(alert.clone()) }
-    // Receipts queued before the schema change used complete local events.
-    let .Ok(event) = try std.json.decode<LocalEvent>(line) else { return .None }
-    .Some(queue_fields(event))
-}
-
-// Reconstruct from a fixed vocabulary. Never forward raw JSON or terminal data.
+// Attacker text goes inside a code block with backticks replaced, and
+// allowed_mentions is empty, so it cannot ping anyone or break the layout.
 priv fn alert_text(line: str) -> Option<str> {
-    let .Some(e) = parse_alert(line) else { return .None }
-    let id = std.num.parse_u64(e.session) ?? return .None
-    match e.eventid {
-        "cowrie.log.open" | "cowrie.log.closed" |
-        "cowrie.session.connect" | "cowrie.session.closed" |
-        "cowrie.login.success" | "cowrie.login.failed" |
-        "cowrie.command.input" | "cowrie.command.failed" |
-        "cowrie.session.file_upload" | "cowrie.direct-tcpip.request" |
-        "cowrie.telnet.option" | "cowrie.telnet.error" |
-        "cowrie.client.kex_unexpected" | "cowrie.client.kex" | "cowrie.client.malformed_packet" |
-        "cowrie.session.params" | "cowrie.client.version" | "cowrie.client.fingerprint" | "cowrie.client.size" | "cowrie.client.var" => {},
-        _ => return .None,
+    let .Ok(e) = try std.json.decode<LocalEvent>(line) else { return .None }
+    if !e.eventid.starts_with("cowrie.") { return .None }
+    let body = if e.message.is_empty() { e.eventid.clone() } else { std.text.replace(e.message, "`", "'") }
+    if body.len() > ALERT_TEXT {
+        let cut = ""
+        for c in body.chars() {
+            if cut.len() + 4 > ALERT_TEXT { break }
+            std.text.push_scalar(mut cut, c)
+        }
+        body = "$cut..."
     }
-    .Some("Session $id - ${e.eventid} - sequence ${e.sequence} - status ${e.status}")
+    let from = if e.src_ip.is_empty() { "local" } else { "${e.src_ip}:${e.src_port}" }
+    .Some("**${e.eventid}** from `$from` (${e.protocol}, ${e.sensor}, session ${e.session})\n```\n$body\n```")
 }
 
 priv fn post_alert(url: str, content: str) -> bool needs { http.Client } {
@@ -76,17 +60,22 @@ priv fn discord_sink(policy: LocalPolicy) -> u8 needs { std.sys.Env, std.sys.Fs,
     if failed { 1 } else { 0 }
 }
 
-test "alert fields are restricted to event IDs and numbers" {
-    let e = LocalEvent { eventid: "cowrie.login.failed", session: "13", sequence: 1,
-        status: 1, protocol: "ignored", timestamp: "ignored" }
+test "alerts show source, message and defuse markup" {
+    let e = LocalEvent { eventid: "cowrie.login.failed", session: "13", sequence: 1, status: 1,
+        protocol: "ssh", timestamp: "now", src_ip: "203.0.113.9", sensor: "pot",
+        message: "login attempt [root/```@everyone] failed" }
     let assert .Some(msg) = alert_text(std.json.encode(e))
-    assert !msg.contains("ignored")
-    let compact = std.json.encode(queue_fields(e))
-    assert !compact.contains("ignored")
-    assert alert_text(compact) == .Some(msg)
+    assert msg.contains("cowrie.login.failed") && msg.contains("203.0.113.9") && msg.contains("pot")
+    assert msg.contains("login attempt [root/'''@everyone] failed")
+    assert std.json.encode(Notification { content: msg.clone() }).contains("\"allowed_mentions\":{\"parse\":[]}")
     assert alert_text("bad frame").is_none()
-    e.eventid = "other"
-    assert alert_text(std.json.encode(e)).is_none()
+    e.eventid = "cowrie.session.file_download"
+    assert alert_text(std.json.encode(e)).is_some()
+    let long_line = ""
+    for i in 0..5000 { long_line.push("x") }
+    e.message = long_line.clone()
+    let assert .Some(long) = alert_text(std.json.encode(e))
+    assert long.len() < 2000
 }
 
 test "alert delivery only acknowledges successful HTTP responses" {

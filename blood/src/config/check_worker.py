@@ -32,13 +32,17 @@ with tempfile.TemporaryDirectory() as directory:
                           "src_ip", "src_port", "dst_ip", "dst_port", "size", "shasum", "duration", "width", "height", "version", "arch",
                           "command", "option_byte", "option_name", "duration_ms", "sensor", "message", "fingerprint", "ttylog",
                           "orig_ip", "orig_port", "name", "value", "hassh", "hasshAlgorithms",
-                          "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
+                          "username", "password", "input", "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
     assert events[0]["eventid"] == "cowrie.session.connect"
     assert events[-1]["eventid"] == "cowrie.session.closed"
     assert [e["sequence"] for e in events if e["eventid"] == "cowrie.command.failed"] == [2, 4]
-    assert b"abc" not in result.stderr
+    typed = [e for e in events if e["eventid"] == "cowrie.command.input"]
+    assert typed[0]["input"] == "echo abc" and typed[0]["message"] == "CMD: echo abc", typed
+    assert typed[2]["input"] == "pwd" and typed[3]["input"] == "\\xff", typed
+    failed = [e for e in events if e["eventid"] == "cowrie.command.failed"]
+    assert failed[1]["input"] == "\\xff", failed
     profile.write_text(sample.replace('tty_dir = ""', f'tty_dir = "{Path(directory).as_posix()}"'))
     result = run(profile, b"pwd\n")
     assert result.returncode == 0, result
@@ -80,7 +84,7 @@ with tempfile.TemporaryDirectory() as directory:
         runs = list(pool.map(lambda _: run(profile, b"echo private-marker\n"), range(12)))
     assert all(not r.stderr and r.returncode == 0 for r in runs)
     rows = [json.loads(row) for row in logfile.read_bytes().splitlines()]
-    assert len(rows) == 36 and b"private-marker" not in logfile.read_bytes()
+    assert len(rows) == 36 and sum(row["input"] == "echo private-marker" for row in rows) == 12
     assert all(row["sensor"] == "test-sensor" for row in rows)
     assert sum(r["eventid"] == "cowrie.session.closed" for r in rows) == 12
     profile.write_text(sample.replace('json_file = ""', f'json_file = "{logfile.as_posix()}/bad"'))
@@ -93,9 +97,9 @@ with tempfile.TemporaryDirectory() as directory:
                        .replace('spool = ""', f'spool = "{spool.as_posix()}"'))
     assert run(profile, b"echo private-marker\n").returncode == 0
     pending = list(spool.glob("*.pending"))
-    assert len(pending) == 3 and all("private-marker" not in f.read_text() for f in pending)
+    assert len(pending) == 3
     alerts = [json.loads(f.read_bytes()) for f in pending]
-    assert all(set(a) == {"session", "eventid", "sequence", "status"} for a in alerts)
+    assert any(a["input"] == "echo private-marker" for a in alerts), alerts
     assert {a["eventid"] for a in alerts} == {"cowrie.session.connect", "cowrie.command.input", "cowrie.session.closed"}
     offline = subprocess.run([sys.argv[1], "--config", str(profile), "--discord"],
                              env={k:v for k,v in os.environ.items() if k.upper() != "COWRIE_DISCORD_WEBHOOK"},
@@ -110,6 +114,24 @@ with tempfile.TemporaryDirectory() as directory:
                               capture_output=True, timeout=5)
         assert auth.returncode == code, (code, auth)
     assert "second" not in state.read_text()
+    # Attempted credentials are Cowrie's core record: login.success and login.failed carry both.
+    db = Path(directory) / "users.txt"
+    db.write_text("root:x:toor\n")
+    profile.write_text(sample.replace("etc/userdb.txt", db.as_posix())
+                       .replace("json_stderr = false", "json_stderr = true"))
+    for user, value, code, name in [("root", "toor", 0, "success"), ("admin", "p\n\u00e9\\", 1, "failed")]:
+        auth = subprocess.run([sys.argv[1], "--config", str(profile), "--auth"],
+                              input=json.dumps(dict(user=user, password=value)).encode(),
+                              capture_output=True, timeout=5)
+        assert auth.returncode == code, auth
+        event = json.loads(auth.stderr)
+        shown = value if code == 0 else "p\\x0a\\xc3\\xa9\\\\"
+        assert event["eventid"] == "cowrie.login." + name
+        assert event["username"] == user and event["password"] == shown, event
+        tail = "succeeded" if code == 0 else "failed"
+        assert event["message"] == f"login attempt [{user}/{shown}] {tail}", event
+    profile.write_text(sample.replace('"UserDB"', '"AuthRandom"').replace('"2,5,10"', '"2,2,10"')
+                       .replace('auth_state = ""', f'auth_state = "{state.as_posix()}"'))
     # Use only synthetic worker metadata, without opening alternate endpoints.
     for address, value, code in [("127.0.0.2", "different", 1), ("127.0.0.3", "second", 0),
                                  ("127.0.0.2", "next", 0), ("127.0.0.1", "second", 0)]:
@@ -123,4 +145,4 @@ with tempfile.TemporaryDirectory() as directory:
     profile.write_text(sample.replace("4096", "4097"))
     invalid = run(profile, b"pwd\n")
     assert invalid.returncode == 2 and not invalid.stdout
-    print("worker configuration, framing and redaction passed")
+    print("worker configuration, framing, credentials and command logging passed")

@@ -89,12 +89,12 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { std.sys.Fs, htt
                 }
                 let parsed = try line.to_str()
                 sequence += 1
-                record_local(policy, "cowrie.command.input", sequence, 0)
+                record_command(policy, "cowrie.command.input", line, sequence, 0)
                 let more = match parsed {
                     .Ok(cmd) => run_line(mut s, config, policy, cmd, overflow),
                     .Err(_) => run_line(mut s, config, policy, "", true),
                 }
-                if s.status != 0 { record_local(policy, "cowrie.command.failed", sequence, s.status) }
+                if s.status != 0 { record_command(policy, "cowrie.command.failed", line, sequence, s.status) }
                 if !more || eof { return s.status }
                 line.clear()
                 overflow = false

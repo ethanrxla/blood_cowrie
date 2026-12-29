@@ -12,6 +12,61 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::timeout,
 };
+/// Stock Debian 13 sshd (openssh-server 1:10.0p1-7+deb13u4), in its order.
+/// russh does not implement UMAC, so sshd's four umac entries are left out.
+fn debian_algorithms() -> russh::Preferred {
+    use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
+    use russh::{cipher, compression, kex, mac};
+    russh::Preferred {
+        kex: vec![
+            kex::MLKEM768X25519_SHA256,
+            kex::SNTRUP761X25519_SHA512,
+            kex::SNTRUP761X25519_SHA512_OPENSSH,
+            kex::CURVE25519,
+            kex::CURVE25519_PRE_RFC_8731,
+            kex::ECDH_SHA2_NISTP256,
+            kex::ECDH_SHA2_NISTP384,
+            kex::ECDH_SHA2_NISTP521,
+            kex::EXTENSION_SUPPORT_AS_SERVER,
+            kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+        ]
+        .into(),
+        key: vec![
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha512),
+            },
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha256),
+            },
+            Algorithm::Ecdsa {
+                curve: EcdsaCurve::NistP256,
+            },
+            Algorithm::Ed25519,
+        ]
+        .into(),
+        cipher: vec![
+            cipher::CHACHA20_POLY1305,
+            cipher::AES_128_GCM,
+            cipher::AES_256_GCM,
+            cipher::AES_128_CTR,
+            cipher::AES_192_CTR,
+            cipher::AES_256_CTR,
+        ]
+        .into(),
+        mac: vec![
+            mac::HMAC_SHA256_ETM,
+            mac::HMAC_SHA512_ETM,
+            mac::HMAC_SHA1_ETM,
+            mac::HMAC_SHA256,
+            mac::HMAC_SHA512,
+            mac::HMAC_SHA1,
+        ]
+        .into(),
+        compression: vec![compression::NONE, compression::ZLIB_LEGACY].into(),
+        ..russh::Preferred::DEFAULT
+    }
+}
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -62,8 +117,23 @@ struct Bridge {
     escape: u8,
     cr: bool,
     pty: bool,
+    hidden: bool, // the worker is reading a simulated password
+    echo: Vec<u8>,
     last_status: u32,
     closed: bool,
+}
+async fn record_output(
+    pipe: &mut tokio::io::DuplexStream,
+    playback: bool,
+    text: &str,
+) -> Result<()> {
+    if playback {
+        let mut record = vec![b'T'];
+        serde_json::to_writer(&mut record, text)?;
+        record.push(b'\n');
+        pipe.write_all(&record).await?;
+    }
+    Ok(())
 }
 async fn terminal_data(
     s: &mut Session,
@@ -73,15 +143,26 @@ async fn terminal_data(
     text: &str,
 ) -> Result<()> {
     s.data(id, text.as_bytes().to_vec())?;
-    if playback {
-        let mut record = vec![b'T'];
-        serde_json::to_writer(&mut record, text)?;
-        record.push(b'\n');
-        pipe.write_all(&record).await?;
-    }
-    Ok(())
+    record_output(pipe, playback, text).await
 }
 impl Bridge {
+    // Typed text goes back as one packet per client packet, like a PTY.
+    fn flush_echo(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        if !self.echo.is_empty() {
+            s.data(id, std::mem::take(&mut self.echo))?;
+        }
+        Ok(())
+    }
+
+    // Edits in the middle of a line repaint it. At the end, plain echo is enough.
+    fn show_edit(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
+        if self.hidden {
+            return Ok(());
+        }
+        self.flush_echo(id, s)?;
+        self.redraw(id, s)
+    }
+
     fn cursor_right(&mut self, remove: bool) {
         while let Some(b) = self.right.pop() {
             if !remove {
@@ -267,6 +348,7 @@ impl Bridge {
                 }
                 Some("end") => {
                     self.last_status = frame["status"].as_u64().ok_or("bad status")?.try_into()?;
+                    self.hidden = frame["hidden"] == true;
                     if exec || frame["stop"] == true {
                         self.finish_shell(id, s).await?;
                         return Ok(false);
@@ -516,6 +598,9 @@ impl server::Handler for Bridge {
             if skip {
                 continue;
             }
+            if matches!(b, 3 | 4 | 10 | 13) {
+                self.flush_echo(id, s)?;
+            }
             match b {
                 3 => {
                     self.pending.clear();
@@ -534,20 +619,27 @@ impl server::Handler for Bridge {
                     terminal_data(s, id, &mut self.events, self.engine.playback, "^C\r\n$ ")
                         .await?;
                 }
-                12 if self.pty && self.escape == 0 => self.redraw(id, s)?,
+                12 if self.pty && self.escape == 0 => self.show_edit(id, s)?,
                 16 | 14 if self.pty && self.escape == 0 => {
                     if self.recall(b == 16) {
-                        self.redraw(id, s)?;
+                        self.show_edit(id, s)?;
                     }
                 }
                 b'A' | b'B' if self.pty && self.escape == 2 => {
                     self.escape = 0;
                     if self.recall(b == b'A') {
-                        self.redraw(id, s)?;
+                        self.show_edit(id, s)?;
                     }
                 }
-                _ if self.pty && !matches!(b, 10 | 13) && self.cursor_key(b) => continue,
-                21 if self.pty => self.pending.clear(),
+                _ if self.pty && !matches!(b, 10 | 13) && self.cursor_key(b) => {
+                    if self.escape == 0 {
+                        self.show_edit(id, s)?;
+                    }
+                }
+                21 if self.pty => {
+                    self.pending.clear();
+                    self.show_edit(id, s)?;
+                }
                 23 if self.pty => {
                     // Erase trailing blanks, then one word. ASCII delimiters
                     // cannot split a UTF-8 scalar, even across data packets.
@@ -560,8 +652,12 @@ impl server::Handler for Bridge {
                         }
                         self.pending.pop();
                     }
+                    self.show_edit(id, s)?;
                 }
-                4 if self.pty && !self.right.is_empty() => self.cursor_right(true),
+                4 if self.pty && !self.right.is_empty() => {
+                    self.cursor_right(true);
+                    self.show_edit(id, s)?;
+                }
                 4 if self.pty && !self.pending.is_empty() => continue,
                 4 => {
                     self.finish_shell(id, s).await?;
@@ -569,9 +665,17 @@ impl server::Handler for Bridge {
                 }
                 8 | 127 => {
                     // Backspace deletes one UTF-8 character, including across SSH packets.
+                    let empty = self.pending.is_empty();
                     while let Some(last) = self.pending.pop() {
                         if last & 0xc0 != 0x80 {
                             break;
+                        }
+                    }
+                    if self.pty && !empty {
+                        if !self.right.is_empty() {
+                            self.show_edit(id, s)?;
+                        } else if !self.hidden {
+                            self.echo.extend_from_slice(b"\x08 \x08");
                         }
                     }
                 }
@@ -579,21 +683,34 @@ impl server::Handler for Bridge {
                     self.escape = 0;
                     self.pending.extend(self.right.drain(..).rev());
                     if self.pty {
-                        self.remember();
-                        terminal_data(s, id, &mut self.events, self.engine.playback, "\r\n")
-                            .await?;
+                        let mut shown = String::new();
+                        if !self.hidden {
+                            self.remember();
+                            shown = String::from_utf8_lossy(&self.pending).into_owned();
+                        }
+                        shown.push_str("\r\n");
+                        s.data(id, b"\r\n".to_vec())?;
+                        // The client already saw the line echoed. Playback gets the finished line.
+                        record_output(&mut self.events, self.engine.playback, &shown).await?;
                     }
                     if !self.line(id, s, false).await? {
                         break;
                     }
                 }
                 _ if self.pending.len() + self.right.len() < self.engine.line_bytes => {
-                    self.pending.push(b)
+                    self.pending.push(b);
+                    if self.pty && !self.hidden {
+                        if self.right.is_empty() {
+                            self.echo.push(b);
+                        } else if b < 128 {
+                            self.show_edit(id, s)?;
+                        }
+                    }
                 }
                 _ => return Err("line limit".into()),
             }
         }
-        Ok(())
+        self.flush_echo(id, s)
     }
     async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<()> {
         if self.closed {
@@ -656,12 +773,24 @@ async fn main() -> Result<()> {
     let banner = lines.next().ok_or("missing SSH identification")?;
     config.server_id = russh::SshId::Standard(banner.to_string().into());
     let key_path = lines.next().ok_or("missing host key setting")?;
-    let key = if key_path.is_empty() {
-        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?
-    } else {
-        russh::keys::load_secret_key(key_path, None)?
-    };
-    config.keys.push(key);
+    if key_path.is_empty() {
+        config.keys.push(russh::keys::PrivateKey::random(
+            &mut rand::rng(),
+            russh::keys::Algorithm::Ed25519,
+        )?);
+    }
+    // Debian has three host keys: RSA, ECDSA and Ed25519.
+    for path in key_path.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        config.keys.push(russh::keys::load_secret_key(path, None)?);
+    }
+    config.preferred = debian_algorithms();
+    config.max_auth_attempts = 6;
+    config.methods = [
+        russh::MethodKind::PublicKey,
+        russh::MethodKind::Password,
+        russh::MethodKind::KeyboardInteractive,
+    ][..]
+        .into();
     // OpenSSH starts with a method-discovery request, not a password attempt.
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.inactivity_timeout = Some(Duration::from_secs(idle));
@@ -673,6 +802,7 @@ async fn main() -> Result<()> {
         std::collections::BTreeMap::<std::net::IpAddr, std::sync::Weak<Semaphore>>::new();
     loop {
         let (socket, peer) = listener.accept().await?;
+        let _ = socket.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
         };
@@ -726,6 +856,8 @@ async fn main() -> Result<()> {
             escape: 0,
             cr: false,
             pty: false,
+            hidden: false,
+            echo: vec![],
             last_status: 0,
             closed: false,
         };

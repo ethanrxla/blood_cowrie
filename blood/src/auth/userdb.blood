@@ -75,12 +75,9 @@ priv fn authenticate(policy: LocalPolicy) -> u8 needs { std.sys.Stdio, std.sys.F
     }
     let text = input.to_str() ?? return 2
     let .Ok(a) = try std.json.decode<Attempt>(text) else { return 2 }
-    if check_login(policy, db, a) {
-        record_local(policy, "cowrie.login.success", 0, 0)
-        return 0
-    }
-    record_local(policy, "cowrie.login.failed", 0, 1)
-    1
+    let accepted = check_login(policy, db, a)
+    record_login(policy, a, accepted)
+    if accepted { 0 } else { 1 }
 }
 
 // Mirrors src/cowrie/test/test_auth.py UserDBRuleTests.

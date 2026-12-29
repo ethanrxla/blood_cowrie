@@ -16,7 +16,8 @@ only the intended transport and choose port 0 to allocate an ephemeral port.
   stdout. The default is an ephemeral Ed25519 key. Set ssh.host_key to an
   existing unencrypted lab key outside the repository for a stable identity.
   Never reuse a production host key. ssh.ssh_version sets the identification
-  line and defaults to SSH-2.0-BloodCowrie.
+  line and defaults to the stock Debian 13 value. host_key accepts several paths
+  separated by commas. Use an RSA, an ECDSA and an Ed25519 key, as Debian does.
 * Telnet runs as `WORKER --config PROFILE --telnet`. It prints its port too.
   It serves one client at a time. Negotiation emits cowrie.telnet.option
   with command, option_name and option_byte. NAWS reports width and height
@@ -49,7 +50,7 @@ COWRIE_LOCAL_PORT come from the accepted socket. Diagnostics and optional JSON g
 | --auth | One JSON object with user and password via stdin, bounded to 4096 bytes. Exit 0 accepts, 1 rejects, 2 signals bad input or config. |
 | --frames | One LF-delimited command per line. JSON data frames carry text. The final end frame carries status, stop, source and timing. |
 | --upload | One complete binary payload via stdin. Exit 0 means Blood atomically wrote the SHA-256 named file. No remote path or mode is passed. |
-| --discord | Drain one snapshot of queued, redacted events. Requires explicit opt-in and a webhook in the consumer environment only. |
+| --discord | Drain one snapshot of queued events. Requires explicit opt-in and a webhook in the consumer environment only. |
 
 ## Configuration and remaining differences
 
@@ -98,8 +99,11 @@ unsupported. Unknown fields in some sections are ignored.
   and architecture. Fields without data have empty or zero values. Version
   is reported after SSH authentication. Key offers are rejected. A
   cowrie.client.fingerprint event records only the SHA-256 fingerprint of the
-  offered public key, without the key blob or signature. Events omit credentials and command
-  text. Independent SSH event and command writers can emit out of order.
+  offered public key, without the key blob or signature. cowrie.login.success and
+  cowrie.login.failed carry the attempted username and password, and
+  cowrie.command.input and cowrie.command.failed carry the typed line in input,
+  as Cowrie does. Bytes outside printable ASCII appear as \xNN. Treat the log as
+  sensitive, because people sometimes type real passwords. Independent SSH event and command writers can emit out of order.
   This stream covers a subset of Cowrie events.
 * output.tty_dir enables UML output records. Use an existing private directory.
   cowrie.log.open and cowrie.log.closed identify each recording by basename.
@@ -107,14 +111,15 @@ unsupported. Unknown fields in some sections are ignored.
   record headers. Python Cowrie instead reports channel traffic bytes.
   SSH records the rendered payload, including prompts, CRLF and model deltas.
   Telnet records post-login prompts, local replies and streamed model output. Stdio records local
-  replies. Input is excluded. Output can contain sensitive text. An abrupt
+  replies. SSH PTY recordings also contain each submitted line. Output can contain sensitive text. An abrupt
   process exit can omit a close record.
 * discord.enabled requires a private discord.spool directory. Sessions enqueue
-  only session, event ID, sequence and status, independently of json_stderr.
-  The consumer also reads older full-event entries. Unreadable or malformed
-  entries remain pending and cause a nonzero exit after processing other files.
-  The consumer sends only numeric
-  session ID, allowlisted event name, sequence and status. Run --discord with
+  complete events, independently of json_stderr. Each alert shows the event,
+  source address, sensor, session and message, including attempted passwords
+  and commands. Attacker text sits in a code block with backticks replaced and
+  mentions disabled. Text over 1600 bytes is cut in the alert only. Unreadable
+  entries remain pending and cause a nonzero exit after other files are sent.
+  Run --discord with
   COWRIE_DISCORD_WEBHOOK set only for that process. A successful HTTP response
   renames a pending file to a sent receipt. On failure, rerun to retry. A crash
   after delivery can duplicate an alert. Disk errors fall back to stderr.
@@ -142,11 +147,14 @@ unsupported. Unknown fields in some sections are ignored.
   orig_port from the socket peer. The requested destination is never resolved.
   The simulated PTY acknowledges dimensions and environment requests without
   applying them. Only bounded TERM, LANG, LC_ALL and LC_CTYPE tokens can
-  appear as environment values. Other values are replaced with [redacted]. It uses a fixed prompt. The bridge uses russh negotiation order with
-  ML-KEM-768/X25519 and both sntrup761/X25519 names enabled alongside
-  Curve25519. The OpenSSH fixture explicitly negotiates each supported name.
-  The lab identification remains distinct from OpenSSH.
-  There is no Debian OpenSSH fingerprint parity or timing emulation.
+  appear as environment values. Other values are replaced with [redacted]. It uses a fixed prompt.
+  The SSH PTY echoes typed text unless the worker reports a hidden prompt.
+* The identification, key exchange, host key, cipher and compression lists match
+  openssh-server 1:10.0p1-7+deb13u4 on Debian 13, in order. check_ssh.py holds
+  the captured values. Known differences: russh has no UMAC, so four MAC names
+  are missing and a server HASSH differs from Debian. keyboard-interactive is
+  offered as well as publickey and password, to record clients that only use it.
+  Timing is not emulated.
 
 ## Event coverage
 

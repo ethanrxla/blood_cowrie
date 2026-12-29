@@ -259,6 +259,7 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 continue
             }
             if action == 5 { record_local(policy, "cowrie.telnet.error", 0, 1); return }
+            let typed = t.line.clone()
             let line = t.line.to_str() ?? return
             t.line.clear()
             if phase == 0 {
@@ -269,23 +270,24 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
             }
             if phase == 1 {
                 std.sys.Net.send(fd, b"\xff\xfc\x01\r\n") ?? return
-                if !check_login(policy, db, Attempt { user: login.clone(), password: line.clone() }) {
-                    record_local(policy, "cowrie.login.failed", 0, 1)
+                let attempt = Attempt { user: login.clone(), password: line.clone() }
+                let accepted = check_login(policy, db, attempt)
+                record_login(policy, attempt, accepted)
+                if !accepted {
                     let _ = telnet_send(fd, "Login incorrect\r\n")
                     return
                 }
-                record_local(policy, "cowrie.login.success", 0, 0)
                 record_local(policy, "cowrie.session.params", 0, 0)
                 t.editing = true
                 phase = 2
             } else {
                 remember_line(mut t, line)
                 seq += 1
-                record_local(policy, "cowrie.command.input", seq, 0)
+                record_command(policy, "cowrie.command.input", typed, seq, 0)
                 let more = provide { TelnetOutput(fd, policy) } {
                     run_line(mut session, config, policy, line, false)
                 }
-                if session.status != 0 { record_local(policy, "cowrie.command.failed", seq, session.status) }
+                if session.status != 0 { record_command(policy, "cowrie.command.failed", typed, seq, session.status) }
                 if !more { return }
             }
             deadline = std.sys.Clock.now() + policy.idle_seconds * 1000000000

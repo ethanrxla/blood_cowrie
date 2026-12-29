@@ -25,7 +25,7 @@ download_idle_timeout = 60
 arch = "linux-x64-lsb"
 kernel_version = "6.1.0-21-amd64"
 [ssh]
-ssh_version = "SSH-2.0-BloodCowrie"
+ssh_version = "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
 host_key = ""
 enabled = false
 address = "127.0.0.1"

@@ -52,7 +52,53 @@ priv struct LocalEvent {
     duration_ms: u64 = 0
     sensor: str = ""
     ttylog: str = ""
+    username: str = ""
+    password: str = ""
+    input: str = ""
     message: str = ""
+}
+
+// Same rule as Cowrie's escape_nonprintable: one log line per event, whatever was typed.
+priv fn printable_bytes(raw: Vec<u8>) -> str {
+    let hex = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for b in raw {
+        if b == 92 { out.push(92); out.push(92) }
+        else if b >= 32 && b <= 126 { out.push(b) }
+        else {
+            out.push(92)
+            out.push('x')
+            out.push(hex.byte(b.to_u64() / 16))
+            out.push(hex.byte(b.to_u64() % 16))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn printable(value: str) -> str {
+    let raw: Vec<u8> = []
+    for i in 0..value.len() { raw.push(value.byte(i)) }
+    printable_bytes(raw)
+}
+
+test "log text escapes control bytes and backslashes" {
+    assert printable("a\\b\n") == "a\\\\b\\x0a"
+}
+
+priv fn record_login(policy: LocalPolicy, a: Attempt, accepted: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let event = policy.clone()
+    event.username = printable(a.user)
+    event.password = printable(a.password)
+    if accepted { record_local(event, "cowrie.login.success", 0, 0) }
+    else { record_local(event, "cowrie.login.failed", 0, 1) }
+}
+
+priv fn record_command(policy: LocalPolicy, eventid: str, line: Vec<u8>, sequence: u64, status: u8)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let event = policy.clone()
+    event.input = printable_bytes(line)
+    record_local(event, eventid, sequence, status)
 }
 
 priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
@@ -88,10 +134,10 @@ priv fn event_message(e: LocalEvent) -> str {
         "cowrie.session.params" => "",
         "cowrie.log.open" => "Opening TTY Log: ${e.ttylog}",
         "cowrie.log.closed" => "Closing TTY Log: ${e.ttylog} after ${e.duration_ms} milliseconds",
-        "cowrie.login.success" => "Login succeeded",
-        "cowrie.login.failed" => "Login failed",
-        "cowrie.command.input" => "Command received",
-        "cowrie.command.failed" => "Command failed",
+        "cowrie.login.success" => "login attempt [${e.username}/${e.password}] succeeded",
+        "cowrie.login.failed" => "login attempt [${e.username}/${e.password}] failed",
+        "cowrie.command.input" => "CMD: ${e.input}",
+        "cowrie.command.failed" => "Command failed: ${e.input}",
         "cowrie.direct-tcpip.request" => "Direct TCP forwarding refused",
         "cowrie.session.file_upload" => "Upload quarantined (${e.shasum})",
         _ => e.eventid.clone(),
@@ -126,6 +172,7 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             option_name: policy.option_name.clone(), option_byte: policy.option_byte,
             command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
+            username: policy.username.clone(), password: policy.password.clone(), input: policy.input.clone(),
             src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
         if eventid == "cowrie.direct-tcpip.request" {
             event.dst_ip = policy.metadata.dst_ip.clone()
@@ -167,8 +214,7 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
         if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
         if policy.discord {
             let data = std.bytes.Bytes.new()
-            let compact = std.json.encode(queue_fields(event))
-            data.push_str_range(compact, 0, compact.len())
+            data.push_str_range(encoded, 0, encoded.len())
             let path = "${policy.spool}/${stamp.ns}-${policy.session}-$sequence-$eventid.pending"
             std.sys.Fs.write_atomic(path, data.view_of()) ?? {
                 std.sys.Stdio.eprintln("discord spool failed")
