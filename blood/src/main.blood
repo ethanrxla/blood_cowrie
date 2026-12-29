@@ -143,7 +143,7 @@ pub fn main() -> u8 {
         let transport = http.ClientReactorConfig.default()
         transport.allow_http = true
         transport.allow_private_ips = true
-        provide { http.DnsLookup, http.Client.Reactor(transport) } {
+        provide { http.DnsLookup, http.Client.Reactor(transport), FinishModelBody } {
             if policy.protocol != "ssh" { record_local(policy, "cowrie.session.connect", 0, 0) }
             tty_record(policy, 1, "")
             let status = serve(cfg, policy)

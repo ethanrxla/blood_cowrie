@@ -14,7 +14,11 @@ import tempfile
 import time
 import threading
 
-with tempfile.TemporaryDirectory() as folder:
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path("tests").resolve()))
+from probe import fixture
+
+with tempfile.TemporaryDirectory() as folder, fixture() as model:
     root = Path(folder)
     profile = root / "profile.toml"
     db = root / "userdb.txt"
@@ -27,6 +31,9 @@ with tempfile.TemporaryDirectory() as folder:
                        .replace('tty_dir = ""', f'tty_dir = "{playback.as_posix()}"')
                        .replace('quarantine_dir = ""', f'quarantine_dir = "{quarantine.as_posix()}"')
                        .replace("enabled = false", "enabled = true", 1).replace("2322", "0")
+                       .replace('backend = "disabled"', 'backend = "ollama"')
+                       .replace('model = ""', 'model = "fixture"')
+                       .replace("port = 11434", f"port = {model.server_port}")
                        .replace("json_stderr = false", "json_stderr = true"))
     ask = root / "ask"
     ask.write_bytes(b"#!/bin/sh\necho fixture\n")
@@ -64,6 +71,10 @@ with tempfile.TemporaryDirectory() as folder:
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
             result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoami\rexit\r")
             assert b"guest\r\n" in result.stdout, result
+            assert not model.seen
+            result = ssh("password", "guest@127.0.0.1", "fixture-command")
+            assert result.returncode == 0 and result.stdout == "\u03b1b\n".encode(), result
+            assert len(model.seen) == 1
             for flags in ([], ["-O"]):
                 payload = bytes(range(256)) * 160 + bytes([len(flags)])
                 (root / "payload").write_bytes(payload)
@@ -130,5 +141,6 @@ with tempfile.TemporaryDirectory() as folder:
                 assert ops[0] == 1 and ops[-1] == 2
                 recordings.append(bytes(output))
             assert b"/home/guest\n" in recordings
+            assert "\u03b1b\n".encode() in recordings
             assert any(b"$ " in out and b"guest\r\n" in out for out in recordings)
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events

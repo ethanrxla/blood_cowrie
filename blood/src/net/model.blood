@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// A final NDJSON record can precede the last HTTP chunk. Give the reactor
+// a bounded opportunity to finish that response and recycle its connection.
+// Only the model transport uses this layer. Existing request deadlines apply.
+priv layer FinishModelBody: http.Client needs { http.Client } {
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        for i in 0..2 {
+            let .Ok(tail) = try http.Client.read_body(mut handle, 4096) else { break }
+            if tail.done || tail.data.is_empty() { break }
+        }
+        http.Client.close_body(move handle)?
+    }
+    ..
+}
