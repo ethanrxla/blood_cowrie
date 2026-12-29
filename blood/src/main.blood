@@ -113,6 +113,12 @@ pub fn main() -> u8 {
             let _ = std.num.parse_u64(id) ?? return 2
             policy.session = id.clone()
             policy.protocol = "ssh"
+            let peer = std.sys.Env.var("COWRIE_PEER") ?? return 2
+            let address = std.sys.SocketAddr.parse_ip(peer, 0) ?? return 2
+            if !address.is_v4() || !peer.starts_with("127.") { return 2 }
+            policy.peer = peer.clone()
+            policy.peer_port = std.num.parse_u16(std.sys.Env.var("COWRIE_PEER_PORT") ?? return 2) ?? return 2
+            policy.local_port = std.num.parse_u16(std.sys.Env.var("COWRIE_LOCAL_PORT") ?? return 2) ?? return 2
         }
         if args.len() == 1 && args[0] == "--transport-events" { return transport_events(policy) }
         if args.len() == 1 && args[0] == "--upload" { return quarantine(policy) }
@@ -120,7 +126,7 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--ssh-settings" {
             if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
             let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
-            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds}\n") ?? return 2
+            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds} ${policy.max_connections} ${policy.per_ip}\n") ?? return 2
             return 0
         }
         if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }

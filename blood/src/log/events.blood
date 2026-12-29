@@ -9,15 +9,30 @@ priv struct LocalEvent {
     session: str
     timestamp: str
     protocol: str
+    src_ip: str = ""
+    src_port: u16 = 0
+    dst_ip: str = ""
+    dst_port: u16 = 0
+    shasum: str = ""
+    size: u64 = 0
+    duration: u64 = 0
 }
 
 priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    write_event(policy, eventid, sequence, status, "", 0, 0)
+}
+
+priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8,
+    digest: str, size: u64, duration: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if policy.json_stderr || policy.discord {
         let stamp = std.time.Timestamp { ns: std.time.wall_ns() }
         let event = LocalEvent { eventid: eventid.clone(), sequence, status,
             session: policy.session.clone(), timestamp: std.time.format_rfc3339(stamp),
-            protocol: policy.protocol.clone() }
+            protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration,
+            src_ip: if policy.protocol == "stdio" { "" } else { policy.peer.clone() },
+            dst_ip: if policy.protocol == "stdio" { "" } else { "127.0.0.1" },
+            src_port: policy.peer_port, dst_port: policy.local_port }
         let encoded = std.json.encode(event)
         if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
         if policy.discord {
@@ -55,6 +70,7 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
 // even if no shell was opened or authentication failed.
 priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let buf = std.bytes.Bytes.with_capacity(256)
+    let start = std.sys.Clock.now()
     record_local(policy, "cowrie.session.connect", 0, 0)
     while true {
         buf.clear()
@@ -70,6 +86,6 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
             record_local(policy, name, 0, 0)
         }
     }
-    record_local(policy, "cowrie.session.closed", 0, 0)
+    write_event(policy, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000000)
     0
 }

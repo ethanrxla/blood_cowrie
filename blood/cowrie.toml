@@ -1,6 +1,8 @@
 # Local engine. Run with --config cowrie.toml.
 [limits]
 line_bytes = 4096
+max_connections = 16
+per_ip = 4
 [output]
 json_stderr = false
 tty_dir = ""

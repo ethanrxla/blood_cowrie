@@ -16,6 +16,6 @@ priv fn quarantine(policy: LocalPolicy) -> u8
     }
     let digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
     std.sys.Fs.write_atomic("${policy.quarantine_dir}/$digest", bytes.view_of()) ?? return 1
-    record_local(policy, "cowrie.session.file_upload", 0, 0)
+    write_event(policy, "cowrie.session.file_upload", 0, 0, digest, bytes.len(), 0)
     0
 }

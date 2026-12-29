@@ -8,6 +8,12 @@ priv struct LocalPolicy {
     random_auth: bool = false
     minimum: u64 = 2
     maximum: u64 = 5
+    cache_size: u64 = 10
+    peer: str = "127.0.0.1"
+    peer_port: u16 = 0
+    local_port: u16 = 0
+    max_connections: u64 = 16
+    per_ip: u64 = 4
     state_file: str = ""
     model: str = ""
     ollama: bool = false
@@ -61,6 +67,12 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
         keys.push(name)
         match section {
             "[limits]" => {
+                if key == "max_connections" || key == "per_ip" {
+                    let cap = std.num.parse_u64(value) ?? return .None
+                    if cap == 0 || cap > 256 { return .None }
+                    if key == "per_ip" { policy.per_ip = cap } else { policy.max_connections = cap }
+                    continue
+                }
                 if key != "line_bytes" || limit || value.byte(0) == '0' { return .None }
                 let size: Option<u64> = try std.num.parse_u64(value)
                 policy.line_bytes = size ?? return .None
@@ -132,7 +144,8 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                         if values.len() != 3 { return .None }
                         policy.minimum = std.num.parse_u64(values[0]) ?? return .None
                         policy.maximum = std.num.parse_u64(values[1]) ?? return .None
-                        let _ = std.num.parse_u64(values[2]) ?? return .None
+                        policy.cache_size = std.num.parse_u64(values[2]) ?? return .None
+                        if policy.cache_size > 1024 { return .None }
                         if policy.minimum == 0 || policy.minimum > 100 || policy.maximum > 100 { return .None }
                         if policy.maximum < policy.minimum { policy.maximum = policy.minimum + 1 }
                     }

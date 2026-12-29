@@ -18,6 +18,8 @@ type Result<T> = std::result::Result<T, Error>;
 struct Engine {
     cap: usize,
     seconds: u64,
+    peer: std::net::SocketAddr,
+    local_port: u16,
     session: u64,
     exe: String,
     profile: String,
@@ -25,6 +27,9 @@ struct Engine {
 impl Engine {
     fn spawn(&self, mode: &str) -> Result<Child> {
         Ok(Command::new(&self.exe)
+            .env("COWRIE_PEER", self.peer.ip().to_string())
+            .env("COWRIE_PEER_PORT", self.peer.port().to_string())
+            .env("COWRIE_LOCAL_PORT", self.local_port.to_string())
             .env("COWRIE_BRIDGE_ID", self.session.to_string())
             .args(["--config", &self.profile, mode])
             .stdin(Stdio::piped())
@@ -336,6 +341,8 @@ async fn main() -> Result<()> {
     let engine = Arc::new(Engine {
         cap: 0,
         seconds: 0,
+        peer: ([127, 0, 0, 1], 0).into(),
+        local_port: 0,
         session: 0,
         exe: args.next().ok_or("expected worker path")?,
         profile: args.next().ok_or("expected config path")?,
@@ -354,6 +361,8 @@ async fn main() -> Result<()> {
         idle @ 1..=3600,
         cap @ 0..=10485760,
         seconds @ 1..=600,
+        total @ 1..=256,
+        per_ip @ 1..=256,
     ] = values[..]
     else {
         return Err("invalid SSH settings".into());
@@ -369,16 +378,29 @@ async fn main() -> Result<()> {
     let config = Arc::new(config);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port as u16)).await?;
     println!("{}", listener.local_addr()?.port());
-    let slots = Arc::new(Semaphore::new(4));
+    let slots = Arc::new(Semaphore::new(total as usize));
+    let mut peers =
+        std::collections::BTreeMap::<std::net::IpAddr, std::sync::Weak<Semaphore>>::new();
     loop {
-        let (socket, _) = listener.accept().await?;
+        let (socket, peer) = listener.accept().await?;
         let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        peers.retain(|_, entry| entry.strong_count() > 0);
+        let entry = peers.entry(peer.ip()).or_default();
+        let limit = entry
+            .upgrade()
+            .unwrap_or_else(|| Arc::new(Semaphore::new(per_ip as usize)));
+        *entry = Arc::downgrade(&limit);
+        let Ok(peer_slot) = limit.try_acquire_owned() else {
             continue;
         };
         let (tx, rx) = oneshot::channel();
         let connection = Arc::new(Engine {
             cap: cap as usize,
             seconds,
+            peer,
+            local_port: socket.local_addr()?.port(),
             session: rand::random(),
             ..(*engine).clone()
         });
@@ -402,7 +424,7 @@ async fn main() -> Result<()> {
         };
         let cfg = config.clone();
         tokio::spawn(async move {
-            let _permit = slot;
+            let _permits = (slot, peer_slot);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(auth);
             let Ok(Ok((_handle, session))) =
                 tokio::time::timeout_at(deadline, server::start_stream(cfg, socket, handler)).await

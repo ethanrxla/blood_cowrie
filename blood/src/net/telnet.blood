@@ -107,12 +107,14 @@ priv fn telnet(policy: LocalPolicy) -> u8 needs { std.sys.Net, std.sys.Poll, std
         let current = policy.clone()
         current.session = "${std.time.wall_ns()}"
         current.protocol = "telnet"
+        current.local_port = port
+        let start = std.sys.Clock.now()
         tty_record(current, 1, "")
         record_local(current, "cowrie.session.connect", 0, 0)
         terminal_session(fd, current, db)
         tty_record(current, 2, "")
         std.sys.Net.close_quiet(move fd)
-        record_local(current, "cowrie.session.closed", 0, 0)
+        write_event(current, "cowrie.session.closed", 0, 0, "", 0, (std.sys.Clock.now() - start) / 1000000000)
     }
     0
 }

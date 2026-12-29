@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import statistics
+import socket
+from contextlib import ExitStack
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,16 @@ with tempfile.TemporaryDirectory() as folder:
         try:
             port = int(bridge.stdout.readline())
             assert port > 1024 and port not in (2222, 22022)
+            with ExitStack() as stack:
+                for _ in range(4):
+                    conn = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4))
+                    assert conn.recv(100).startswith(b"SSH-")
+                with socket.create_connection(("127.0.0.1", port), timeout=4) as rejected:
+                    try:
+                        assert rejected.recv(100) == b""
+                    except ConnectionResetError:
+                        pass
+            time.sleep(0.25)
             def ssh(method, *args, payload=b""):
                 return subprocess.run([client, "-F", "/dev/null", "-p", str(port),
                     "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+(root/"hosts").as_posix(),
@@ -89,6 +101,10 @@ with tempfile.TemporaryDirectory() as folder:
             assert "fixture" not in events
             rows = [json.loads(line) for line in events.splitlines()]
             assert any(r["eventid"] == "cowrie.direct-tcpip.request" for r in rows)
+            assert all(r["src_ip"] == "127.0.0.1" and r["src_port"] > 0 and r["dst_port"] == port for r in rows)
+            for event in rows:
+                if event["eventid"] == "cowrie.session.file_upload":
+                    assert (quarantine / event["shasum"]).stat().st_size == event["size"] == 40961
             assert all(r["protocol"] == "ssh" for r in rows)
             assert {r["session"] for r in rows if r["eventid"] == "cowrie.session.closed"} == {
                 r["session"] for r in rows if r["eventid"] == "cowrie.session.connect"}
