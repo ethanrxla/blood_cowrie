@@ -27,7 +27,10 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     child.delay_ms = 0
     let out = ""
     let code: u8 = 0
-    for row in script.lines() {
+    let rows: Vec<str> = []
+    if script.len() <= LINE_LIMIT && parse_line(script).is_some() { rows.push(script.clone()) }
+    else { for row in script.lines() { rows.push(row.clone()) } }
+    for row in rows {
         if child.budget == 0 { return error_reply("bash: command limit", 2) }
         child.budget -= 1
         let reply = execute(mut child, row, 0) ?? error_reply("command not found", 127)

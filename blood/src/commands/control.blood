@@ -54,7 +54,7 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
             break
         }
         if nested == 0 && word == begin && mid == n { mid = i }
-        if nested == 0 && word == "else" && branch { alt = i }
+        if nested == 0 && (word == "else" || word == "elif") && branch && alt == n { alt = i }
         if opens_block(st) { nested += 1 }
         else if (word == "then" || word == "do" || word == "else") && st.words.len() > 1 {
             let inner = clause(stages, i, i+1)
@@ -73,7 +73,11 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
         if result.status == 0 {
             if !block_part(mut s, body, depth, mut result) { return result }
         } else if alt < end {
-            if !block_part(mut s, clause(stages, alt, end), depth, mut result) { return result }
+            if stages[alt].words[0] == "elif" {
+                let rest = stages.slice(alt, end+1)
+                rest[0].words[0] = "if"
+                if !block_part(mut s, rest, depth, mut result) { return result }
+            } else if !block_part(mut s, clause(stages, alt, end), depth, mut result) { return result }
         } else { result.status = 0 }
     } else {
         let entries: Vec<str> = []
@@ -114,6 +118,7 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
             s.loop_level -= 1
             last = result.status
             let signal = s.signal.clone()
+            if signal == "return" { return result }
             s.signal = ""
             if signal == "break" { break }
             if !more && signal != "continue" { return result }

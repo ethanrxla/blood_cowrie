@@ -3,6 +3,9 @@ namespace cowrie
 
 priv struct Reply { text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
+    capture: bool = false
+    functions: Vec<Compound> = []
+    function_level: u64 = 0
     loop_level: u64 = 0
     signal: str = ""
     budget: u64 = 256
@@ -44,6 +47,12 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     s.budget -= 1
     let cmd = words[0]
     let n = words.len()
+    if !s.functions.is_empty() {
+        let defs = s.functions.clone()
+        for g in defs {
+            if g.name == cmd { return .Some(call_function(mut s, g, words, input)) }
+        }
+    }
     if cmd.starts_with("/bin/") || cmd.starts_with("/usr/bin/") || cmd.starts_with("/sbin/") || cmd.starts_with("/usr/sbin/") {
         let name = vfs_name(cmd)
         if cmd == "/bin/$name" || cmd == "/usr/bin/$name" || cmd == "/sbin/$name" || cmd == "/usr/sbin/$name" {
@@ -67,6 +76,12 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             if count > s.positional.len() { return .Some(Reply { status: 1 }) }
             s.positional = s.positional.slice(count, s.positional.len())
             .Some(Reply {})
+        }
+        "return" => {
+            if s.function_level == 0 { return .Some(error_reply("bash: return: can only return from a function or sourced script", 1)) }
+            s.signal = "return"
+            let code = if n == 1 { s.status } else { ((std.num.parse_u64(words[1]) ?? 2) % 256).to_u8() }
+            .Some(Reply { status: code })
         }
         "top" => .Some(top_command(mut s, words))
         "yes" => {
@@ -280,15 +295,20 @@ priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
 }
 
 priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Option<Reply> {
+    run_input(mut session, stages, depth, "")
+}
+
+priv fn run_input(mut session: Session, stages: Vec<Stage>, depth: u64, input: str) -> Option<Reply> {
     if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
     for index in 0..stages.len() {
         if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
     }
     if stages.is_empty() { return .Some(Reply { status: session.status }) }
     let out = ""
-    let pipe = ""
+    let pipe = input.clone()
     let run = true
-    let piped = false
+    let piped = !input.is_empty()
+    let invert = false
     for st in stages {
         if run {
             let values: Vec<str> = []
@@ -302,6 +322,7 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
                     if depth >= 4 { return .Some(error_reply("nesting limit", 2)) }
                     let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
                     let child = session.clone()
+                    child.capture = true
                     let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
                         return .Some(error_reply("command not found", 127))
                     }
@@ -325,8 +346,11 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
                 } else { words.push(move value) }
                 if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
             }
-            let invert = st.literal_head && !words.is_empty() && words[0] == "!"
-            if invert { words = words.slice(1, words.len()) }
+            if !piped { invert = false }
+            while st.literal_head && !words.is_empty() && words[0] == "!" {
+                invert = !invert
+                words = words.slice(1, words.len())
+            }
             if words.is_empty() { words.push(":") }
             let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
@@ -346,7 +370,9 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
                 uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
             session.piped = piped || !st.source.is_empty()
             let ready = read.status == 0
-            let r = if !ready { read } else { match builtin(mut session, words, read.text) {
+            let r = if !ready { read } else if st.group is .Some(g) {
+                group_run(mut session, g, read.text, depth)
+            } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
                 .None => {
                     if stages.len() == 1 && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
@@ -370,7 +396,7 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
                 if vfs_redirect(mut session.fs, dest, r.text, true) { r.text = "" }
                 else { r = error_reply("$dest: cannot write", 1) }
             }
-            if invert { r.status = if r.status == 0 { 1 } else { 0 } }
+            if invert && st.after != "|" { r.status = if r.status == 0 { 1 } else { 0 } }
             session.status = r.status
             if st.after == "|" && !r.stop { pipe = r.text.clone() }
             else {
@@ -380,7 +406,7 @@ priv fn run_stages(mut session: Session, stages: Vec<Stage>, depth: u64) -> Opti
                 }
                 out.push(r.text)
             }
-            if depth == 0 && !r.diagnostic.is_empty() {
+            if !session.capture && !r.diagnostic.is_empty() {
                 if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
                 out.push(r.diagnostic)
             }
