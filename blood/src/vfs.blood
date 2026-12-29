@@ -69,18 +69,16 @@ priv fn image_path(path: str) -> str {
     let current = path.clone()
     for _ in 0..8 {
         let prefix = ""
-        let changed = false
-        for part in current.split("/") {
+        let changed = for part in current.split("/") {
             if part.is_empty() { continue }
             prefix.push("/")
             prefix.push(part)
             if image_link(prefix) is .Some(target) {
                 let rest = current[prefix.len()..].clone()
                 current = vfs_path(vfs_parent(prefix), "$target$rest")
-                changed = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !changed { return current }
     }
     ""

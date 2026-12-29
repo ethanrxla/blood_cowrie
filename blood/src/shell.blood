@@ -11,6 +11,17 @@ priv fn error_reply(msg: str, status: u8) -> Reply {
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     let cmd = words[0]
     let n = words.len()
+    if cmd.starts_with("/bin/") || cmd.starts_with("/usr/bin/") {
+        let name = vfs_name(cmd)
+        if cmd == "/bin/$name" || cmd == "/usr/bin/$name" {
+            let args = words.clone()
+            args[0] = name
+            return builtin(mut s, args, input)
+        }
+    }
+    if n == 2 && (words[1] == "--help" || words[1] == "--version") {
+        if image_command("$cmd ${words[1]}") is .Some(text) { return .Some(Reply { text }) }
+    }
     match cmd {
         "history" => {
             let text = ""
@@ -64,21 +75,23 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
                 else { return .Some(error_reply("wc: unsupported option", 1)) }
             .Some(Reply { text: "$count\n" })
         }
-        "grep" if n == 2 => {
-            let out = ""
-            for line in input.lines() {
-                if line.contains(words[1]) {
-                    if out.len() + line.len() + 1 > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
-                    out.push("$line\n")
+        "grep" | "uniq" | "sort" | "base64" => .Some(line_filter(s.fs, words, input))
+        "printf" => .Some(print_format(words))
+        "basename" | "dirname" => .Some(path_command(words))
+        "tee" => {
+            let append = n > 1 && words[1] == "-a"
+            let start: u64 = if append { 2 } else { 1 }
+            for i in start..n {
+                if !vfs_redirect(mut s.fs, words[i], input, append) {
+                    return .Some(vfs_error("tee", words[i], "Permission denied"))
                 }
             }
-            let status: u8 = if out.is_empty() { 1 } else { 0 }
-            .Some(Reply { text: out, status })
+            .Some(Reply { text: input.clone() })
         }
         "ps" if n == 2 && words[1] == "-e" => .Some(Reply { text: image_command("ps -e") ?? "    PID TTY          TIME CMD\n      1 ?        00:00:00 systemd\n" })
         _ => {
             if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }
-            vfs_command(mut s.fs, words, input)
+            shell_commands(mut s, words, input)
         }
     }
 }
@@ -246,19 +259,24 @@ test "deferred expansion, child isolation, input and history" {
 }
 
 test "generated parser and canonical path invariants" {
+    let parsed: u64 = 0
+    let paths: u64 = 0
     for a in ["", "'", "echo ", "a/", "..", "|", "é", r"$(", "<", "\\", "`"] {
         for b in ["", "/", " ", "../", "&&", ")", "'", ">", "\t", "β"] {
             for c in ["", "x", "||", "a", "..", "/", "\n", "`"] {
                 let line = "$a$b$c"
                 if parse_line(line) is .Some(stages) {
+                    parsed += 1
                     assert stages.len() <= 32
                     for stage in stages { assert !stage.words.is_empty() && stage.words.len() <= 128 }
                 }
                 let path = vfs_path("/tmp", line)
                 if !path.is_empty() {
+                    paths += 1
                     assert path.starts_with("/") && !path.contains("//") && vfs_path("/", path) == path
                 }
             }
         }
     }
+    assert parsed > 0 && parsed < 880 && paths > 0 && paths < 880
 }

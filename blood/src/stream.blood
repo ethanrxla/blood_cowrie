@@ -6,7 +6,7 @@ namespace cowrie
 priv struct Config { frames: bool = false, model: str = "", port: u16 = 11434 }
 @derive(std.Json)
 priv struct Generate { model: str, prompt: str, stream: bool = true, options: Budget = Budget {} }
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Budget { num_predict: u64 = 256, temperature: u64 = 0 }
 @derive(std.Json)
 priv struct Token { response: str = "", done: bool = false, error: str = "" }

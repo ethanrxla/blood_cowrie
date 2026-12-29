@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+test "Cowrie basename and dirname operands" {
+    assert path_command(["basename", "/usr/bin/sort/"]).text == "sort\n"
+    assert path_command(["basename", "include/stdio.h", ".h"]).text == "stdio\n"
+    assert path_command(["basename", "-s", ".h", "dir/a.h", "b.h"]).text == "a\nb\n"
+    assert path_command(["dirname", "a///b/", "x", "////"]).text == "a\n.\n/\n"
+    assert path_command(["basename"]).text == "basename: missing operand\nTry 'basename --help' for more information.\n"
+}
+
+test "line filters use the simulated file and stdin" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"printf '%s\n' b a b | sort | uniq -c | tee counts")
+    assert r.text == "      1 a\n      2 b\n"
+    let assert .Some(g) = dispatch(mut s, "grep -ic B counts")
+    assert g.text == "1\n"
+    let assert .Some(b) = dispatch(mut s, "echo -n hello | base64 | base64 -d")
+    assert b.text == "hello"
+}
+
+test "Cowrie test, environment, executable names and fixture options" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"export A=ok; [ -d /proc ] && test 3 -gt 2 && printenv A; unset A; test -z '$A'")
+    assert r.text == "ok\n" && r.status == 1
+    let assert .Some(q) = dispatch(mut s, "/usr/bin/dirname --version")
+    assert q.text.starts_with("dirname (GNU coreutils) 9.1")
+    let assert .Some(x) = dispatch(mut s, "command -v cd; which cat; [ -f /etc/passwd ]")
+    assert x.text == "cd\n/usr/bin/cat\n" && x.status == 0
+}
