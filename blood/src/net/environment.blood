@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// RFC 1572 IS and INFO. Parse the entire bounded frame before recording any
+// fields. These are observations only and never change login or host state.
+priv fn environment_fields(frame: Vec<u8>) -> Option<Vec<ChannelMetadata>> {
+    if frame.len() < 2 || frame.len() > 1024 || frame[0] != 39 { return .None }
+    if frame[1] != 0 && frame[1] != 2 { return .None }
+    let rows: Vec<ChannelMetadata> = []
+    let name: Vec<u8> = []
+    let value: Vec<u8> = []
+    let escaped = false
+    let started = false
+    let reading = false
+    for i in 2..frame.len()+1 {
+        let end = i == frame.len()
+        if end && escaped { return .None }
+        let b: u8 = if end { 0 } else { frame[i] }
+        if !escaped && (b == 0 || b == 3) {
+            if started {
+                if name.is_empty() || rows.len() == 32 { return .None }
+                let key = printable_bytes(name)
+                let text = match std.text.ascii_upper_str(key) {
+                    "USER" | "TERM" | "LANG" | "LC_ALL" | "LC_CTYPE" => printable_bytes(value),
+                    _ => "[redacted]",
+                }
+                let row = ChannelMetadata { name: key, value: text }
+                rows.retain(|old| old.name != row.name)
+                rows.push(row)
+            }
+            started = true
+            reading = false
+            name.clear()
+            value.clear()
+        } else if !started { return .None }
+        else if !escaped && b == 2 { escaped = true }
+        else if !escaped && b == 1 { reading = true }
+        else {
+            if reading { value.push(b) } else { name.push(b) }
+            if name.len() > 128 || value.len() > 512 { return .None }
+            escaped = false
+        }
+    }
+    .Some(rows)
+}
+
+priv fn suspicious_login(field: ChannelMetadata) -> bool {
+    std.text.ascii_upper_str(field.name) == "USER" && field.value.starts_with("-f")
+}
+
+test "Telnet environment frames are bounded, escaped, and inert" {
+    let assert .Some(vars) = environment_fields([39, 0, 0, 85, 83, 69, 82, 1, 97, 3, 88, 1, 2, 0])
+    assert vars.len() == 2 && vars[0].value == "a" && vars[1].value == "[redacted]"
+    assert !suspicious_login(vars[0])
+    assert suspicious_login(ChannelMetadata { name: "user", value: "-f" })
+    assert environment_fields([39, 0, 0, 88, 1, 2]).is_none()
+    assert environment_fields([39, 0, 1, 88]).is_none()
+    let assert .Some(repeated) = environment_fields([39, 2, 0, 88, 1, 97, 0, 88, 1, 98])
+    assert repeated.len() == 1
+}

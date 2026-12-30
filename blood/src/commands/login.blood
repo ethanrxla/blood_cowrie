@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct Identity {
+    name: str = "guest"
+    uid: str = "1000"
+    gid: str = "1000"
+    home: str = "/home/guest"
+}
+priv struct Login { user: Identity, cwd: str, previous: str, vars: Vec<VFile> }
+priv struct Dialogue {
+    step: str = ""
+    args: Vec<str> = []
+    destination: str = ""
+    read: ReadSpec = ReadSpec {}
+    packages: Vec<PackageInfo> = []
+    stages: Vec<Stage> = []
+    consumed: u64 = 0
+    target: Identity = Identity {}
+    login: bool = false
+    command: str = ""
+    current: str = ""
+    candidate: str = ""
+    retries: u64 = 0
+}
+
+priv fn lookup_user(s: Session, name: str) -> Option<Identity> {
+    if name == s.user.name { return .Some(s.user.clone()) }
+    let accounts = file_data(s.fs, "/etc/passwd") ?? ""
+    for row in accounts.lines() {
+        let f = row.split(":")
+        if f.len() == 7 && f[0] == name {
+            return .Some(Identity { name: name.clone(), uid: f[2].clone(), gid: f[3].clone(), home: f[5].clone() })
+        }
+    }
+    .None
+}
+
+priv fn identity_command(s: Session, w: Vec<str>) -> Reply {
+    let flag = ""
+    let user = s.user.clone()
+    for i in 1..w.len() {
+        if w[i].starts_with("-") { flag.push(w[i]) }
+        else { user = lookup_user(s, w[i]) ?? return error_reply("id: '${w[i]}': no such user", 1) }
+    }
+    let name = user.name
+    let value = if flag.is_empty() || flag == "-a" {
+        "uid=${user.uid}($name) gid=${user.gid}($name) groups=${user.gid}($name)"
+    } else if flag.contains("n") || flag.contains("--name") { name.clone() }
+    else if flag.contains("g") || flag.contains("G") { user.gid.clone() }
+    else if flag.contains("u") { user.uid.clone() }
+    else { return error_reply("id: unsupported argument", 1) }
+    Reply { text: "$value\n" }
+}
+
+priv fn restore_login(mut s: Session) {
+    let old = s.parents.pop() ?? return
+    s.user = old.user.clone()
+    s.fs.cwd = old.cwd.clone()
+    s.fs.previous = old.previous.clone()
+    s.vars = old.vars.clone()
+}
+
+priv fn switch_start(mut s: Session, w: Vec<str>) -> Reply {
+    if s.parents.len() >= 8 { return error_reply("su: cannot create child process", 1) }
+    let target = "root"
+    let prompt = Dialogue { step: "su" }
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        if arg == "-" || arg == "-l" || arg == "--login" { prompt.login = true }
+        else if arg == "-c" || arg == "--command" {
+            i += 1
+            if i == w.len() { return error_reply("su: option requires an argument -- 'c'", 1) }
+            prompt.command = w[i].clone()
+        } else if !arg.starts_with("-") { target = arg.clone() }
+        i += 1
+    }
+    prompt.target = lookup_user(s, target) ?? return error_reply("su: user $target does not exist or the user entry does not contain all the required fields", 1)
+    s.prompt = move prompt
+    if s.user.uid == "0" { return answer(mut s, "") }
+    Reply { text: "Password: " }
+}
+
+priv const UNCHANGED: str = "passwd: Authentication token manipulation error\npasswd: password unchanged\n"
+
+priv fn abort_prompt(mut s: Session) -> Reply {
+    s.tail.clear()
+    s.join_op = ""
+    let step = s.prompt.step.clone()
+    s.prompt = Dialogue {}
+    if step.starts_with("ssh-") { return Reply { status: 130 } }
+    if step == "yum" { return Reply { status: 130 } }
+    if step == "document" || step == "more" { return Reply { status: 130 } }
+    if step.starts_with("add-") { return Reply { status: 130 } }
+    if step == "read" { return Reply { status: 1 } }
+    if step == "stdin" { return Reply { status: 130 } }
+    if step == "top" { return Reply { status: 130 } }
+    if step == "su" { return error_reply("su: Authentication failure", 1) }
+    let prefix = if step == "current" { "" } else { "Password change has been aborted.\n" }
+    Reply { text: "$prefix$UNCHANGED", status: 10 }
+}
+
+priv fn password_start(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let name = s.user.name.clone()
+    for i in 1..w.len() { if !w[i].starts_with("-") { name = w[i].clone(); break } }
+    let target = lookup_user(s, name) ?? return error_reply("passwd: user '$name' does not exist", 1)
+    let root = s.user.uid == "0"
+    if !root && name != s.user.name {
+        return error_reply("passwd: You may not view or modify password information for $name.", 1)
+    }
+    s.prompt = Dialogue { target, step: if root { "new" } else { "current" } }
+    let out = if root { "New password: " } else { "Changing password for $name.\nCurrent password: " }
+    if input.is_empty() && !s.piped { return Reply { text: out } }
+    for line in input.lines() {
+        if line.len() > LINE_LIMIT { break }
+        let r = answer(mut s, line)
+        out.push(r.text)
+        if s.prompt.step.is_empty() { return Reply { text: out, status: r.status } }
+    }
+    let r = abort_prompt(mut s)
+    out.push(r.text)
+    Reply { text: out, status: r.status }
+}
+
+priv fn answer(mut s: Session, line: str) -> Reply {
+    let p = s.prompt.clone()
+    s.prompt = Dialogue {}
+    let name = p.target.name.clone()
+    if p.step.starts_with("ssh-") { return ssh_answer(mut s, p) }
+    if p.step == "yum" { return yum_answer(mut s, p.packages) }
+    if p.step == "document" { return document_answer(mut s, p, line) }
+    if p.step == "more" {
+        let next = p.command.clone()
+        next.push("\n$line")
+        if next.len() > LINE_LIMIT { return error_reply("input limit", 2) }
+        return dispatch(mut s, next) ?? error_reply("command not found", 127)
+    }
+    if p.step.starts_with("add-") { return adduser_answer(mut s, p, line) }
+    if p.step == "stdin" { return terminal_answer(mut s, p, line) }
+    if p.step == "read" { return read_assign(mut s, p.read, "$line\n", false) }
+    if p.step == "top" {
+        let keys = std.text.split_whitespace(line)
+        if keys.len() != 1 || (keys[0] != "q" && keys[0] != "Q") { s.prompt = move p }
+        return Reply {}
+    }
+    if p.step == "su" {
+        s.parents.push(Login { user: s.user.clone(), cwd: s.fs.cwd.clone(), previous: s.fs.previous.clone(), vars: s.vars.clone() })
+        s.user = p.target.clone()
+        s.vars.retain(|v| v.path != "HOME" && v.path != "USER" && v.path != "LOGNAME")
+        if p.login { s.fs.cwd = s.user.home.clone(); s.vars.clear() }
+        if p.command.is_empty() { return Reply {} }
+        let level = s.parents.len()
+        let r = execute(mut s, p.command, 0) ?? error_reply("command not found", 127)
+        while s.parents.len() >= level { restore_login(mut s) }
+        r.stop = false
+        return r
+    }
+    if p.step == "current" {
+        if line.is_empty() { return Reply { text: UNCHANGED.clone(), status: 10 } }
+        for item in s.changed {
+            if item.path == name && item.data != line { return Reply { text: UNCHANGED.clone(), status: 10 } }
+        }
+        p.current = line.clone()
+        p.step = "new"
+        s.prompt = move p
+        return Reply { text: "New password: " }
+    }
+    if p.step == "new" {
+        p.candidate = line.clone()
+        p.step = "verify"
+        s.prompt = move p
+        return Reply { text: "Retype new password: " }
+    }
+    if p.candidate != line { return Reply { text: "Sorry, passwords do not match.\n$UNCHANGED", status: 10 } }
+    let count: u64 = 0
+    for _ in line.chars() { count += 1 }
+    let reason = if line.is_empty() { "No password has been supplied." }
+        else if s.user.uid == "0" { "" }
+        else if line == p.current { "The password has not been changed." }
+        else if count < 6 { "You must choose a longer password." } else { "" }
+    if reason.is_empty() {
+        s.changed.retain(|item| item.path != name)
+        if s.changed.len() >= 64 { return Reply { text: UNCHANGED.clone(), status: 10 } }
+        s.changed.push(VFile { path: name, data: line.clone() })
+        return Reply { text: "passwd: password updated successfully\n" }
+    }
+    if p.retries >= 2 { return Reply { text: "$reason\n$UNCHANGED", status: 10 } }
+    p.retries += 1
+    p.step = "new"
+    p.candidate = ""
+    s.prompt = move p
+    Reply { text: "$reason\nNew password: " }
+}

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn worker_line(mut s: Session, config: Config, line: str, invalid: bool) -> bool
+    needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let out = Output { frames: config.frames, start: std.sys.Clock.now() }
+    set_clock(mut s, std.time.wall_ns())
+    if invalid {
+        s.artifact = ""
+        s.pending = .None
+        s.delay_ms = 0
+        if !s.prompt.step.is_empty() { let _ = abort_prompt(mut s) }
+    }
+    let result: Option<Reply> = if invalid { .Some(error_reply("invalid input", 2)) } else { dispatch(mut s, line) }
+    if !invalid && s.pending.is_some() && !config.directory.is_empty() {
+        result = .Some(finish_download(mut s, config.directory, DOWNLOAD_LIMIT))
+    }
+    if !invalid && s.delay_ms > 0 { std.time.sleep(std.time.Duration { ns: s.delay_ms.to_i64() * 1000000 }) }
+    let stop = false
+    if result is .Some(reply) {
+        s.status = reply.status
+        stop = reply.stop
+        if !emit(mut out, safe_text(reply.text)) { return false }
+    } else if config.model.is_empty() {
+        s.status = 127
+        if !emit(mut out, "command not found\n") { return false }
+    } else {
+        out.source = "ollama"
+        let complete = generate(config, s, line, mut out)
+        if !out.last_lf && !emit(mut out, "\n") { return false }
+        if complete {
+            s.status = 0
+        } else {
+            s.status = 1
+            if !emit(mut out, "local model unavailable\n") { return false }
+        }
+    }
+    if result.is_none() { record_context(mut s, line) }
+    if config.frames {
+        let end = Finish { stdin: s.prompt.step == "stdin", waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
+            first_ns: out.first, elapsed_ns: std.sys.Clock.now() - out.start }
+        let encoded = std.json.encode(end)
+        std.sys.Stdio.write_out("$encoded\n") ?? return false
+    }
+    !stop
+}
+
+priv fn worker_loop(config: Config) -> u8 needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let s = Session { interactive: true, transfer_lists: !config.directory.is_empty() }
+    let buf = std.bytes.Bytes.with_capacity(8192)
+    let line: Vec<u8> = []
+    let overflow = false
+    while true {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) ?? return 1
+        if n == 0 {
+            if overflow || !line.is_empty() {
+                let parsed = line.to_str() ?? return 2
+                let _ = worker_line(mut s, config, parsed, overflow)
+            }
+            return s.status
+        }
+        for c in buf.view_of() {
+            if c == 10 {
+                if !line.is_empty() && line[line.len() - 1] == 13 { let _ = line.pop() ?? return 1 }
+                let parsed = try line.to_str()
+                let more = match parsed {
+                    .Ok(cmd) => worker_line(mut s, config, cmd, overflow),
+                    .Err(_) => worker_line(mut s, config, "", true),
+                }
+                if !more { return s.status }
+                line.clear()
+                overflow = false
+            } else if line.len() < LINE_LIMIT { line.push(c) }
+            else { overflow = true }
+        }
+    }
+    0
+}

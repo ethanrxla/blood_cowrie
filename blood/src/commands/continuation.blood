@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn needs_more(line: str) -> bool {
+    let quote: u8 = 0
+    let escaped = false
+    let parens: u64 = 0
+    let last: u64 = 0
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c != 32 && c != 9 && c != 10 { last = i+1 }
+        if escaped { escaped = false; continue }
+        if c == 92 && quote != 39 { escaped = true; continue }
+        if quote != 0 {
+            if quote == c { quote = 0 }
+            continue
+        }
+        if c == 35 && (i == 0 || line.byte(i-1) == 32 || line.byte(i-1) == 9) { break }
+        if c == 39 || c == 34 || c == 96 { quote = c; continue }
+        if c == 40 { parens += 1 }
+        if c == 41 && parens > 0 { parens -= 1 }
+    }
+    if quote != 0 || escaped || parens > 0 { return true }
+    let head = line[..last].clone()
+    if head.ends_with("|") || head.ends_with("&&") { return true }
+    if head.starts_with("case ") && !head.ends_with("esac") && !head.ends_with("esac;") { return true }
+    if head.ends_with("{") || (head.starts_with("{ ") && !head.ends_with("}")) { return true }
+    if !line.contains("if ") && !line.contains("for ") && !line.contains("while ") && !line.contains("until ") && !line.contains("\n") { return false }
+    let stages = parse_line(line) ?? return false
+    let blocks: u64 = 0
+    for st in stages {
+        if !st.literal_head { continue }
+        if opens_block(st) { blocks += 1 }
+        if blocks > 0 && (st.words[0] == "fi" || st.words[0] == "done") { blocks -= 1 }
+    }
+    blocks > 0
+}
+
+// Body bytes are data. Expand only parameters and the documented backslash
+// escapes. Neither a delimiter nor body text is interpolated into shell source.
+priv fn document_line(s: Session, line: str) -> Option<str> {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == 92 && i+1 < line.len() {
+            let next = line.byte(i+1)
+            if next == 92 || next == 36 || next == 96 {
+                out.push(line[start..i])
+                out.push(line[i+1..i+2])
+                i += 2
+                start = i
+                continue
+            }
+        }
+        if c != 36 || i+1 == line.len() { i += 1; continue }
+        let a = i
+        i += 1
+        if line.byte(i) == 123 {
+            let end = std.text.find_from(line, "}", i+1) ?? return .None
+            i = end+1
+        } else if line.byte(i) == 63 || line.byte(i) == 36 { i += 1 }
+        else { while i < line.len() && name_byte(line.byte(i)) { i += 1 } }
+        if i == a+1 { continue }
+        out.push(line[start..a])
+        out.push(parameter(s, line[a..i]))
+        if out.len() > VFS_BYTES { return .None }
+        start = i
+    }
+    out.push(line[start..])
+    .Some(out)
+}
+
+priv fn document_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
+    let p = prompt.clone()
+    let i = p.retries
+    let a: u64 = 0
+    if p.stages[i].strip_tabs { while a < line.len() && line.byte(a) == 9 { a += 1 } }
+    let raw = line[a..].clone()
+    if raw == p.stages[i].source {
+        p.stages[i].document = false
+        p.stages[i].body_ready = true
+        p.stages[i].source = ""
+        for j in i+1..p.stages.len() {
+            if p.stages[j].document {
+                p.retries = j
+                s.prompt = move p
+                return Reply { text: "> " }
+            }
+        }
+        let r = run_stages(mut s, p.stages, 0) ?? error_reply("command not found", 127)
+        s.pending = .None
+        return r
+    }
+    let text = if p.stages[i].literal_doc { raw.clone() }
+        else { document_line(s, raw) ?? return error_reply("here-document expansion limit", 2) }
+    if p.consumed + text.len() + 1 > VFS_BYTES { return error_reply("here-document input limit", 2) }
+    p.consumed += text.len()+1
+    p.stages[i].body.push("$text\n")
+    s.prompt = move p
+    Reply { text: "> " }
+}
+
+test "interactive syntax and literal here documents stay local" {
+    let s = Session { interactive: true }
+    let _ = dispatch(mut s, "if true; then")
+    let _ = dispatch(mut s, "echo hello")
+    let assert .Some(a) = dispatch(mut s, "fi")
+    assert a.text == "hello\n"
+    let _ = dispatch(mut s, "cat <<-'END' > note")
+    let _ = dispatch(mut s, "\t$$USER; echo bad")
+    let _ = dispatch(mut s, "\tEND")
+    let assert .Some(b) = dispatch(mut s, "cat note")
+    assert b.text == "$$USER; echo bad\n"
+    let _ = dispatch(mut s, "cat <<END | wc -w")
+    let _ = dispatch(mut s, r"$USER one")
+    let assert .Some(c) = dispatch(mut s, "END")
+    assert c.text == "2\n"
+    let assert .Some(d) = dispatch(mut s, "history")
+    assert !d.text.contains("echo bad")
+    let _ = dispatch(mut s, "echo 'part")
+    let assert .Some(e) = dispatch(mut s, "two'")
+    assert e.text == "part\ntwo\n"
+}

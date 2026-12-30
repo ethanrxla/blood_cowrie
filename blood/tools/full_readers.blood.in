@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Only names and stat information survive. No member payload is retained.
+priv fn archive_index(data: Vec<u8>) -> Option<ArchiveIndex> {
+    if data.len() < 2 || data.len() > DOWNLOAD_LIMIT { return .None }
+    let result = ArchiveIndex { bytes: data.len() }
+    if data[0] == 80 && data[1] == 75 {
+        let opts = zip.Options.default()
+        opts.max_entries = VFS_LIMIT
+        opts.max_archive_bytes = DOWNLOAD_LIMIT
+        opts.max_inflated_bytes = 8388608
+        opts.max_entry_bytes = 8388608
+        opts.max_inflate_bytes = 8388608
+        let archive = zip.Archive.from_bytes_with(data.view_of(), opts) ?? return .None
+        result.zipped = true
+        for item in archive.entries() {
+            if !safe_member(item.path) { return .None }
+            let dir = item.path.ends_with("/")
+            result.members.push(Member { name: item.path.clone(), dir, size: item.uncompressed_size, mode: if dir { 493 } else { 420 } })
+        }
+        return .Some(result)
+    }
+    let reader = tar.Reader.new()
+    if data[0] == 31 && data[1] == 139 {
+        let plain = std.compress.gzip.decompress(data.view_of(), 8388608) ?? return .None
+        reader.push(plain.view_of())
+    } else {
+        if data.len() < 1024 { return .None }
+        reader.push(data.view_of())
+    }
+    while true {
+        let step = reader.next() ?? return .None
+        match step {
+            .Entry(h) => {
+                if result.members.len() >= VFS_LIMIT || !safe_member(h.path) { return .None }
+                if h.kind == .Directory || h.kind == .Regular {
+                    result.members.push(Member { name: h.path.clone(), dir: h.kind == .Directory, size: h.size, mode: h.mode.to_u64() % 512 })
+                }
+            }
+            .Data { .. } | .EntryEnd => {}
+            .End => break
+            .NeedMore => return .None
+        }
+    }
+    reader.expect_end() ?? return .None
+    .Some(result)
+}

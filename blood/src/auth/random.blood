@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+@derive(std.Json)
+priv struct PeerAuth { peer: str, state: RandomState }
+
+@derive(std.Json)
+priv struct AuthBook { peers: Vec<PeerAuth> = [], cache: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct RandomState {
+    required: u64 = 0
+    failed: Vec<str> = []
+    accepted: str = ""
+}
+
+priv fn random_attempt(mut state: RandomState, pair: str) -> bool {
+    if !state.accepted.is_empty() { return state.accepted == pair }
+    for prior in state.failed { if prior == pair { return false } }
+    if state.failed.len() + 1 >= state.required {
+        state.accepted = pair.clone()
+        return true
+    }
+    state.failed.push(pair.clone())
+    false
+}
+
+priv fn random_login(policy: LocalPolicy, a: Attempt) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    let path = policy.state_file
+    if path.is_empty() || a.user.len() > 128 || a.password.len() > 512 { return false }
+    let lock = std.sys.Fs.open("$path.lock", .Append) ?? return false
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .Exclusive) ?? return false
+    let book = AuthBook {}
+    let present = std.sys.Fs.exists(path) ?? return false
+    if present {
+        let raw = std.sys.Fs.read_text(path) ?? return false
+        if raw.len() > 8388608 { return false }
+        let .Ok(saved) = try std.json.decode<AuthBook>(raw) else { return false }
+        book = saved.clone()
+        if book.peers.is_empty() {
+            let .Ok(old) = try std.json.decode<RandomState>(raw) else { return false }
+            if old.required == 0 { return false }
+            book.peers.push(PeerAuth { peer: "127.0.0.1", state: old.clone() })
+        }
+    }
+    if policy.maximum < policy.minimum { return false }
+    let width = policy.maximum - policy.minimum + 1
+    if width == 0 { return false }
+    let roll = std.rand.below(std.rand.Bound(width)) ?? return false
+    let raw = std.json.encode(a)
+    let input = std.bytes.Bytes.new()
+    input.push_str_range(raw, 0, raw.len())
+    let pair = std.enc.hex_32(std.crypto.sha256(input.view_of()))
+    let allowed = check_peer(mut book, policy.peer, pair, policy.minimum + roll, policy.cache_size)
+    let text = std.json.encode(book)
+    if text.len() > 8388608 { return false }
+    let data = std.bytes.Bytes.new()
+    data.push_str_range(text, 0, text.len())
+    std.sys.Fs.write_atomic(path, data.view_of()) ?? return false
+    allowed
+}
+
+priv fn check_login(policy: LocalPolicy, db: str, a: Attempt) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    if policy.random_auth { return random_login(policy, a) }
+    userdb_accept(db, a)
+}
+
+test "random auth counts distinct attempts and remembers the winner" {
+    let s = RandomState { required: 2 }
+    assert !random_attempt(mut s, "a")
+    assert !random_attempt(mut s, "a")
+    assert random_attempt(mut s, "b")
+    assert !random_attempt(mut s, "c")
+    assert random_attempt(mut s, "b")
+}
+
+priv fn check_peer(mut book: AuthBook, peer: str, pair: str, required: u64, capacity: u64) -> bool {
+    let index = book.peers.len()
+    for i in 0..book.peers.len() {
+        if book.peers[i].peer == peer { index = i; break }
+    }
+    if index == book.peers.len() {
+        // Bounded table: a new visitor replaces the oldest one, so a scan cannot lock out logins.
+        if index >= 1024 {
+            let _ = book.peers.remove(0) ?? return false
+            index -= 1
+        }
+        book.peers.push(PeerAuth { peer: peer.clone(), state: RandomState { required } })
+    }
+    if book.cache.len() > capacity {
+        book.cache = book.cache.slice(book.cache.len() - capacity, book.cache.len())
+    }
+    for cached in book.cache {
+        if cached == pair {
+            book.peers[index].state.accepted = pair.clone()
+            return true
+        }
+    }
+    let earned = book.peers[index].state.accepted.is_empty()
+    let ok = random_attempt(mut book.peers[index].state, pair)
+    if earned && ok && capacity > 0 {
+        if book.cache.len() == capacity { book.cache = book.cache.slice(1, capacity) }
+        book.cache.push(pair.clone())
+    }
+    ok
+}
+
+test "independent peers, shared cache, eviction and returning visitor" {
+    let b = AuthBook {}
+    assert !check_peer(mut b, "one", "a", 2, 1)
+    assert !check_peer(mut b, "two", "a", 2, 1)
+    assert check_peer(mut b, "one", "b", 2, 1)
+    assert check_peer(mut b, "three", "b", 2, 1)
+    assert check_peer(mut b, "two", "c", 2, 1)
+    assert !check_peer(mut b, "four", "b", 2, 1)
+    assert check_peer(mut b, "one", "b", 2, 1)
+    assert !check_peer(mut b, "five", "c", 2, 0)
+}
+
+test "a full peer table forgets the oldest visitor instead of refusing new ones" {
+    let b = AuthBook {}
+    for i in 0..1024 { let _ = check_peer(mut b, "p$i", "x", 9, 0) }
+    assert check_peer(mut b, "new", "y", 1, 0)
+    assert b.peers.len() == 1024 && b.peers[0].peer == "p1"
+}

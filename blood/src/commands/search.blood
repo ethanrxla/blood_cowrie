@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct SearchItem { label: str, path: str, depth: u64 }
+
+priv fn filename_matches(name: str, pattern: str) -> bool {
+    prefix_length(name, pattern, true) == .Some(name.len())
+}
+
+priv fn expand_glob(fs: Vfs, value: str, mut words: Vec<str>) -> bool {
+    let prefix = ""
+    let pattern = value.clone()
+    let dir = fs.cwd.clone()
+    let slash: Option<u64> = try std.text.rfind(value, "/")
+    if slash is .Some(pos) {
+        prefix = value[..pos+1].clone()
+        pattern = value[pos+1..].clone()
+        dir = vfs_path(fs.cwd, prefix)
+    }
+    let before = words.len()
+    if is_dir(fs, dir) {
+        let names = vfs_listing(fs, dir, pattern.starts_with("."))
+        if names.status != 0 { return false }
+        for name in names.text.lines() {
+            if name == "." || name == ".." || !filename_matches(name, pattern) { continue }
+            if words.len() >= 128 { return false }
+            words.push("$prefix$name")
+        }
+    }
+    if before == words.len() { words.push(value.clone()) }
+    true
+}
+
+priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
+    let root = "."
+    let i: u64 = 1
+    if i < w.len() && !w[i].starts_with("-") { root = w[i].clone(); i += 1 }
+    let pattern = "*"
+    let kind = ""
+    let depth: u64 = 32
+    while i < w.len() {
+        let flag = w[i]
+        i += 1
+        if flag == "-print" { continue }
+        if flag != "-name" && flag != "-maxdepth" && flag != "-type" {
+            return error_reply("find: unknown argument '$flag'", 1)
+        }
+        if i == w.len() { return error_reply("find: missing argument to `$flag`", 1) }
+        if flag == "-name" { pattern = w[i].clone() }
+        else if flag == "-type" {
+            kind = w[i].clone()
+            if kind != "f" && kind != "d" { return error_reply("find: unknown argument to -type. Use 'f' or 'd'", 1) }
+        } else { depth = std.num.parse_u64(w[i]) ?? return error_reply("find: maxdepth must be an integer", 1) }
+        i += 1
+    }
+    let path = vfs_path(fs.cwd, root)
+    if !is_dir(fs, path) && file_data(fs, path).is_none() {
+        return error_reply("find: '$root': No such file or directory", 1)
+    }
+    let pending: Vec<SearchItem> = [SearchItem { label: root.clone(), path, depth: 0 }]
+    let visited: u64 = 0
+    let out = ""
+    while !pending.is_empty() {
+        let item = pending.pop() ?? return error_reply("find: traversal failed", 1)
+        visited += 1
+        let directory = is_dir(fs, item.path)
+        if (kind.is_empty() || (kind == "d") == directory) && filename_matches(vfs_name(item.label), pattern) {
+            if out.len() + item.label.len() + 1 > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            out.push("${item.label}\n")
+        }
+        if !directory || item.depth >= depth || image_link(item.path).is_some() { continue }
+        let listing = vfs_listing(fs, item.path, true)
+        if listing.status != 0 { return listing }
+        let names = listing.text.lines()
+        let j = names.len()
+        while j > 0 {
+            j -= 1
+            let name = names[j]
+            if name == "." || name == ".." || name.is_empty() { continue }
+            if visited + pending.len() >= 4096 { return error_reply("find: traversal limit", 1) }
+            let child = vfs_path(item.path, name)
+            if child.is_empty() { continue }
+            let label = if item.label.ends_with("/") { "${item.label}$name" } else { "${item.label}/$name" }
+            pending.push(SearchItem { label, path: child, depth: item.depth + 1 })
+        }
+    }
+    Reply { text: out }
+}
+
+priv fn sed_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
+    if w.len() == 1 { return Reply { text: image_command("sed --help") ?? "", status: 1 } }
+    if w[1] == "--version" { return Reply { text: "sed (GNU sed) 4.9\n" } }
+    let parts = w[1].split("/")
+    if parts.len() != 4 || parts[0] != "s" || parts[1].is_empty() || (parts[3] != "" && parts[3] != "g") {
+        return error_reply("sed: invalid expression", 1)
+    }
+    let args: Vec<str> = ["cat"]
+    for j in 2..w.len() { args.push(w[j].clone()) }
+    let read = vfs_read(fs, args, stdin)
+    if read.status != 0 { return read }
+    let out = ""
+    for line in read.text.lines() {
+        let start: u64 = 0
+        while start < line.len() {
+            let .Ok(pos) = try std.text.find_from(line, parts[1], start) else { break }
+            if out.len() + pos - start + parts[2].len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            out.push(line[start..pos])
+            out.push(parts[2])
+            start = pos + parts[1].len()
+            if parts[3].is_empty() { break }
+        }
+        out.push(line[start..])
+        out.push("\n")
+        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    }
+    if !read.text.ends_with("\n") && !out.is_empty() { out = out[..out.len()-1].clone() }
+    Reply { text: out }
+}
+
+test "bounded find and sed stay in the simulated tree" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, "mkdir -p a/b; touch a/b/data.txt a/other; find a -name '*.txt'")
+    assert r.text == "a/b/data.txt\n"
+    let assert .Some(q) = dispatch(mut s, "find a -type f -maxdepth 1 | sed 's/other/data/'")
+    assert q.text == "a/data\n"
+    let assert .Some(a) = dispatch(mut s, "echo -n abba | sed 's/b/X/g'")
+    assert a.text == "aXXa"
+}

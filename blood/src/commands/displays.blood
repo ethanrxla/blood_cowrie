@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn rule_display(mut s: Session, w: Vec<str>) -> Reply {
+    let table = "filter"
+    let chain = ""
+    let action = ""
+    let i: u64 = 1
+    let help = "Try `iptables -h' or 'iptables --help' for more information.\n"
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if arg == "-h" || arg == "--help" { return Reply { text: image_command("iptables --help") ?? "" } }
+        if arg == "-t" || arg == "--table" {
+            if i == w.len() { return Reply { text: "Bad argument '$arg'\n$help" } }
+            table = w[i].clone()
+            i += 1
+        } else if arg == "-L" || arg == "--list" { action = "list" }
+        else if arg == "-S" || arg == "--list-rules" { action = "rules" }
+        else if arg == "-F" || arg == "--flush" { action = "flush" }
+        else if arg == "-n" || arg == "-v" || arg == "-x" || arg == "--line-numbers" { continue }
+        else if arg.starts_with("-") { return Reply { text: "iptables v1.4.14: unknown option '$arg''\n$help" } }
+        else if !action.is_empty() && chain.is_empty() { chain = arg.clone() }
+        else { return Reply { text: "Bad argument '$arg'\n$help" } }
+    }
+    if action.is_empty() { return Reply { text: "iptables v1.4.14: no command specified'\n$help" } }
+    let upgrade = "Perhaps iptables or your kernel needs to be upgraded.\n"
+    if s.user.uid != "0" {
+        return Reply { text: "iptables v1.4.14: can't initialize iptables table 'filter': Permission denied (you must be root)\n$upgrade" }
+    }
+    let chains: Vec<str> = match table {
+        "filter" => ["INPUT", "FORWARD", "OUTPUT"],
+        "mangle" => ["PREROUTING", "INPUT", "FORWARD", "OUTPUT", "POSTROUTING"],
+        "nat" | "raw" => ["PREROUTING", "OUTPUT"],
+        _ => return Reply { text: "iptables: can't initialize iptables table '$table': Table does not exist (do you need to insmod?)\n$upgrade" },
+    }
+    if !chain.is_empty() && !chains.contains(chain) { return Reply { text: "iptables: No chain/target/match by that name.\n" } }
+    let text = ""
+    for item in chains {
+        if !chain.is_empty() && item != chain { continue }
+        let incoming = table == "filter" && item == "INPUT"
+        if action == "flush" {
+            if incoming { s.cleared_rules = true }
+        } else if action == "rules" { text.push("-P $item ACCEPT\n") }
+        else {
+            if !text.is_empty() { text.push("\n") }
+            text.push("Chain $item (policy ACCEPT)\ntarget     prot opt source               destination\n")
+            if incoming && !s.cleared_rules {
+                text.push("ACCEPT     tcp  --  anywhere             anywhere             tcp dpt:ssh\n")
+                text.push("DROP       all  --  anywhere             anywhere              \n")
+            }
+        }
+    }
+    Reply { text }
+}
+
+priv fn netstat_display(s: Session, w: Vec<str>) -> Reply {
+    let flags = std.text.join(w.slice(1, w.len()), "")
+    if flags.contains("r") {
+        if w.contains("-6") { return Reply { text: "Kernel IPv6 routing table\nDestination                    Next Hop                   Flag Met Ref Use If\n::1/128                        ::                         U    0   0   0   lo\n" } }
+        let text = "Kernel IP routing table\nDestination     Gateway         Genmask         Flags   MSS Window  irtt Iface\n"
+        text.push("0.0.0.0         192.0.2.1       0.0.0.0         UG        0 0          0 eth0\n")
+        text.push("192.0.2.0       0.0.0.0         255.255.255.0   U         0 0          0 eth0\n")
+        return Reply { text }
+    }
+    let all = flags.contains("a")
+    let listening = flags.contains("l")
+    let numeric = flags.contains("n")
+    let text = "Active Internet connections (w/o servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State\n"
+    if listening || all { text.push("tcp        0      0 *:ssh                   *:*                     LISTEN\n") }
+    if !listening || all {
+        let local = if numeric { "${s.local_text}:22" } else { "${s.fs.host.name}:ssh" }
+        let peer = if s.peer_text.is_empty() { "192.0.2.10" } else { s.peer_text.clone() }
+        text.push("tcp        0    308 ")
+        std.text.push_pad_end(mut text, local, 24, std.text.Char(32))
+        std.text.push_pad_end(mut text, "$peer:${s.peer_port}", 24, std.text.Char(32))
+        text.push("ESTABLISHED\n")
+    }
+    if listening || all { text.push("tcp6       0      0 [::]:ssh                [::]:*                  LISTEN\n") }
+    text.push("Active UNIX domain sockets (only servers)\nProto RefCnt Flags       Type       State         I-Node   Path\n")
+    let key = if listening { "listen" } else if all { "all" } else { "normal" }
+    text.push(image_command("netstat $key") ?? "")
+    Reply { text }
+}
+
+priv fn ssh_display(mut s: Session, w: Vec<str>) -> Reply {
+    let user = "root"
+    let host = ""
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if arg == "-V" { return Reply { text: "${s.ssh_version}\n" } }
+        if arg == "-l" || arg == "-p" || arg == "-o" || arg == "-i" || arg == "-F" {
+            if i == w.len() { return Reply { text: "Unrecognized option\n" } }
+            if arg == "-l" { user = w[i].clone() }
+            i += 1
+        } else if !arg.starts_with("-") {
+            let parts = std.text.splitn(arg, "@", 2)
+            if parts.len() == 2 { user = parts[0].clone(); host = parts[1].clone() }
+            else { host = arg.clone() }
+            break
+        }
+    }
+    if host.is_empty() { return Reply { text: image_command("ssh") ?? "" } }
+    let ip = fake_address(s, host)
+    let numeric: Option<std.sys.SocketAddr> = try std.sys.SocketAddr.parse_ip(host, 0)
+    if numeric.is_some() { ip = host.clone() }
+    s.prompt = Dialogue { step: "ssh-confirm", command: host.clone(), target: Identity { name: user } }
+    let text = "The authenticity of host '$host ($ip)' can't be established.\n"
+    text.push("RSA key fingerprint is 9d:30:97:8a:9e:48:0d:de:04:8d:76:3a:7b:4b:30:f8.\n")
+    text.push("Are you sure you want to continue connecting (yes/no)? ")
+    Reply { text }
+}
+
+priv fn ssh_answer(mut s: Session, p: Dialogue) -> Reply {
+    let host = p.command
+    if p.step == "ssh-confirm" {
+        s.prompt = Dialogue { step: "ssh-password", command: host.clone(), target: p.target.clone() }
+        return Reply { text: "Warning: Permanently added '$host' (RSA) to the list of known hosts.\n${p.target.name}@$host's password: " }
+    }
+    let label = std.text.splitn(host, ".", 2)[0].clone()
+    let alphabetic = !label.is_empty()
+    for c in label.chars() { if !(c >= 65 && c <= 90 || c >= 97 && c <= 122) { alphabetic = false } }
+    s.fs.host.name = if alphabetic { label } else { "localhost" }
+    s.fs.cwd = "/root"
+    s.delay_ms = 2000
+    let date = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: s.now_ns-123123000000000 }), "%a %b %e %T %Y")
+    Reply { text: "${uname_command(s.fs.host, ["uname", "-a"]).text}Last login: $date from ${s.local_text}\n" }
+}
+
+test "simulated network commands share session state without host capabilities" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "iptables -L")
+    assert a.text.contains("Permission denied")
+    s.user.uid = "0"
+    let assert .Some(b) = dispatch(mut s, "iptables -L INPUT")
+    assert b.text.contains("dpt:ssh")
+    let assert .Some(c) = dispatch(mut s, "iptables -F; iptables -L INPUT")
+    assert !c.text.contains("dpt:ssh")
+    let assert .Some(d) = dispatch(mut s, "netstat -an")
+    assert d.text.contains("ESTABLISHED") && d.text.contains("LISTEN")
+    let _ = dispatch(mut s, "ssh guest@node.invalid")
+    assert !private_input(s.prompt)
+    let _ = dispatch(mut s, "yes")
+    assert private_input(s.prompt)
+    let _ = dispatch(mut s, "fixture")
+    assert s.fs.host.name == "node" && s.delay_ms == 2000 && s.prompt.step.is_empty()
+}

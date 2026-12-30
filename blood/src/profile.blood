@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Site builds can supply this module in a staged source tree.
+@derive(Copy)
+priv struct SiteSettings { enabled: bool = false }
+priv fn site_settings() -> SiteSettings { SiteSettings {} }
+priv fn site_init(mut s: Session) { }
+priv fn site_cache(s: Session, line: str) -> Option<Reply> { .None }
+priv fn site_delay(line: str, now: u64) -> u64 { 0 }
+priv fn site_cloud(line: str) -> bool { false }
+priv fn site_sync(settings: SiteSettings, line: str, s: Session) -> Option<str> { .None }
+priv fn site_metric(settings: SiteSettings, session: str, line: str, tier: str, elapsed: u64, status: u8) { }

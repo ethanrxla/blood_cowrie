@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Both URL authority and prompt template belong to the operator. A command is
+// never a URL, an executable, an argument, a tool call or a local file path.
+priv struct Config { directory: str = "", frames: bool = false, model: str = "", port: u16 = 11434 }
+@derive(std.Json)
+priv struct Generate { model: str, prompt: str, stream: bool = true, options: Budget = Budget {} }
+@derive(Copy, std.Json)
+priv struct Budget { num_predict: u64 = 256, temperature: u64 = 0 }
+@derive(std.Json)
+priv struct Token { response: str = "", done: bool = false, error: str = "" }
+
+priv struct Output {
+    frames: bool
+    source: str = "local"
+    start: u64
+    sent: u64 = 0
+    first: u64 = 0
+    total: u64 = 0
+    last_lf: bool = true
+}
+
+@derive(std.Json)
+priv struct Finish {
+    kind: str = "end"
+    prompt: str = ""
+    reusable: bool = false
+    stdin: bool = false
+    waiting: bool = false
+    hidden: bool = false
+    sha256: str = ""
+    status: u8
+    stop: bool
+    source: str
+    dispatch_ns: u64
+    first_ns: u64
+    elapsed_ns: u64
+}
+
+priv fn safe_text(value: str) -> str {
+    let text = ""
+    for c in value.chars() {
+        if c == 10 || c == 9 || (c >= 32 && (c < 127 || c >= 160)) { std.text.push_scalar(mut text, c) }
+    }
+    text
+}
+
+priv fn emit(mut out: Output, value: str) -> bool needs { std.sys.Stdio, std.sys.Clock } {
+    if value.is_empty() { return true }
+    if value.len() + out.total > OUTPUT_LIMIT { return false }
+    out.total += value.len()
+    if out.first == 0 { out.first = std.sys.Clock.now() - out.start }
+    out.last_lf = value.ends_with("\n")
+    if out.frames {
+        let chunk = std.json.encode(value)
+        std.sys.Stdio.write_out("{\"kind\":\"data\",\"text\":$chunk}\n") ?? return false
+    } else {
+        std.sys.Stdio.write_out(value) ?? return false
+    }
+    true
+}
+
+// A TCP read can split a JSON escape, a UTF-8 sequence or a line. Decode
+// only a complete line, then immediately forward that delta to the terminal.
+priv struct Decoder { pending: Vec<u8> = [], bytes: u64 = 0, done: bool = false, records: u64 = 0 }
+
+priv fn consume_record(mut d: Decoder) -> Option<str> {
+    if d.pending.is_empty() { return .Some("") }
+    let line = d.pending.to_str() ?? return .None
+    d.pending.clear()
+    d.records += 1
+    if d.records > 1024 { return .None }
+    let .Ok(t) = try std.json.decode<Token>(line) else { return .None }
+    if !t.error.is_empty() { return .None }
+    d.done = t.done
+    .Some(safe_text(t.response))
+}
+
+priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Output) -> bool
+    needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    let context = std.text.join(s.context, "\n")
+    let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host ${s.fs.host.name}, user ${s.user.name}, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
+    let body = Generate { model: config.model.clone(), prompt }
+    let req = http.ClientRequest.post("http://127.0.0.1:${config.port}/api/generate")
+        .with_json(body)
+        .with_max_response_bytes(524288)
+        .with_timeout(http.ClientTimeout { connect_ms: 500, headers_ms: 5000, total_ms: 15000, idle_ms: 5000 })
+    out.sent = std.sys.Clock.now() - out.start
+    let .Ok(opened) = try http.Client.open(req) else { return false }
+    let (status, _, handle) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move handle)
+    if status != 200 { return false }
+    let d = Decoder {}
+    // Drain HTTP framing after the final model record so the pool can reuse the socket.
+    while true {
+        let .Ok(chunk) = try http.Client.read_body(mut handle, 8192) else { return false }
+        d.bytes += chunk.data.len()
+        if d.bytes > 524288 || (chunk.data.is_empty() && !chunk.done) { return false }
+        for byte in chunk.data {
+            if d.done { continue }
+            if byte == 10 {
+                let .Some(delta) = consume_record(mut d) else { return false }
+                if !emit(mut out, delta) { return false }
+                if d.done { break }
+            } else {
+                if d.pending.len() >= 32768 { return false }
+                d.pending.push(byte)
+            }
+        }
+        if chunk.done {
+            if !d.done && !d.pending.is_empty() {
+                let .Some(delta) = consume_record(mut d) else { return false }
+                if !emit(mut out, delta) { return false }
+            }
+            break
+        }
+    }
+    d.done
+}
+
+test "model chunks keep Unicode and refuse errors and terminal controls" {
+    let d = Decoder {}
+    d.pending.push_bytes(b"{\"response\":\"ok\\u001b\\u0007\\r\\n\",\"done\":false}")
+    assert consume_record(mut d) == .Some("ok\n") && !d.done
+    d.pending.push_bytes("{\"response\":\"café\",\"done\":true}")
+    assert consume_record(mut d) == .Some("café") && d.done
+    d.pending.push_bytes(b"{\"error\":\"failed\"}")
+    assert consume_record(mut d).is_none()
+}
+
+// Explicit operator opt-in. The model endpoint is independent of download policy.
+pub fn serve_worker(args: Vec<str>) -> u8 needs { http.Client, http.Call, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let directory = ""
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--quarantine" {
+            i += 1
+            if i == args.len() || args[i].is_empty() { return 2 }
+            directory = args[i].clone()
+        } else { rest.push(args[i].clone()) }
+        i += 1
+    }
+    let .Some(cfg) = options(rest, LocalPolicy {}) else { return 2 }
+    cfg.directory = move directory
+    worker_loop(cfg)
+}
+
+// Keep the wire protocol and model-specific decoder behind this boundary.
+priv fn generate(config: Config, s: Session, command: str, mut out: Output) -> bool
+    needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    ollama_generate(config, s, command, mut out)
+}

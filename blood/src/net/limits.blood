@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Single-owner admission table. The caller supplies canonical peer addresses
+// from socket metadata and a monotonic timestamp in seconds. No wire input
+// is used as a hash key. A unique token prevents stale closes freeing a slot.
+priv struct Lease {
+    token: u64
+    peer: str
+    since: u64
+    active: u64
+    authenticated: bool = false
+}
+
+priv struct Admissions {
+    total: u64
+    per_peer: u64
+    auth_seconds: u64
+    idle_seconds: u64
+    next_token: u64 = 1
+    leases: Vec<Lease> = []
+}
+
+priv fn expire(mut pool: Admissions, now: u64) {
+    let i = pool.leases.len()
+    while i > 0 {
+        i -= 1
+        let ready = pool.leases[i].authenticated
+        let start = if ready { pool.leases[i].active } else { pool.leases[i].since }
+        let timeout = if ready { pool.idle_seconds } else { pool.auth_seconds }
+        if now >= start && now - start >= timeout {
+            let _ = pool.leases.swap_remove(i) ?? return
+        }
+    }
+}
+
+priv fn admit(mut pool: Admissions, peer: str, now: u64) -> Option<u64> {
+    expire(mut pool, now)
+    if peer.is_empty() || peer.len() > 45 || pool.leases.len() >= pool.total ||
+        pool.auth_seconds == 0 || pool.idle_seconds == 0 || pool.next_token == 18446744073709551615 {
+        return .None
+    }
+    let count: u64 = 0
+    for lease in pool.leases {
+        if lease.peer == peer { count += 1 }
+    }
+    if count >= pool.per_peer { return .None }
+    let token = pool.next_token
+    pool.next_token += 1
+    pool.leases.push(Lease { token, peer: peer.clone(), since: now, active: now })
+    .Some(token)
+}
+
+priv fn mark_activity(mut pool: Admissions, token: u64, now: u64, authenticated: bool) -> bool {
+    expire(mut pool, now)
+    for i in 0..pool.leases.len() {
+        if pool.leases[i].token == token {
+            if now < pool.leases[i].active { return false }
+            if authenticated { pool.leases[i].authenticated = true }
+            pool.leases[i].active = now
+            return true
+        }
+    }
+    false
+}
+
+priv fn release_slot(mut pool: Admissions, token: u64) -> bool {
+    for i in 0..pool.leases.len() {
+        if pool.leases[i].token == token {
+            let _ = pool.leases.swap_remove(i) ?? return false
+            return true
+        }
+    }
+    false
+}
+
+test "peer and global caps recover after close and expiry" {
+    let pool = Admissions { total: 2, per_peer: 1, auth_seconds: 5, idle_seconds: 10 }
+    let assert .Some(a) = admit(mut pool, "a", 0)
+    assert admit(mut pool, "a", 1).is_none()
+    assert admit(mut pool, "b", 1).is_some()
+    assert admit(mut pool, "c", 1).is_none()
+    assert release_slot(mut pool, a)
+    assert admit(mut pool, "a", 2).is_some()
+    assert !release_slot(mut pool, a)
+    expire(mut pool, 7)
+    assert pool.leases.is_empty()
+}
+
+test "preauth traffic cannot extend deadline and expired leases cannot revive" {
+    let pool = Admissions { total: 2, per_peer: 2, auth_seconds: 5, idle_seconds: 10 }
+    let assert .Some(a) = admit(mut pool, "a", 0)
+    let assert .Some(b) = admit(mut pool, "a", 0)
+    assert mark_activity(mut pool, a, 4, false)
+    assert mark_activity(mut pool, b, 4, true)
+    assert !mark_activity(mut pool, a, 5, true)
+    assert mark_activity(mut pool, b, 13, false)
+    assert !mark_activity(mut pool, b, 23, false)
+}

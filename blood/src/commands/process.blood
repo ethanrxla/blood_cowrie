@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn set_clock(mut s: Session, ns: i64) {
+    if s.login_ns == 0 { s.login_ns = ns }
+    if ns >= s.login_ns && s.login_ns >= 0 {
+        s.fs.host.elapsed = (ns - s.login_ns).to_u64() / 1000000000
+    }
+    let seconds = s.fs.host.uptime + s.fs.host.elapsed
+    let days = seconds / 86400
+    let hours = seconds / 3600 % 24
+    let minutes = seconds / 60 % 60
+    s.uptime_text = ""
+    if days > 0 { s.uptime_text.push(if days == 1 { "1 day, " } else { "$days days, " }) }
+    if hours > 0 || days > 0 {
+        std.text.push_u64_pad_start(mut s.uptime_text, hours, 2, std.text.Char(32))
+        s.uptime_text.push(":")
+        std.text.push_u64_pad_start(mut s.uptime_text, minutes, 2, std.text.Char(48))
+    } else { s.uptime_text.push("$minutes min") }
+    s.now_ns = ns
+    let now = std.time.utc(std.time.Timestamp { ns })
+    s.clock_text = std.time.format_civil(now, "%T")
+    s.fs.stamp = std.time.format_civil(now, "%b %e %H:%M")
+}
+
+priv fn date_command(s: Session, w: Vec<str>) -> Reply {
+    let fmt = "%a %b %d %T UTC %Y"
+    for arg in w { if arg.starts_with("+") { fmt = arg[1..].clone(); break } }
+    let now = std.time.utc(std.time.Timestamp { ns: s.now_ns })
+    let parts = fmt.split("%s")
+    let text = ""
+    for i in 0..parts.len() {
+        if i > 0 { text.push("${s.now_ns / 1000000000}") }
+        std.time.push_civil(mut text, now, parts[i])
+    }
+    text.push("\n")
+    Reply { text }
+}
+
+priv fn sleep_command(mut s: Session, w: Vec<str>) -> Reply {
+    if w.len() == 1 { return usage("sleep", "missing operand") }
+    let delay: u64 = 0
+    for i in 1..w.len() {
+        let arg = w[i]
+        let end = arg.len()
+        if arg.ends_with("s") || arg.ends_with("m") || arg.ends_with("h") { end -= 1 }
+        let seconds = std.num.parse_u64(arg[..end]) ?? return usage("sleep", "invalid time interval '$arg'")
+        delay += std.num.min(seconds, 86400)
+    }
+    // Cowrie accepts suffixes but schedules the numeric value in seconds.
+    s.delay_ms = std.num.min(86400000u64, s.delay_ms + delay * 1000)
+    Reply {}
+}
+
+priv fn login_display(s: Session, cmd: str) -> Reply {
+    let login = std.time.utc(std.time.Timestamp { ns: s.login_ns })
+    let date = std.time.format_civil(login, "%F %H:%M")
+    let user = ""
+    std.text.push_pad_end(mut user, s.user.name, 8, std.text.Char(32))
+    if cmd == "who" { return Reply { text: "$user pts/0        $date (${s.peer_text})\n" } }
+    let text = " ${s.clock_text} up ${s.uptime_text},  1 user,  load average: 0.00, 0.00, 0.00\n"
+    text.push("USER     TTY      FROM              LOGIN@   IDLE   JCPU   PCPU WHAT\n$user pts/0    ")
+    std.text.push_pad_end(mut text, s.peer_text, 17, std.text.Char(32))
+    text.push(" ${date[11..]}    0.00s  0.00s  0.00s w\n")
+    Reply { text }
+}
+
+priv fn process_list(s: Session, w: Vec<str>) -> Reply {
+    let flags = std.text.join(w.slice(1, w.len()), "")
+    let all = flags.contains("e") || flags.contains("A") || flags.contains("x")
+    let full = flags.contains("f")
+    let user = flags.contains("u")
+    let key = if user { "ps aux" } else if full { "ps -ef" } else { "ps -e" }
+    let text = if user { "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n" }
+        else if full { "UID          PID    PPID  C STIME TTY          TIME CMD\n" }
+        else { "    PID TTY          TIME CMD\n" }
+    if w.contains("--no-headers") || w.contains("--no-header") { text = "" }
+    if all {
+        let rows = image_command(key) ?? ""
+        if s.fs.ended.is_empty() { text.push(rows) }
+        else {
+            let index = if full || user { 1u64 } else { 0u64 }
+            for line in rows.lines() {
+                let fields = std.text.split_whitespace(line)
+                if fields.len() > index && !s.fs.ended.contains(fields[index]) { text.push("$line\n") }
+            }
+        }
+    }
+    let shell = s.shell_pid
+    let pids = [shell - 1, shell, s.next_pid]
+    let parents = [1u64, shell - 1, shell]
+    let names = ["sshd", "bash", "ps"]
+    let args = ["sshd: ${s.user.name}@pts/0", "-bash", std.text.join(w, " ")]
+    let start = if all { 0u64 } else { 1u64 }
+    let users = ["root", s.user.name.clone(), s.user.name.clone()]
+    for i in start..3 {
+        let tty = if i == 0 { "?" } else { "pts/0" }
+        if full || user {
+            std.text.push_pad_end(mut text, users[i], 8, std.text.Char(32))
+            text.push(" ")
+        }
+        std.text.push_u64_pad_start(mut text, pids[i], 7, std.text.Char(32))
+        text.push(" ")
+        if user { text.push(if i == 0 { " 0.0  0.1  14904  8960 " } else if i == 1 { " 0.0  0.1   8168  4864 " } else { " 0.0  0.1  10512  4096 " }) }
+        else if full {
+            std.text.push_u64_pad_start(mut text, parents[i], 7, std.text.Char(32))
+            text.push("  0 ${std.time.format_civil(std.time.utc(std.time.Timestamp { ns: if i == 2 { s.now_ns } else { s.login_ns } }), "%H:%M")} ")
+        }
+        std.text.push_pad_end(mut text, tty, 8, std.text.Char(32))
+        if user {
+            let state = if i == 2 { "R+" } else { "S " }
+            let time = std.time.format_civil(std.time.utc(std.time.Timestamp { ns: if i == 2 { s.now_ns } else { s.login_ns } }), "%H:%M")
+            text.push(" $state   $time   0:00 ${args[i]}\n")
+        } else {
+            let name = if full { args[i].clone() } else { names[i].clone() }
+            text.push(" 00:00:00 $name\n")
+        }
+    }
+    Reply { text }
+}

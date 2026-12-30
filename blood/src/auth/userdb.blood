@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+@derive(std.Json)
+priv struct Attempt { user: str, password: str }
+
+priv fn portion(value: str, start: u64, end: u64) -> str {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str_range(value, start, end - start)
+    buf.to_str() ?? ""
+}
+
+// Invalid or over-budget expressions deny the login.
+priv fn rule_matches(rule: str, value: str) -> Option<bool> {
+    if rule == "*" { return .Some(true) }
+    let insensitive = rule.ends_with("/i")
+    let suffix: u64 = if insensitive { 2 } else { 1 }
+    if rule.starts_with("/") && (insensitive || rule.ends_with("/")) && rule.len() > suffix + 1 {
+        let pattern = portion(rule, 1, rule.len() - suffix)
+        return search_rule(pattern, value, insensitive)
+    }
+    .Some(rule == value)
+}
+
+priv fn userdb_accept(db: str, a: Attempt) -> bool {
+    if db.len() > 65536 || a.user.len() > 128 || a.password.len() > 512 { return false }
+    let found = false
+    let allow = false
+    let first_user = ""
+    let first_password = ""
+    for row in std.text.split(db, "\n") {
+        if row.starts_with("#") { continue }
+        let fields = std.text.split(row, ":")
+        if fields.len() < 3 { continue }
+        let raw = std.text.trim(fields[2])
+        let denied = raw.starts_with("!")
+        let pass = if denied { portion(raw, 1, raw.len()) } else { raw.clone() }
+        if found {
+            if fields[0] == first_user && pass == first_password { allow = !denied }
+            continue
+        }
+        let .Some(user_ok) = rule_matches(fields[0], a.user) else { return false }
+        if !user_ok { continue }
+        let .Some(pass_ok) = rule_matches(pass, a.password) else { return false }
+        if pass_ok {
+            found = true
+            allow = !denied
+            first_user = fields[0].clone()
+            first_password = pass.clone()
+        }
+    }
+    allow
+}
+
+test "userdb priority denial wildcard and duplicate replacement" {
+    let a = Attempt { user: "guest", password: "ABcd" }
+    assert !userdb_accept("guest:x:!/bc/i\n*:x:*", a)
+    assert userdb_accept("guest:x:!/bc/\n*:x:*", a)
+    assert userdb_accept("# ignored\nbad\nguest:x:!ABcd\n*:x:!*\nguest:x:ABcd", a)
+    assert !userdb_accept("guest:x:!/^AB/\n*:x:*", a)
+    assert !userdb_accept("other:x:*", a)
+}
+
+// One bounded request per subprocess. EOF terminates the JSON object.
+priv fn authenticate(policy: LocalPolicy) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let db = if policy.random_auth { "" } else { std.sys.Fs.read_text(policy.userdb) ?? return 2 }
+    let input: Vec<u8> = []
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) ?? return 2
+        if n == 0 { break }
+        if input.len() + n > 4096 { return 2 }
+        for i in 0..n { input.push(buf.view_of()[i]) }
+    }
+    let text = input.to_str() ?? return 2
+    let .Ok(a) = try std.json.decode<Attempt>(text) else { return 2 }
+    let accepted = check_login(policy, db, a)
+    record_login(policy, a, accepted)
+    if accepted { 0 } else { 1 }
+}
+
+// Mirrors src/cowrie/test/test_auth.py UserDBRuleTests.
+test "userdb empty password is literal and bang denies" {
+    let a = Attempt { user: "someuser", password: "" }
+    assert userdb_accept("someuser:x:", a)
+    a.password = "fixture"
+    assert !userdb_accept("someuser:x:", a)
+    assert !userdb_accept("someuser:x:!fixture", a)
+    assert userdb_accept("someuser:x:fixture", a)
+}

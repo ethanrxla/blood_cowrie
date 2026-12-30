@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct LocalPolicy {
+    site: SiteSettings = SiteSettings {}
+    download_url: str = ""
+    quarantine_dir: str = ""
+    upload_bytes: u64 = 10485760
+    upload_seconds: u64 = 60
+    random_auth: bool = false
+    minimum: u64 = 2
+    maximum: u64 = 5
+    cache_size: u64 = 10
+    peer: str = "127.0.0.1"
+    local_address: str = "127.0.0.1"
+    offers: Vec<str> = []
+    unexpected_kex: u32 = 0
+    malformed_length: u32 = 0
+    metadata: ChannelMetadata = ChannelMetadata {}
+    peer_port: u16 = 0
+    local_port: u16 = 0
+    max_connections: u64 = 16
+    per_ip: u64 = 4
+    state_file: str = ""
+    model: str = ""
+    ollama: bool = false
+    model_port: u16 = 11434
+    session: str = ""
+    protocol: str = "stdio"
+    tty_dir: str = ""
+    tty_started: u64 = 0
+    spool: str = ""
+    discord: bool = false
+    ssh_version: str = "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
+    host_key: str = ""
+    version: str = ""
+    username: str = ""
+    password: str = ""
+    realm: str = ""
+    input: str = ""
+    fingerprint: str = ""
+    option_name: str = ""
+    option_byte: u8 = 0
+    command: str = ""
+    width: u32 = 0
+    height: u32 = 0
+    arch: str = ""
+    ssh_enabled: bool = false
+    proxy_protocol: bool = false
+    telnet_enabled: bool = false
+    ssh_address: str = "127.0.0.1"
+    telnet_address: str = "127.0.0.1"
+    ssh_port: u16 = 2322
+    telnet_port: u16 = 2323
+    auth_seconds: u64 = 120
+    idle_seconds: u64 = 180
+    userdb: str = ""
+    line_bytes: u64 = LINE_LIMIT
+    sensor: str = "blood-cowrie"
+    json_file: str = ""
+    storage_bytes: u64 = 1073741824
+    omit_empty: bool = false
+    hostname: str = ""
+    kernel: str = ""
+    kernel_build: str = ""
+    json_stderr: bool = false
+}
+
+// A quoted, printable name shown to visitors.
+priv fn profile_label(value: str) -> Option<str> {
+    if value.len() < 3 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+    let raw = portion(value, 1, value.len()-1)
+    for ch in raw.chars() { if ch < 32 || ch > 126 || ch == 34 || ch == 92 { return .None } }
+    .Some(raw)
+}
+
+// Restricted profile for the local worker. Keep the package manifest
+// unchanged until integration can add the full toml dependency.
+priv fn local_policy(text: str) -> Option<LocalPolicy> {
+    if text.len() > 16384 { return .None }
+    let policy = LocalPolicy {}
+    let section = ""
+    let seen: Vec<str> = []
+    let keys: Vec<str> = []
+    let limit = false
+    let output = false
+    for raw in std.text.split(text, "\n") {
+        let row = std.text.trim(raw)
+        if row.is_empty() || row.byte(0) == '#' { continue }
+        if row.byte(0) == '[' {
+            for prior in seen { if prior == row { return .None } }
+            match row {
+                "[limits]" | "[output]" | "[honeypot]" | "[shell]" | "[ssh]" |
+                "[telnet]" | "[llm]" | "[discord]" => section = row.clone(),
+                _ => return .None,
+            }
+            seen.push(row.clone())
+            continue
+        }
+        let parts = std.text.split(row, "=")
+        if parts.len() != 2 { return .None }
+        let key = std.text.trim(parts[0])
+        let value = std.text.trim(parts[1])
+        if key.is_empty() || value.is_empty() { return .None }
+        let name = "$section.$key"
+        for previous in keys { if previous == name { return .None } }
+        keys.push(name)
+        match section {
+            "[limits]" => {
+                if key == "max_connections" || key == "per_ip" {
+                    let cap = std.num.parse_u64(value) ?? return .None
+                    if cap == 0 || cap > 256 { return .None }
+                    if key == "per_ip" { policy.per_ip = cap } else { policy.max_connections = cap }
+                    continue
+                }
+                if key != "line_bytes" || limit || value.byte(0) == '0' { return .None }
+                let size: Option<u64> = try std.num.parse_u64(value)
+                policy.line_bytes = size ?? return .None
+                if policy.line_bytes == 0 || policy.line_bytes > LINE_LIMIT { return .None }
+                limit = true
+            }
+            "[output]" => {
+                if key == "json_file" {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.json_file = portion(value, 1, value.len()-1)
+                    continue
+                }
+                if key == "omit_empty" {
+                    if value != "true" && value != "false" { return .None }
+                    policy.omit_empty = value == "true"
+                    continue
+                }
+                if key == "storage_mb" {
+                    let size = std.num.parse_u64(value) ?? return .None
+                    if size == 0 || size > 1048576 { return .None }
+                    policy.storage_bytes = size * 1048576
+                    continue
+                }
+                if key == "tty_dir" {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.tty_dir = portion(value, 1, value.len()-1)
+                    continue
+                }
+                if key != "json_stderr" || output { return .None }
+                if value != "true" && value != "false" { return .None }
+                policy.json_stderr = value == "true"
+                output = true
+            }
+            "[ssh]" | "[telnet]" => {
+                if section == "[ssh]" && (key == "ssh_version" || key == "host_key") {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    let raw = portion(value, 1, value.len()-1)
+                    for ch in raw.chars() { if ch < 32 || ch > 126 { return .None } }
+                    if key == "ssh_version" {
+                        if !raw.starts_with("SSH-2.0-") || raw.len() < 9 || raw.len() > 253 { return .None }
+                        policy.ssh_version = raw.clone()
+                    } else { policy.host_key = raw.clone() }
+                    continue
+                }
+                if key == "address" {
+                    if value.len() < 3 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    let ip = std.sys.Ipv4Addr.parse(portion(value, 1, value.len()-1)) ?? return .None
+                    if section == "[ssh]" { policy.ssh_address = ip.text() }
+                    else { policy.telnet_address = ip.text() }
+                }
+                if section == "[ssh]" && key == "proxy_protocol" {
+                    if value != "true" && value != "false" { return .None }
+                    policy.proxy_protocol = value == "true"
+                }
+                if key == "enabled" {
+                    if value != "true" && value != "false" { return .None }
+                    if section == "[ssh]" { policy.ssh_enabled = value == "true" }
+                    else { policy.telnet_enabled = value == "true" }
+                }
+                if key == "port" {
+                    let p = std.num.parse_u16(value) ?? return .None
+                    if section == "[ssh]" {
+                        policy.ssh_port = p
+                    } else {
+                        policy.telnet_port = p
+                    }
+                }
+            }
+            "[honeypot]" => {
+                if key == "sensor_name" {
+                    if value.len() < 3 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.sensor = portion(value, 1, value.len()-1)
+                }
+                if key == "hostname" {
+                    policy.hostname = profile_label(value) ?? return .None
+                    if policy.hostname.contains(" ") { return .None }
+                }
+                if key == "idle_timeout" || key == "authentication_timeout" {
+                    let seconds = std.num.parse_u64(value) ?? return .None
+                    if seconds == 0 || seconds > 3600 { return .None }
+                    if key == "sensor_name" {
+                    if value.len() < 3 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.sensor = portion(value, 1, value.len()-1)
+                }
+                if key == "idle_timeout" { policy.idle_seconds = seconds }
+                    else { policy.auth_seconds = seconds }
+                }
+                if key == "download_limit_size" {
+                    policy.upload_bytes = std.num.parse_u64(value) ?? return .None
+                    if policy.upload_bytes == 0 || policy.upload_bytes > 10485760 { return .None }
+                }
+                if key == "download_idle_timeout" {
+                    policy.upload_seconds = std.num.parse_u64(value) ?? return .None
+                    if policy.upload_seconds == 0 || policy.upload_seconds > 600 { return .None }
+                }
+                if key == "quarantine_dir" {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.quarantine_dir = portion(value, 1, value.len()-1)
+                }
+                if key == "userdb" {
+                    if !policy.userdb.is_empty() || value.len() < 3 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.userdb = portion(value, 1, value.len()-1)
+                }
+                if key == "auth_class" {
+                    if value == "\"AuthRandom\"" { policy.random_auth = true }
+                    else if value != "\"UserDB\"" { return .None }
+                }
+                if key == "auth_state" || key == "auth_class_parameters" {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    let raw = portion(value, 1, value.len()-1)
+                    if key == "auth_state" { policy.state_file = raw.clone() }
+                    else {
+                        let values = std.text.split(raw, ",")
+                        if values.len() != 3 { return .None }
+                        policy.minimum = std.num.parse_u64(values[0]) ?? return .None
+                        policy.maximum = std.num.parse_u64(values[1]) ?? return .None
+                        policy.cache_size = std.num.parse_u64(values[2]) ?? return .None
+                        if policy.cache_size > 1024 { return .None }
+                        if policy.minimum == 0 || policy.minimum > 100 || policy.maximum > 100 { return .None }
+                        if policy.maximum < policy.minimum { policy.maximum = policy.minimum + 1 }
+                    }
+                }
+            }
+            "[shell]" => {
+                if key == "kernel_version" { policy.kernel = profile_label(value) ?? return .None }
+                if key == "kernel_build_string" { policy.kernel_build = profile_label(value) ?? return .None }
+                if key == "arch" {
+                    if value.len() < 3 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.arch = portion(value, 1, value.len()-1)
+                }
+            }
+            "[llm]" => {
+                match key {
+                    "backend" => {
+                        if value != "\"disabled\"" && value != "\"ollama\"" { return .None }
+                        policy.ollama = value == "\"ollama\""
+                    }
+                    "model" => {
+                        if value.len() < 2 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                        policy.model = portion(value, 1, value.len()-1)
+                    }
+                    "port" => {
+                        policy.model_port = std.num.parse_u16(value) ?? return .None
+                        if !model_port_allowed(policy.model_port) { return .None }
+                    }
+                    _ => return .None,
+                }
+            }
+            "[discord]" => {
+                if key == "spool" {
+                    if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
+                    policy.spool = portion(value, 1, value.len()-1)
+                    continue
+                }
+                if key != "enabled" || (value != "true" && value != "false") { return .None }
+                policy.discord = value == "true"
+            }
+            "" => return .None,
+            _ => if key == "enabled" && value != "false" { return .None },
+        }
+    }
+    if (policy.random_auth && policy.state_file.is_empty()) || !limit || !output { return .None }
+    // Anyone who can reach the port can claim any address, so only a local relay may.
+    if policy.proxy_protocol && !policy.ssh_address.starts_with("127.") { return .None }
+    if policy.discord && policy.spool.is_empty() { return .None }
+    if policy.ollama && policy.model.is_empty() { return .None }
+    .Some(policy)
+}
+
+test "local policy bounds and explicit output" {
+    let tail = "\n[output]\njson_stderr = true\n"
+    let assert .Some(p) = local_policy("[limits]\r\nline_bytes = 17$tail")
+    assert p.line_bytes == 17 && p.json_stderr
+    for bad in ["0", "4097", "-1", "01", "x", "12\nline_bytes=2"] {
+        assert local_policy("[limits]\nline_bytes=$bad$tail").is_none()
+    }
+    assert local_policy("[limits]\nline_bytes=1").is_none()
+}
+
+priv fn model_port_allowed(port: u16) -> bool {
+    port != 0 && port != 22 && port != 2222 && port != 22022
+}
+
+test "network profiles accept any IPv4 address and port, and reject bad ones" {
+    let base = "[limits]\nline_bytes=100\n[output]\njson_stderr=false\n"
+    let assert .Some(open) = local_policy("$base[ssh]\naddress=\"0.0.0.0\"\nport=22\n[telnet]\naddress=\"192.0.2.7\"\nport=23")
+    assert open.ssh_address == "0.0.0.0" && open.ssh_port == 22 && !open.ssh_enabled
+    assert open.telnet_address == "192.0.2.7" && open.telnet_port == 23 && !open.telnet_enabled
+    for tail in ["[ssh]\naddress=\"0.0.0.0\"\nproxy_protocol=true", "[ssh]\nport=65536", "[telnet]\nport=x", "[llm]\nport=22022",
+        "[ssh]\naddress=\"example.com\"", "[telnet]\naddress=\"::\"", "[ssh]\naddress=0.0.0.0", "[ssh]\nenabled=false\nenabled=true"] {
+        assert local_policy("$base$tail").is_none()
+    }
+}

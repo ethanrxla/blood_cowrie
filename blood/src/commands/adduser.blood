@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn adduser_start(mut s: Session, w: Vec<str>) -> Reply {
+    let name = ""
+    for i in 1..w.len() {
+        if w[i].starts_with("-") { continue }
+        let number: Option<u64> = try std.num.parse_u64(w[i])
+        if number.is_some() { continue }
+        name = w[i].clone()
+        break
+    }
+    if name.is_empty() { return Reply { text: "adduser: Only one or two names allowed.\n" } }
+    s.prompt = Dialogue { step: "add-password", command: name.clone() }
+    let text = "Adding user `$name' ...\nAdding new group `$name' (1001) ...\n"
+    text.push("Adding new user `$name' (1001) with group `$name' ...\n")
+    text.push("Creating home directory `/home/$name' ...\nCopying files from `/etc/skel' ...\nPassword: ")
+    Reply { text }
+}
+
+// As in the seed, this dialogue always rolls back. Discard each answer.
+priv fn adduser_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
+    let p = prompt.clone()
+    let name = p.command.clone()
+    if p.step == "add-password" {
+        p.step = "add-repeat"
+        s.prompt = move p
+        return Reply { text: "Password again: " }
+    }
+    let words = std.text.split_whitespace(line)
+    let value = if words.len() == 1 { words[0].clone() } else { "" }
+    if p.step == "add-retry" && (value == "n" || value == "no") { return Reply {} }
+    let labels = ["Username", "Full Name", "Room Number", "Work Phone", "Home Phone", "Mobile Phone", "Country", "City", "Language", "Favorite movie", "Other"]
+    let text = ""
+    if p.step == "add-fields" && p.retries == labels.len() {
+        if value == "y" || value == "yes" {
+            p.step = "add-retry"
+            s.prompt = move p
+            text.push("ERROR: Some of the information you entered is invalid\nDeleting user `$name' ...\n")
+            text.push("Deleting group `$name' (1001) ...\nDeleting home directory `/home/$name' ...\nTry again? [Y/n] ")
+            return Reply { text }
+        }
+        text.push("Ok, starting over\n")
+        p.step = "add-repeat"
+    }
+    if p.step == "add-repeat" || (p.step == "add-retry" && !line.is_empty()) {
+        p.step = "add-fields"
+        p.retries = 0
+        text.push("\nChanging the user information for $name\nEnter the new value, or press ENTER for the default\n")
+    } else if line.is_empty() { text.push("Must enter a value!\n") }
+    else { p.retries += 1 }
+    if p.step == "add-retry" { text.push("Try again? [Y/n] ") }
+    else if p.retries == labels.len() { text.push("Is the information correct? [Y/n] ") }
+    else { text.push("        ${labels[p.retries]} []: ") }
+    s.prompt = move p
+    Reply { text }
+}
+
+priv fn private_input(p: Dialogue) -> bool {
+    match p.step {
+        "" | "ssh-confirm" | "yum" | "document" | "more" | "stdin" | "read" | "add-fields" | "add-retry" => false,
+        _ => true,
+    }
+}
+
+test "adduser prompts discard answers and never mutate account state" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "useradd -u 1001 example")
+    assert a.text.ends_with("Password: ") && private_input(s.prompt)
+    let _ = dispatch(mut s, "fixture")
+    let _ = dispatch(mut s, "fixture")
+    assert !private_input(s.prompt)
+    let assert .Some(b) = dispatch(mut s, "")
+    assert b.text.contains("Must enter a value!")
+    for _ in 0..11 { let _ = dispatch(mut s, "entry") }
+    let assert .Some(c) = dispatch(mut s, "yes")
+    assert c.text.contains("Deleting user `example'")
+    let _ = dispatch(mut s, "no")
+    assert s.prompt.step.is_empty() && s.history.len() == 1 && s.context.is_empty()
+    assert lookup_user(s, "example").is_none()
+}

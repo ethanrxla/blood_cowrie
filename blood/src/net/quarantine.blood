@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// The bridge supplies only the complete payload. No peer path is accepted.
+priv fn receive_upload(policy: LocalPolicy) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if policy.quarantine_dir.is_empty() { return 2 }
+    let bytes = std.bytes.Bytes.with_capacity(8192)
+    let scratch = std.bytes.Bytes.with_capacity(8192)
+    while true {
+        scratch.clear()
+        let n = std.sys.Stdio.read_in(mut scratch) ?? return 1
+        if n == 0 { break }
+        if n + bytes.len() > policy.upload_bytes { return 1 }
+        bytes.push_bytes(scratch.view_of())
+    }
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    if !has_room(policy.quarantine_dir, bytes.len(), policy.storage_bytes) {
+        std.sys.Stdio.eprintln("quarantine storage full")
+        return 1
+    }
+    std.sys.Fs.write_atomic("${policy.quarantine_dir}/$digest", bytes.view_of()) ?? return 1
+    write_event(policy, "cowrie.session.file_upload", 0, 0, digest, bytes.len(), 0)
+    0
+}

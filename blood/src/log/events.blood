@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+@derive(std.Json)
+priv struct ChannelMetadata {
+    dst_ip: str = ""
+    dst_port: u32 = 0
+    orig_ip: str = ""
+    orig_port: u32 = 0
+    name: str = ""
+    value: str = ""
+}
+
+@derive(std.Json)
+priv struct LocalEvent {
+    eventid: str
+    sequence: u64
+    status: u8
+    session: str
+    timestamp: str
+    protocol: str
+    option_name: str = ""
+    option_byte: u8 = 0
+    command: str = ""
+    width: u32 = 0
+    height: u32 = 0
+    version: str = ""
+    fingerprint: str = ""
+    hassh: str = ""
+    hasshAlgorithms: str = ""
+    kexAlgs: Vec<str> = []
+    keyAlgs: Vec<str> = []
+    encCS: Vec<str> = []
+    macCS: Vec<str> = []
+    compCS: Vec<str> = []
+    langCS: Vec<str> = []
+    kexalg: str = ""
+    messagenum: u32 = 0
+    datalen: u32 = 0
+    arch: str = ""
+    src_ip: str = ""
+    src_port: u16 = 0
+    dst_ip: str = ""
+    dst_port: u32 = 0
+    orig_ip: str = ""
+    orig_port: u32 = 0
+    name: str = ""
+    value: str = ""
+    url: str = ""
+    outfile: str = ""
+    shasum: str = ""
+    size: u64 = 0
+    duration: u64 = 0
+    duration_ms: u64 = 0
+    sensor: str = ""
+    ttylog: str = ""
+    username: str = ""
+    password: str = ""
+    cve: str = ""
+    realm: str = ""
+    input: str = ""
+    message: str = ""
+}
+
+// Like Cowrie, leave out fields an event has no value for. Quotes inside values
+// are escaped, so these patterns only match real fields.
+priv fn without_empty(row: str, eventid: str) -> str {
+    let out = row.clone()
+    for key in ["option_name","command","version","fingerprint","hassh","hasshAlgorithms","kexalg","arch","dst_ip",
+        "orig_ip","name","value","url","outfile","shasum","ttylog","cve","realm","input","message"] {
+        out = std.text.replace(out, ",\"$key\":\"\"", "")
+    }
+    if !eventid.starts_with("cowrie.login.") {
+        for key in ["username", "password"] { out = std.text.replace(out, ",\"$key\":\"\"", "") }
+    }
+    for key in ["kexAlgs","keyAlgs","encCS","macCS","compCS","langCS"] { out = std.text.replace(out, ",\"$key\":[]", "") }
+    for key in ["option_byte","width","height","messagenum","datalen","orig_port","size"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
+    if eventid != "cowrie.session.closed" && eventid != "cowrie.log.closed" {
+        for key in ["duration", "duration_ms"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
+    }
+    out
+}
+
+test "empty fields are dropped, empty passwords and typed text are kept" {
+    let row = "{\"eventid\":\"x\",\"url\":\"\",\"size\":0,\"width\":0,\"duration\":0,\"username\":\"a\",\"password\":\"\",\"input\":\",\\\"url\\\":\\\"\\\"\"}"
+    assert without_empty(row, "cowrie.login.failed") == "{\"eventid\":\"x\",\"username\":\"a\",\"password\":\"\",\"input\":\",\\\"url\\\":\\\"\\\"\"}"
+    assert !without_empty(row, "cowrie.command.input").contains("password")
+}
+
+// Same rule as Cowrie's escape_nonprintable: one log line per event, whatever was typed.
+priv fn printable_bytes(raw: Vec<u8>) -> str {
+    let hex = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for b in raw {
+        if b == 92 { out.push(92); out.push(92) }
+        else if b >= 32 && b <= 126 { out.push(b) }
+        else {
+            out.push(92)
+            out.push('x')
+            out.push(hex.byte(b.to_u64() / 16))
+            out.push(hex.byte(b.to_u64() % 16))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn printable(value: str) -> str {
+    let raw: Vec<u8> = []
+    for i in 0..value.len() { raw.push(value.byte(i)) }
+    printable_bytes(raw)
+}
+
+test "log text escapes control bytes and backslashes" {
+    assert printable("a\\b\n") == "a\\\\b\\x0a"
+}
+
+priv fn record_login(policy: LocalPolicy, a: Attempt, accepted: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let event = policy.clone()
+    event.username = printable(a.user)
+    event.password = printable(a.password)
+    if accepted { record_local(event, "cowrie.login.success", 0, 0) }
+    else { record_local(event, "cowrie.login.failed", 0, 1) }
+}
+
+priv fn record_command(policy: LocalPolicy, eventid: str, line: Vec<u8>, sequence: u64, status: u8)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let event = policy.clone()
+    event.input = printable_bytes(line)
+    record_local(event, eventid, sequence, status)
+}
+
+priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u8)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    write_event(policy, eventid, sequence, status, "", 0, 0)
+}
+
+// Serialize sibling worker writes. Keep the lock separate from the JSONL
+// file so readers can tail it while a session is active on Windows.
+priv fn append_event(path: str, encoded: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let lock = std.sys.Fs.open("$path-lock", .Append) ?? return false
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .Exclusive) ?? return false
+    rotate_log(path, ROTATE_BYTES)
+    let fd = std.sys.Fs.open(path, .Append) ?? return false
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let line = std.bytes.Bytes.new()
+    line.push_str_range(encoded, 0, encoded.len())
+    line.push_byte(10)
+    std.sys.Fs.write_all(fd, line.view_of()) ?? return false
+    true
+}
+
+priv fn event_message(e: LocalEvent) -> str {
+    match e.eventid {
+        "cowrie.session.connect" => "New connection: ${e.src_ip}:${e.src_port} (${e.dst_ip}:${e.dst_port}) [session: ${e.session}]",
+        "cowrie.session.closed" => "Connection lost after ${e.duration_ms} milliseconds",
+        "cowrie.client.kex" => "SSH client hassh fingerprint: ${e.hassh}",
+        "cowrie.client.kex_unexpected" => "Unexpected exchange message before KEXINIT",
+        "cowrie.client.malformed_packet" => "Malformed SSH key exchange packet",
+        "cowrie.client.size" => "Terminal Size: ${e.width} ${e.height}",
+        "cowrie.client.version" => "Remote SSH version: ${e.version}",
+        "cowrie.telnet.option" => "Telnet ${e.command} ${e.option_name}",
+        "cowrie.session.params" => "",
+        "cowrie.log.open" => "Opening TTY Log: ${e.ttylog}",
+        "cowrie.log.closed" => "Closing TTY Log: ${e.ttylog} after ${e.duration_ms} milliseconds",
+        "cowrie.login.success" => "login attempt [${e.username}/${e.password}] succeeded",
+        "cowrie.login.failed" => "login attempt [${e.username}/${e.password}] failed",
+        "cowrie.command.input" => "CMD: ${e.input}",
+        "cowrie.command.chpasswd" => "Password change attempt for ${e.username}",
+        "cowrie.command.success" if e.command == "busybox" => "Command found: ${e.input}",
+        "cowrie.session.input" => "INPUT (${e.realm}): ${e.input}",
+        "cowrie.telnet.exploit_attempt" => "${e.cve} attempt detected",
+        "cowrie.command.failed" if e.status == 127 => "Command not found: ${e.input}",
+        "cowrie.command.failed" => "Command failed: ${e.input}",
+        "cowrie.direct-tcpip.request" => "Direct TCP forwarding refused",
+        "cowrie.session.file_upload" => "Upload quarantined (${e.shasum})",
+        _ => e.eventid.clone(),
+    }
+}
+
+// HASSH uses MD5 only as a compatibility identifier, never for authentication.
+priv fn client_hassh(text: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str_range(text, 0, text.len())
+    let digest = std.crypto.md5(bytes.view_of())
+    let hex = "0123456789abcdef"
+    let encoded: Vec<u8> = []
+    for i in 0..16 {
+        let value = digest[i].to_u64()
+        encoded.push(hex.byte(value / 16))
+        encoded.push(hex.byte(value % 16))
+    }
+    encoded.to_str() ?? ""
+}
+
+priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8,
+    digest: str, size: u64, duration_ms: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if policy.json_stderr || policy.discord || !policy.json_file.is_empty() {
+        let stamp = std.time.Timestamp { ns: std.time.wall_ns() }
+        let event = LocalEvent { eventid: eventid.clone(), sequence, status,
+            session: policy.session.clone(), timestamp: std.time.format_rfc3339(stamp),
+            protocol: policy.protocol.clone(), shasum: digest.clone(), size, duration: duration_ms / 1000,
+            duration_ms, sensor: policy.sensor.clone(),
+            src_ip: if policy.protocol == "stdio" { "" } else { policy.peer.clone() },
+            dst_ip: if policy.protocol == "stdio" { "" } else { policy.local_address.clone() },
+            option_name: policy.option_name.clone(), option_byte: policy.option_byte,
+            command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
+            arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
+            username: policy.username.clone(), password: policy.password.clone(), realm: policy.realm.clone(), input: policy.input.clone(),
+            src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
+        event.url = policy.download_url.clone()
+        if (eventid == "cowrie.session.file_download" || eventid == "cowrie.session.file_upload") && !digest.is_empty() { event.outfile = "${policy.quarantine_dir}/$digest" }
+        if eventid == "cowrie.direct-tcpip.request" {
+            event.dst_ip = policy.metadata.dst_ip.clone()
+            event.dst_port = policy.metadata.dst_port
+            event.orig_ip = policy.metadata.orig_ip.clone()
+            event.orig_port = policy.metadata.orig_port
+        }
+        if eventid == "cowrie.telnet.exploit_attempt" { event.cve = "CVE-2026-24061" }
+        if eventid == "cowrie.client.var" || eventid == "cowrie.telnet.exploit_attempt" {
+            event.name = policy.metadata.name.clone()
+            event.value = policy.metadata.value.clone()
+        }
+        if eventid == "cowrie.log.open" || eventid == "cowrie.log.closed" {
+            event.ttylog = "${policy.session}.tty"
+        }
+        if eventid == "cowrie.client.kex" && policy.offers.len() == 6 {
+            let a = policy.offers
+            event.kexAlgs = std.text.split(a[0], ",")
+            event.keyAlgs = std.text.split(a[1], ",")
+            event.encCS = std.text.split(a[2], ",")
+            event.macCS = std.text.split(a[3], ",")
+            event.compCS = std.text.split(a[4], ",")
+            event.langCS = std.text.split(a[5], ",")
+            event.hasshAlgorithms = "${a[0]};${a[2]};${a[3]};${a[4]}"
+            event.hassh = client_hassh(event.hasshAlgorithms)
+        }
+        if eventid == "cowrie.client.kex_unexpected" {
+            event.messagenum = policy.unexpected_kex
+        }
+        if eventid == "cowrie.client.malformed_packet" {
+            event.messagenum = 20
+            event.datalen = policy.malformed_length
+        }
+        event.message = event_message(event)
+        let encoded = std.json.encode(event)
+        if policy.omit_empty { encoded = without_empty(encoded, eventid) }
+        if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
+            std.sys.Stdio.eprintln("JSON log append failed")
+            if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
+        }
+        if policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
+        if policy.discord {
+            let data = std.bytes.Bytes.new()
+            data.push_str_range(encoded, 0, encoded.len())
+            let path = "${policy.spool}/${stamp.ns}-${policy.session}-$sequence-$eventid.pending"
+            std.sys.Fs.write_atomic(path, data.view_of()) ?? {
+                std.sys.Stdio.eprintln("discord spool failed")
+                if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
+            }
+        }
+    }
+}
+
+// Cowrie UML <iLiiLL>. Only post-authentication terminal output is eligible.
+priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if policy.tty_dir.is_empty() { return }
+    let stamp = std.time.wall_ns().to_u64()
+    let data = std.bytes.Bytes.new()
+    data.push_u32_le(op)
+    data.push_u32_le(0)
+    data.push_u32_le(text.len().to_u32())
+    data.push_u32_le(if op == 3 { 2 } else { 0 })
+    data.push_u32_le((stamp / 1000000000).to_u32())
+    data.push_u32_le(((stamp / 1000) % 1000000).to_u32())
+    data.push_str_range(text, 0, text.len())
+    let path = "${policy.tty_dir}/${policy.session}.tty"
+    if op == 1 && !has_room(policy.tty_dir, 0, policy.storage_bytes) { std.sys.Stdio.eprintln("tty storage full"); return }
+    if op == 3 {
+        // No file means recording was refused at the start. A full one stops growing.
+        let info = std.sys.Fs.stat(path) ?? return
+        if info.len + data.len() > TTY_BYTES { return }
+    }
+    if op == 2 && !(std.sys.Fs.exists(path) ?? false) { return }
+    let fd = std.sys.Fs.open(path, .Append) ?? { std.sys.Stdio.eprintln("tty open failed"); return }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    std.sys.Fs.write_all(fd, data.view_of()) ?? { std.sys.Stdio.eprintln("tty write failed"); return }
+    if op == 1 { record_local(policy, "cowrie.log.open", 0, 0) }
+    if op == 2 {
+        let size = std.sys.Fs.size(fd) ?? { std.sys.Stdio.eprintln("tty size failed"); return }
+        let elapsed = (std.sys.Clock.now() - policy.tty_started) / 1000000
+        write_event(policy, "cowrie.log.closed", 0, 0, "", size, elapsed)
+    }
+}
+
+// Single-byte events and T-prefixed JSON output strings share this pipe. EOF closes the session
+// even if no shell was opened or authentication failed.
+priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let opened = false
+    let playback = policy.clone()
+    let start = std.sys.Clock.now()
+    // The bridge drops the visitor when this process ends.
+    if !sinks_ready(policy) { return 1 }
+    record_local(policy, "cowrie.session.connect", 0, 0)
+    let status = read_transport_events(policy, mut playback, mut opened)
+    if opened { tty_record(playback, 2, "") }
+    write_event(policy, "cowrie.session.closed", 0, status, "", 0, (std.sys.Clock.now() - start) / 1000000)
+    status
+}
+
+// Return errors to the owner so even a broken pipe or malformed frame
+// produces exactly one close event and finalizes any active recording.
+priv fn read_transport_events(policy: LocalPolicy, mut playback: LocalPolicy, mut opened: bool) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let writing: u8 = 0
+    let payload: Vec<u8> = []
+    while true {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) ?? return 1
+        if n == 0 { break }
+        for i in 0..n {
+            let byte = buf.view_of()[i]
+            if writing != 0 {
+                if byte == 10 {
+                    let raw = payload.to_str() ?? return 1
+                    if writing == 'T' {
+                        let .Ok(text) = try std.json.decode<str>(raw) else { return 1 }
+                        if !opened {
+                            playback.tty_started = std.sys.Clock.now()
+                            tty_record(playback, 1, "")
+                            opened = true
+                        }
+                        tty_record(playback, 3, text)
+                    } else if writing == 'D' || writing == 'E' {
+                        let .Ok(meta) = try std.json.decode<ChannelMetadata>(raw) else { return 1 }
+                        let event = policy.clone()
+                        event.metadata = meta.clone()
+                        let id = if writing == 'D' { "cowrie.direct-tcpip.request" } else { "cowrie.client.var" }
+                        record_local(event, id, 0, 0)
+                    } else if writing == 'A' {
+                        let .Ok(lists) = try std.json.decode<Vec<str>>(raw) else { return 1 }
+                        if lists.len() != 6 || raw.len() > 70020 { return 1 }
+                        let event = policy.clone()
+                        event.offers = lists.clone()
+                        record_local(event, "cowrie.client.kex", 0, 0)
+                    } else if writing == 'U' {
+                        let event = policy.clone()
+                        let number = std.num.parse_u32(raw) ?? return 1
+                        if number != 30 && number != 32 && number != 34 { return 1 }
+                        event.unexpected_kex = number
+                        record_local(event, "cowrie.client.kex_unexpected", 0, 1)
+                    } else if writing == 'M' {
+                        let event = policy.clone()
+                        event.malformed_length = std.num.parse_u32(raw) ?? return 1
+                        record_local(event, "cowrie.client.malformed_packet", 0, 1)
+                    } else if writing == 'K' {
+                        if !raw.starts_with("SHA256:") || raw.len() > 96 { return 1 }
+                        let event = policy.clone()
+                        event.fingerprint = raw.clone()
+                        record_local(event, "cowrie.client.fingerprint", 0, 0)
+                    } else if writing == 'V' {
+                        let .Ok(version) = try std.json.decode<str>(raw) else { return 1 }
+                        let event = policy.clone()
+                        event.version = safe_text(version)
+                        record_local(event, "cowrie.client.version", 0, 0)
+                    } else {
+                        let dimensions = std.text.split(raw, " ")
+                        if dimensions.len() != 2 { return 1 }
+                        let event = policy.clone()
+                        event.width = std.num.parse_u32(dimensions[0]) ?? return 1
+                        event.height = std.num.parse_u32(dimensions[1]) ?? return 1
+                        record_local(event, "cowrie.client.size", 0, 0)
+                    }
+                    payload.clear()
+                    writing = 0
+                } else {
+                    if payload.len() >= 786432 { return 1 }
+                    payload.push(byte)
+                }
+                continue
+            }
+            if byte == 'U' || byte == 'A' || byte == 'M' || byte == 'D' || byte == 'E' || byte == 'K' || byte == 'T' || byte == 'V' || byte == 'W' { writing = byte; continue }
+            let name = match byte {
+                'S' => "cowrie.session.params",
+                _ => return 1,
+            }
+            record_local(policy, name, 0, 0)
+        }
+    }
+    if writing != 0 { return 1 }
+    0
+}
