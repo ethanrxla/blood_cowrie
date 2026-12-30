@@ -15,7 +15,7 @@ priv fn archive_entry(mut fs: Vfs, entry: Member) -> bool {
     if !safe_member(entry.name) { return false }
     let path = vfs_path(fs.cwd, entry.name)
     if entry.dir && path == fs.cwd { return true }
-    if !vfs_writable(path) || image_link(path).is_some() { return false }
+    if !vfs_writable(fs, path) || image_link(path).is_some() { return false }
     if entry.dir {
         if file_data(fs, path).is_some() && vfs_change(mut fs, "rm", path, false).status != 0 { return false }
         if !vfs_mkdir(mut fs, path, true) { return false }
@@ -87,7 +87,7 @@ priv fn copy_index(mut fs: Vfs, src: str, dest: str) {
 
 priv fn attach_archive(mut fs: Vfs, name: str, index: ArchiveIndex) {
     let path = vfs_path(fs.cwd, name)
-    if !vfs_writable(path) { return }
+    if !vfs_writable(fs, path) { return }
     let i = vfs_index(fs, path)
     if i < fs.files.len() {
         fs.files[i].size = index.bytes

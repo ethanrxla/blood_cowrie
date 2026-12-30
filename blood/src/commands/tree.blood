@@ -5,7 +5,7 @@ namespace cowrie
 // comparison always includes the slash to preserve similarly named siblings.
 priv fn remove_tree(mut fs: Vfs, path: str) -> Reply {
     let prefix = "$path/"
-    if !vfs_writable(path) || !fs.dirs.contains(path) || fs.cwd == path || fs.cwd.starts_with(prefix) {
+    if !vfs_writable(fs, path) || !fs.dirs.contains(path) || fs.cwd == path || fs.cwd.starts_with(prefix) {
         return vfs_error("rm", path, "Permission denied")
     }
     fs.files.retain(|f| !f.path.starts_with(prefix))
@@ -21,7 +21,7 @@ priv fn copy_tree(mut fs: Vfs, source: str, destination: str, moving: bool) -> R
     let dest = vfs_path(fs.cwd, destination)
     if is_dir(fs, dest) { dest = vfs_path(dest, vfs_name(src)) }
     if src == "/" || src == dest || dest.starts_with("$src/") { return vfs_error(cmd, source, "Cannot copy a directory into itself") }
-    if !vfs_writable(dest) || (moving && is_dir(fs, dest)) { return vfs_error(cmd, destination, "Permission denied") }
+    if !vfs_writable(fs, dest) || (moving && is_dir(fs, dest)) { return vfs_error(cmd, destination, "Permission denied") }
     let next = fs.clone()
     let queue: Vec<str> = [src.clone()]
     let i: u64 = 0

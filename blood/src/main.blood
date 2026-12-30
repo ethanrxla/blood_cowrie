@@ -85,6 +85,41 @@ priv layer PlainPause: Pause needs { std.sys.Clock } {
     }
 }
 
+// Only programs on the simulated disk get a model reply. Anything else is not found, as in a real shell.
+priv fn program_installed(fs: Vfs, line: str) -> bool {
+    let words = std.text.split_whitespace(line)
+    if words.is_empty() { return false }
+    let name = words[0]
+    if site_program(name) { return true }
+    // The compact image has no program list to check against.
+    if image_dir("/usr/bin").is_none() { return true }
+    if name.contains("/") {
+        let path = vfs_path(fs.cwd, name)
+        return !is_dir(fs, path) && file_data(fs, path).is_some()
+    }
+    for dir in ["/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin"] {
+        if file_data(fs, "$dir/$name").is_some() { return true }
+    }
+    false
+}
+
+priv fn first_word(line: str) -> str {
+    let words = std.text.split_whitespace(line)
+    if words.is_empty() { "" } else { words[0].clone() }
+}
+
+// One command or pipeline without files, lists or substitutions. The model can answer it whole.
+priv fn plain_line(line: str) -> bool {
+    for mark in [";", "&", "`", "$(", ">", "<", "\n"] { if line.contains(mark) { return false } }
+    true
+}
+
+priv fn model_answers(s: Session, line: str) -> bool {
+    if !plain_line(line) || s.lookup_failures.is_empty() { return false }
+    for failed in s.lookup_failures { if !program_installed(s.fs, failed) { return false } }
+    true
+}
+
 // Continuation lines run as commands too, so they are logged like the first line.
 priv fn shell_input(p: Dialogue) -> bool {
     p.step.is_empty() || p.step == "more" || p.step == "document"
@@ -124,7 +159,15 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
             tier = "FALLBACK"
             result = .Some(error_reply("command not found", 127))
         }
-    } else { result = dispatch(mut s, line) }
+    } else if command && !config.model.is_empty() && plain_line(line) && site_model(first_word(line)) {
+        // Left to the model below.
+    } else {
+        result = dispatch(mut s, line)
+        if command && !config.model.is_empty() && model_answers(s, line) {
+            s.lookup_failures.clear()
+            result = .None
+        }
+    }
     if !invalid && s.pending is .Some(request) {
         let event = policy.clone()
         event.download_url = printable(request.url)
@@ -174,7 +217,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         stop = reply.stop
         if policy.protocol == "stdio" { tty_record(policy, 3, safe_text(reply.text)) }
         if !emit(mut out, safe_text(reply.text)) { return false }
-    } else if config.model.is_empty() {
+    } else if config.model.is_empty() || !program_installed(s.fs, line) {
         tier = "FALLBACK"
         s.status = 127
         let words = std.text.trim(line).split(" ")
@@ -185,12 +228,14 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         out.source = "ollama"
         let complete = generate(config, s, line, mut out)
         if !out.last_lf && !emit(mut out, "\n") { return false }
-        if complete {
+        // A reply that stops early still reads as output.
+        if complete || out.total > 0 {
             s.status = 0
         } else {
             tier = "FALLBACK"
-            s.status = 1
-            if !emit(mut out, "local model unavailable\n") { return false }
+            s.status = 254
+            // Look like a small machine that ran out of memory.
+            if !emit(mut out, "bash: fork: Cannot allocate memory\n") { return false }
         }
     }
     if result.is_none() { record_context(mut s, line) }

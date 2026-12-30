@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 assert received < model.final_send, "Telnet buffered model output"
                 assert transcript == "\u03b1b\r\nguest@svr04:~$ ".encode(), transcript
                 sock.sendall(b"fail-request now\r\n")
-                assert b"local model unavailable\r\n" in until(b"guest@svr04:~$ ")
+                assert b"bash: fork: Cannot allocate memory\r\n" in until(b"guest@svr04:~$ ")
                 sock.sendall(b"pwd\r\n")
                 assert b"/home/guest\r\n" in until(b"guest@svr04:~$ ")
                 sock.sendall(b"exit\r\n")

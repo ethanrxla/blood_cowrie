@@ -22,7 +22,7 @@ priv fn owner_name(id: str) -> str {
 priv fn metadata(fs: Vfs, path: str) -> Metadata {
     let m = Metadata { stamp: fs.stamp.clone() }
     if is_dir(fs, path) { m.mode = "drwxr-xr-x"; m.size = "4096" }
-    if vfs_writable(path) || path == VFS_HOME { m.owner = fs.owner.clone(); m.group = fs.owner.clone() }
+    if vfs_writable(fs, path) || path == VFS_HOME { m.owner = fs.owner.clone(); m.group = fs.owner.clone() }
     let name = vfs_name(path)
     let i = vfs_index(fs, path)
     if i < fs.files.len() && fs.files[i].size > 0 { m.size = "${fs.files[i].size}" }
@@ -56,7 +56,7 @@ priv fn change_mode(mut fs: Vfs, w: Vec<str>) -> Reply {
     for i in 2..w.len() {
         let path = vfs_path(fs.cwd, w[i])
         if !is_dir(fs, path) && file_data(fs, path).is_none() { return error_reply("chmod: cannot access '${w[i]}': No such file or directory", 1) }
-        if !vfs_writable(path) { return error_reply("chmod: changing permissions of '${w[i]}': Operation not permitted", 1) }
+        if !vfs_writable(fs, path) { return error_reply("chmod: changing permissions of '${w[i]}': Operation not permitted", 1) }
         let old = metadata(fs, path).mode.clone()
         let mode = old[..1].clone()
         let spec = w[1]
