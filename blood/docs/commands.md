@@ -9,12 +9,12 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 | fs, mkdir, rm, ls | Partial | pwd, cd including previous directory, cp, mv, touch, mkdir -p, rmdir, recursive overlay copy, move and removal, ls -laAd and dir. No recursive symlink copying or removal of immutable image directories. |
 | chmod | Partial | Three octal digits, +x, a+x, -x and session-local mode display. No general symbolic expressions or complete access checks. |
 | cat, headtail, echo | Partial | stdin and file reads, cat -n and -b, head and tail counts, echo -n and common -e escapes. Mixed stdout and stderr and some flags differ. |
-| basename, printf | Partial | basename suffix and multiple names, dirname, printf strings, decimal placeholders and common escapes. No binary or full formatting support. |
-| sort, uniq, grep, wc, tr | Partial | Lexical sort -r/-u, adjacent deduplication -c/-d/-u, literal grep, fgrep and egrep -ivncq, wc lines, words, bytes and characters, tr literal and ASCII case transforms. No regex engine, numeric sort or locale handling. |
+| basename, printf | Partial | basename suffix and multiple names, dirname, printf supports repeated formats, argument-supplied width and precision, -v assignments, shell quoting, decimal/octal/hex integers, floating point and common escapes. General floating-point rounding and binary output differ. |
+| sort, uniq, grep, wc, tr | Partial | Lexical sort -r/-u, adjacent deduplication -c/-d/-u, literal grep, fgrep and egrep -ivncq, wc lines, words, bytes and characters, tr supports byte ranges, common POSIX classes, deletion, complement, truncation and squeezing. No regex engine, numeric sort or locale handling. |
 | awk, cut, sed | Partial | One print field, one delimited field and literal substitutions. No programs, regular expressions or in-place edits. |
 | base64, tee, dd | Partial | UTF-8 base64, tee including append, bounded dd input, of= writes and byte counts. Redirected base64 decoding recognizes archives in full builds. No arbitrary binary stream or accurate transfer statistics. |
 | find | Partial | One start path, type, depth, star and question-mark name filters. Traversal stops at 4,096 entries. |
-| test, command, which | Partial | String and integer comparisons, selected file predicates, bracket form, command forwarding, command -v and common executable paths. |
+| test, command, which | Partial | String and integer comparisons, selected file predicates, bracket form, command forwarding, command -v, which -a, absolute executable paths and option errors. |
 | env, read, id, groups | Partial | Environment display and scoped assignments, read from terminal, here string, file or shared pipe with IFS and escapes, switched identities and common numeric and name options. Supplementary groups and exported variable tracking differ. |
 | uname, free, nproc, uptime | Partial | Combined and long uname flags, free in fixed units, processor count and ignore option, formatted uptime from session display fields. No live host queries. |
 | last, ifconfig | Partial | Require transport-provided login and boot strings or a synthetic interface description. |
@@ -24,7 +24,7 @@ The baseline is the Python commands directory at seed 2ae30b3. A ported entry im
 | python, perl, php | Partial | Selected version, help, file checks and argument errors. No interactive interpreters. |
 | su, sudo, passwd | Partial | Nested identity, su -c, hidden password prompts, retries, password changes and pipe input. Changes last one channel. Upstream sudo forwards stdin without prompting. Simple lists resume after prompts. Prompts nested inside compound clauses and complex flags differ. |
 | at, crontab, service, kill, sleep | Partial | Empty queue, unknown job, crontab options, service status list, kill, pkill, pgrep, pidof and killall with selected signals, names, PID and user filters, and delayed worker replies. No process regex engine. No scheduler. |
-| adduser, chpasswd, finger | Partial | Missing operands, piped change validation, simulated user lookup and selected errors. Interactive adduser and useradd simulate rollback and discard responses. No per-line delays or event hooks. |
+| adduser, chpasswd, finger | Partial | Missing operands, piped change validation, simulated user lookup and selected errors. Interactive adduser and useradd simulate rollback and discard responses. No per-line delays. Valid chpasswd targets emit session-local events. |
 | ethtool | Ported | Bundled lo, eth0, eth1 and fallback responses. |
 | iptables, netstat, dig, ping, ssh, nc, ftpget, scp | Partial | Simulated dig records, bounded ping, netstat, iptables list and flush, SSH client prompts and selected usage and error responses. No host sockets or firewall changes. nc and ftpget lack live forwarding by design. Upload transport belongs to Job A. |
 | wget, curl, tftp | Partial | Opt-in capped GET to quarantine, including one transfer in a simple command list. See engine-api.md for restrictions. No byte replay, piped transfers, TFTP DNS or custom ports. |
@@ -53,3 +53,15 @@ Remaining differences include nested case arms, substitutions in case patterns, 
 Run `python tools/compare_literals.py <full-worker>` to compare single-line literal run_line assertions in the read, top, printf, tr and which tests. The script parses the test source as data, starts each case in a fresh worker without downloads or model access and compares framed output bytes. It reports source line numbers for review. Pass `--strict` to fail on differences.
 
 The sample at e0c55afb matched 38 of 77 isolated assertions. The counts were read 17/21, top 5/5, printf 6/29, tr 7/15 and which 3/7. This is not a Python Cowrie test run. The comparison omits setup, earlier commands, interactive follow-up input and terminal state. For example, read lines 46 and 160 expect variables assigned in earlier calls. Review those prerequisites before changing an implementation to match a single assertion.
+
+
+## Integrated comparison
+
+With the full image, tools/compare_literals.py matches 71 of 77 isolated
+assertions. The optional --replay mode restores preceding literal run_line
+and lineReceived calls from the same test method and compares the final
+reply including prompts. It matches 75 of 77 (read 21/21, top 5/5,
+printf 27/29, tr 15/15 and which 7/7). The remaining printf cases at lines
+101 and 204 expect invalid Unicode sequences or binary control bytes.
+The framed text path deliberately filters these. Replay does not execute
+the upstream Python code or reproduce arbitrary test fixtures.

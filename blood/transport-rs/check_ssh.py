@@ -130,6 +130,8 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             assert keyed.returncode == 0 and keyed.stdout == b"/home/guest\n", keyed
             typed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoamx\x7fi\rexit\r")
             assert b"guest@lab:~$ whoamx\x08 \x08i\r\nguest\r\nguest@lab:~$ exit\r\n" in typed.stdout, typed
+            stdin_case = ssh("password", "-tt", "guest@127.0.0.1", payload=b"sort\rb\ra\r\x04pwd\rexit\r")
+            assert b"a\r\nb\r\nguest@lab:~$ pwd\r\n/home/guest\r\n" in stdin_case.stdout, stdin_case
             changed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"cd /tmp\rpwd\rexit\r")
             assert b"guest@lab:/tmp$ pwd\r\n/tmp\r\n" in changed.stdout, changed
             rejected_key = ssh("publickey", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Only consume terminal input for supported stdin forms. A file operand,
+// a pipe, a here document or an exec channel already supplies its input.
+priv fn terminal_reader(w: Vec<str>) -> bool {
+    match w[0] {
+        "php" => w.len() == 1,
+        "tee" | "dd" | "chpasswd" => true,
+        "awk" => w.len() == 2,
+        "tr" => w.len() >= 2,
+        "base64" | "cat" | "sort" | "uniq" | "wc" => {
+            for i in 1..w.len() {
+                if !w[i].starts_with("-") || w[i].starts_with("--") { return false }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn terminal_answer(mut s: Session, p: Dialogue, line: str) -> Reply {
+    let eof = line == "\x04"
+    let stream = p.command == "cat" || p.command == "php"
+    if !eof {
+        if p.current.len() + line.len() + 1 > OUTPUT_LIMIT { return error_reply("input limit", 1) }
+        s.prompt = p.clone()
+        if !stream { s.prompt.current.push("$line\n") }
+        if p.command != "cat" { return Reply {} }
+    } else if stream { return Reply {} }
+    let data = if stream { "$line\n" } else { p.current.clone() }
+    s.piped = true
+    let reply = builtin(mut s, p.args, data)
+    s.piped = false
+    let r = reply ?? return error_reply("command not found", 127)
+    if !p.destination.is_empty() && !r.text.is_empty() {
+        if !vfs_redirect(mut s.fs, p.destination, r.text, true) { return error_reply("cannot write", 1) }
+        r.text = ""
+    }
+    r
+}
+
+test "interactive stdin is data until EOF and never becomes shell history" {
+    let s = Session { interactive: true }
+    let _ = dispatch(mut s, "cat > /tmp/input; echo done")
+    assert s.prompt.step == "stdin"
+    let _ = dispatch(mut s, "echo literal")
+    let assert .Some(end) = dispatch(mut s, "\x04")
+    assert end.text == "done\n" && s.prompt.step.is_empty()
+    assert s.history.len() == 1
+    let assert .Some(r) = dispatch(mut s, "cat /tmp/input")
+    assert r.text == "echo literal\n"
+    let _ = dispatch(mut s, "sort")
+    let _ = dispatch(mut s, "b")
+    let _ = dispatch(mut s, "a")
+    let assert .Some(sorted) = dispatch(mut s, "\x04")
+    assert sorted.text == "a\nb\n"
+}

@@ -58,7 +58,7 @@ priv fn adduser_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
 
 priv fn private_input(p: Dialogue) -> bool {
     match p.step {
-        "" | "ssh-confirm" | "yum" | "document" | "more" | "read" | "add-fields" | "add-retry" => false,
+        "" | "ssh-confirm" | "yum" | "document" | "more" | "stdin" | "read" | "add-fields" | "add-retry" => false,
         _ => true,
     }
 }

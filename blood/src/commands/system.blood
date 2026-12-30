@@ -153,7 +153,9 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "busybox" if n > 1 => {
             let args = w.slice(1, n)
             if arg == "busybox" || arg.contains("/") { return .Some(error_reply("$arg: applet not found", 1)) }
-            .Some(builtin(mut s, args, input) ?? error_reply("$arg: applet not found", 1))
+            let reply = builtin(mut s, args, input) ?? return .Some(error_reply("$arg: applet not found", 1))
+            if s.applets.len() < 64 { s.applets.push(std.text.join(args, " ")) }
+            .Some(reply)
         }
         _ => {
             if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }

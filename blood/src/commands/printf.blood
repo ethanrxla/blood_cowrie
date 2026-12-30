@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct FormatArgs {
+    at: u64
+    diagnostic: str = ""
+    stop: bool = false
+}
+
+priv fn format_arg(mut a: FormatArgs, w: Vec<str>) -> str {
+    if a.at >= w.len() { return "" }
+    a.at += 1
+    w[a.at-1].clone()
+}
+
+priv fn format_escapes(text: str, argument: bool, mut a: FormatArgs) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i+1 < text.len() {
+        if text.byte(i) != 92 { i += 1; continue }
+        out.push(text[start..i])
+        let op = text.byte(i+1)
+        i += 2
+        match op {
+            'n' => out.push("\n"),
+            'r' => out.push("\r"),
+            't' => out.push("\t"),
+            'a' => out.push("\x07"),
+            'b' => out.push("\x08"),
+            'v' => out.push("\x0b"),
+            'f' => out.push("\x0c"),
+            'e' | 'E' => out.push("\x1b"),
+            'c' if argument => { a.stop = true; return out }
+            92 => out.push("\\"),
+            _ if op == 'x' || op == 'u' || op == 'U' || (op >= 48 && op <= 55) => {
+                let octal = op >= 48 && op <= 55
+                if octal && !(argument && op == 48) { i -= 1 }
+                let base: u8 = if octal { 8 } else { 16 }
+                let digits: u64 = if octal { 3 } else if op == 'x' { 2 } else if op == 'u' { 4 } else { 8 }
+                let first = i
+                while i < text.len() && i-first < digits {
+                    let b = text.byte(i)
+                    if !((b >= 48 && b <= 55) || (!octal && ((b >= 56 && b <= 57) ||
+                        (b >= 65 && b <= 70) || (b >= 97 && b <= 102)))) { break }
+                    i += 1
+                }
+                let code = std.num.parse_u64_radix(text[first..i], base) ?? 0
+                if code <= 1114111 && !(code >= 55296 && code <= 57343) { std.text.push_scalar(mut out, code.to_u32()) }
+            }
+            _ => { out.push("\\"); i -= 1 }
+        }
+        start = i
+    }
+    out.push(text[start..])
+    out
+}
+
+priv fn quote_word(value: str) -> str {
+    if value.is_empty() { return "''" }
+    let out = ""
+    for c in value.chars() {
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            c == 95 || c == 45 || c == 46 || c == 47 || c == 58 || c == 44) { out.push("\\") }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+priv fn format_integer(value: str, mut a: FormatArgs) -> u64 {
+    if value.starts_with("'") || value.starts_with("\"") {
+        for c in value[1..].chars() { return c.to_u64() }
+        return 0
+    }
+    let minus = value.starts_with("-")
+    let offset: u64 = if minus || value.starts_with("+") { 1 } else { 0 }
+    let raw = value[offset..].clone()
+    let hex = raw.starts_with("0x") || raw.starts_with("0X")
+    let radix: u8 = if hex { 16 } else if raw.starts_with("0") { 8 } else { 10 }
+    let start: u64 = if hex { 2 } else { 0 }
+    let end = start
+    while end < raw.len() {
+        let c = raw.byte(end)
+        if !((c >= 48 && c <= 57) || (hex && ((c >= 65 && c <= 70) || (c >= 97 && c <= 102)))) { break }
+        end += 1
+    }
+    let parsed: Option<u64> = try std.num.parse_u64_radix(raw[start..end], radix)
+    if !value.is_empty() && (end != raw.len() || parsed.is_none()) {
+        a.diagnostic.push("-bash: printf: $value: invalid number\n")
+    }
+    let number = parsed ?? 0
+    if minus && number > 0 { return 18446744073709551615u64 - number + 1 }
+    number
+}
+
+priv fn format_octal(n: u64) -> str {
+    let x = n
+    let out = ""
+    while true {
+        out = "${x % 8}$out"
+        x /= 8
+        if x == 0 { break }
+    }
+    out
+}
+
+priv fn format_size(fmt: str, mut pos: u64, w: Vec<str>, mut a: FormatArgs) -> Option<i64> {
+    if pos >= fmt.len() { return .Some(0) }
+    let star = fmt.byte(pos) == 42
+    let start = pos
+    let text = ""
+    if star { pos += 1; text = format_arg(mut a, w) }
+    else {
+        while pos < fmt.len() && fmt.byte(pos) >= 48 && fmt.byte(pos) <= 57 { pos += 1 }
+        text = fmt[start..pos].clone()
+    }
+    if text.is_empty() { return .Some(0) }
+    let value = std.num.parse_i64(text) ?? 65537
+    if value < -65536 || value > 65536 {
+        if star { a.diagnostic.push("-bash: printf: $text: Numerical result out of range\n") }
+        else { a.diagnostic.push("-bash: printf: Value too large for defined data type\n") }
+        return .None
+    }
+    .Some(value)
+}
+
+priv fn format_hex_float(value: f64) -> str {
+    let bits = std.f64.to_bits(value)
+    let negative = bits >> 63 != 0
+    let exp = (bits >> 52) & 2047
+    let fraction = bits & 4503599627370495u64
+    let sign = if negative { "-" } else { "" }
+    if exp == 2047 { return if fraction == 0 { "${sign}inf" } else { "${sign}nan" } }
+    if exp == 0 && fraction == 0 { return "${sign}0x0p+0" }
+    let power = if exp == 0 { -1022i64 } else { exp.to_i64()-1023 }
+    let first = if exp == 0 { "0" } else { "1" }
+    let mantissa = std.text.fmt_hex_u64(fraction, 13)
+    let end = mantissa.len()
+    while end > 0 && mantissa.byte(end-1) == 48 { end -= 1 }
+    let digits = if end == 0 { "" } else { ".${mantissa[..end]}" }
+    let plus = if power >= 0 { "+" } else { "" }
+    "${sign}0x$first${digits}p$plus$power"
+}
+
+priv fn format_field(fmt: str, mut pos: u64, w: Vec<str>, mut a: FormatArgs) -> Option<str> {
+    let left = false
+    let zero = false
+    let sign = ""
+    while pos < fmt.len() {
+        match fmt.byte(pos) {
+            45 => left = true,
+            48 => zero = true,
+            43 => sign = "+",
+            32 => { if sign.is_empty() { sign = " " } }
+            _ => break,
+        }
+        pos += 1
+    }
+    let width = format_size(fmt, mut pos, w, mut a) ?? return .None
+    if width < 0 { left = true; width = -width }
+    let precision: i64 = -1
+    if pos < fmt.len() && fmt.byte(pos) == 46 {
+        pos += 1
+        precision = format_size(fmt, mut pos, w, mut a) ?? return .None
+    }
+    if pos == fmt.len() { a.diagnostic.push("-bash: printf: \x60%': missing format character\n"); return .None }
+    let op = fmt.byte(pos)
+    pos += 1
+    let value = format_arg(mut a, w)
+    let text = ""
+    let prefix = ""
+    match op {
+        's' | 'c' | 'b' | 'q' => {
+            zero = false
+            let content = if op == 'b' { format_escapes(value, true, mut a) }
+                else if op == 'q' { quote_word(value) } else { value.clone() }
+            let count: i64 = 0
+            for c in content.chars() {
+                if count == precision || (op == 'c' && count > 0) { break }
+                std.text.push_scalar(mut text, c)
+                count += 1
+            }
+        }
+        'i' | 'd' | 'u' | 'x' | 'X' | 'o' => {
+            let number = format_integer(value, mut a)
+            if op == 'x' { text = std.text.fmt_hex_u64(number, 1) }
+            else if op == 'X' { text = std.text.fmt_hex_u64_upper(number, 1) }
+            else if op == 'o' { text = format_octal(number) }
+            else if op == 'u' { text = "$number" }
+            else if number > 9223372036854775807u64 {
+                prefix = "-"
+                text = "${18446744073709551615u64 - number + 1}"
+            } else { prefix = sign.clone(); text = "$number" }
+            if precision >= 0 {
+                zero = false
+                if number == 0 && precision == 0 { text = "" }
+                if precision.to_u64() > text.len() {
+                    let pad = std.text.repeat("0", precision.to_u64()-text.len())
+                    text = "$pad$text"
+                }
+            }
+        }
+        'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
+            let num = std.num.parse_f64(value) ?? 0.0
+            let places = if precision < 0 { 6u64 } else if precision > 18 { 18u64 } else { precision.to_u64() }
+            if op == 'a' || op == 'A' { text = format_hex_float(num) }
+            else if op == 'f' || op == 'F' { text = std.text.fmt_f64_fixed_ties_even(num, places) }
+            else if op == 'e' || op == 'E' { text = std.text.fmt_f64_sci(num, places) }
+            else { std.text.push_f64_shortest_compact(mut text, num) }
+            if op == 'g' || op == 'G' {
+                let parts = text.split("e")
+                if parts.len() == 2 && !parts[1].starts_with("-") && !parts[1].starts_with("+") {
+                    text = "${parts[0]}e+${parts[1]}"
+                }
+            }
+            if op == 'E' || op == 'G' || op == 'A' { text = std.text.ascii_upper_str(text) }
+            if text.starts_with("-") { prefix = "-"; text = text[1..].clone() }
+            else { prefix = sign.clone() }
+        }
+        _ => {
+            let bad = ""
+            for c in fmt[pos-1..].chars() { std.text.push_scalar(mut bad, c); break }
+            a.diagnostic.push("-bash: printf: \x60$bad': invalid format character\n")
+            return .None
+        }
+    }
+    let size = prefix.len() + text.len()
+    if size >= width.to_u64() { return .Some("$prefix$text") }
+    let pad = std.text.repeat(if zero && !left { "0" } else { " " }, width.to_u64()-size)
+    if left { return .Some("$prefix$text$pad") }
+    if zero { return .Some("$prefix$pad$text") }
+    .Some("$pad$prefix$text")
+}
+
+priv fn print_format(mut s: Session, w: Vec<str>) -> Reply {
+    let help = error_reply("printf: usage: printf [-v var] format [arguments]", 2)
+    if w.len() < 2 { return help }
+    let at: u64 = if w[1] == "-v" { 3 } else if w[1] == "--" { 2 } else { 1 }
+    if at >= w.len() { return help }
+    let a = FormatArgs { at: at+1 }
+    let fmt = w[at]
+    let out = ""
+    while true {
+        let before = a.at
+        let pos: u64 = 0
+        while pos < fmt.len() && !a.stop {
+            let start = pos
+            while pos < fmt.len() && fmt.byte(pos) != 37 { pos += 1 }
+            if start < pos { out.push(format_escapes(fmt[start..pos], false, mut a)) }
+            if pos == fmt.len() { break }
+            pos += 1
+            if pos < fmt.len() && fmt.byte(pos) == 37 { out.push("%"); pos += 1; continue }
+            let field = format_field(fmt, mut pos, w, mut a) ?? return Reply { text: "${a.diagnostic}$out", status: 1 }
+            if out.len()+field.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            out.push(field)
+        }
+        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if a.stop || before == a.at || a.at >= w.len() { break }
+    }
+    if at == 3 {
+        if a.diagnostic.is_empty() { return assign_vars(mut s, ["${w[2]}=$out"], 0) }
+        out = ""
+    }
+    Reply { text: "${a.diagnostic}$out", status: if a.diagnostic.is_empty() { 0 } else { 1 } }
+}
+
+test "printf variable, padding, radix and range limits" {
+    let s = Session {}
+    assert print_format(mut s, ["printf", "%04d|%-4s|%x|%o", "7", "ab", "255", "8"]).text == "0007|ab  |ff|10"
+    assert print_format(mut s, ["printf", "-v", "answer", "%d", "010"]).status == 0
+    assert variable(s, "answer") == "8"
+    assert print_format(mut s, ["printf", "%*d", "700000000", "1"]).status == 1
+}

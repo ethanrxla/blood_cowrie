@@ -41,6 +41,11 @@ priv fn metadata(fs: Vfs, path: str) -> Metadata {
 
 priv fn change_mode(mut fs: Vfs, w: Vec<str>) -> Reply {
     if w.len() < 3 { return usage("chmod", "missing operand") }
+    if w[1] != "+x" && w[1] != "-x" && w[1] != "a+x" {
+        let valid = w[1].len() == 3
+        for digit in w[1].chars() { if digit < 48 || digit > 55 { valid = false } }
+        if !valid { return error_reply("chmod: invalid mode: '${w[1]}'", 1) }
+    }
     let bits: Vec<str> = ["---", "--x", "-w-", "-wx", "r--", "r-x", "rw-", "rwx"]
     for i in 2..w.len() {
         let path = vfs_path(fs.cwd, w[i])

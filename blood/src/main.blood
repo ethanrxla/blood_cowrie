@@ -71,11 +71,19 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     let out = Output { frames: config.frames, start: std.sys.Clock.now() }
     set_clock(mut s, std.time.wall_ns())
     if invalid && !s.prompt.step.is_empty() { let _ = abort_prompt(mut s) }
+    s.lookup_failures.clear()
+    s.applets.clear()
+    s.password_targets.clear()
+    s.pending = .None
+    s.artifact = ""
+    s.delay_ms = 0
     let verifying = s.prompt.step == "verify"
-    if !invalid && s.prompt.step == "read" && !private_input(s.prompt) {
+    if !invalid && (s.prompt.step == "read" || s.prompt.step == "stdin") && line != "\x04" && !private_input(s.prompt) {
         let event = policy.clone()
         event.input = printable(line)
-        record_local(event, "cowrie.session.input", 0, 0)
+        event.realm = if s.prompt.step == "read" { "read" } else { s.prompt.command.clone() }
+        let id = if event.realm == "php" { "cowrie.command.success" } else { "cowrie.session.input" }
+        record_local(event, id, 0, 0)
     }
     let command = !invalid && s.prompt.step.is_empty()
     let cached: Option<Reply> = if command { site_cache(s, line) } else { .None }
@@ -84,10 +92,6 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     if invalid { result = .Some(error_reply("invalid input", 2)) }
     else if cached.is_some() {
         tier = "LOCAL_CACHE"
-        s.pending = .None
-        s.artifact = ""
-        s.delay_ms = 0
-        s.password_targets.clear()
         result = move cached
     } else if command && site_cloud(line) {
         tier = "CLOUD_SYNC"
@@ -108,8 +112,20 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         else { record_local(event, "cowrie.session.file_download.failed", 0, 1) }
     }
     if !invalid {
+        for failed in s.lookup_failures {
+            let event = policy.clone()
+            event.input = printable(failed)
+            record_local(event, "cowrie.command.failed", s.command_sequence, 127)
+        }
+        for applet in s.applets {
+            let event = policy.clone()
+            event.input = printable(applet)
+            event.command = "busybox"
+            record_local(event, "cowrie.command.success", 0, 0)
+        }
         for target in s.password_targets {
             let event = policy.clone()
+            event.realm = "chpasswd"
             event.username = printable(target)
             record_local(event, "cowrie.command.chpasswd", 0, 0)
         }
@@ -120,6 +136,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     if result is .Some(reply) {
         if verifying && reply.status == 0 && reply.text.starts_with("passwd: password updated") {
             let event = policy.clone()
+            event.realm = "passwd"
             event.command = "passwd"
             record_local(event, "cowrie.command.success", 0, 0)
         }
@@ -149,7 +166,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     if result.is_none() { record_context(mut s, line) }
     if command { site_metric(policy.site, policy.session, line, tier, std.sys.Clock.now() - out.start, s.status) }
     if config.frames {
-        let end = Finish { reusable: policy.protocol == "ssh" && !s.terminal, prompt: shell_prompt(s), waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
+        let end = Finish { reusable: policy.protocol == "ssh" && !s.terminal, prompt: shell_prompt(s), stdin: s.prompt.step == "stdin", waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
             first_ns: out.first, elapsed_ns: std.sys.Clock.now() - out.start }
         let encoded = std.json.encode(end)
         std.sys.Stdio.write_out("$encoded\n") ?? return false
@@ -193,12 +210,14 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Transfers, std.
                 let parsed = try line.to_str()
                 sequence += 1
                 let command = s.prompt.step.is_empty()
+                s.command_sequence = sequence
                 if command { record_command(policy, "cowrie.command.input", line, sequence, 0) }
+                let invalid_input = match parsed { .Err(_) => true, .Ok(_) => overflow, }
                 let more = match parsed {
                     .Ok(cmd) => run_line(mut s, config, policy, cmd, overflow),
                     .Err(_) => run_line(mut s, config, policy, "", true),
                 }
-                if command && s.status != 0 { record_command(policy, "cowrie.command.failed", line, sequence, s.status) }
+                if command && invalid_input { record_command(policy, "cowrie.command.failed", line, sequence, s.status) }
                 if !more || eof { return s.status }
                 if policy.protocol == "ssh" && policy.command == "exec" {
                     s = Session { terminal: false }

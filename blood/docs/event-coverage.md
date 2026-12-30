@@ -1,6 +1,6 @@
 # Blood event coverage
 
-Based on src/cowrie/core/eventids.py. Done means an emitter exists, without implying full upstream field or trigger parity. The shell emits session.input for visible read answers, command.success for successful simulated passwd changes, and command.chpasswd for up to 64 valid targets per dispatch. Additional command-specific stdin and success cases remain. Download events include the requested URL and, on success, the quarantine path, size and SHA-256. Refused forwarding stops at the request event.
+Based on src/cowrie/core/eventids.py. Done means an emitter exists, without implying full upstream field or trigger parity. Visible read and interactive filter input carries a realm. BusyBox emits command.success for a resolved applet, PHP for input, and passwd on successful simulated changes. Password dialogue text is excluded. command.chpasswd reports up to 64 valid targets per dispatch. Unknown commands emit command.failed even when another command in the list succeeds. Invalid input also emits command.failed. Ordinary nonzero statuses no longer do. Download events include the requested URL and, on success, the quarantine path, size and SHA-256. Refused forwarding stops at the request event.
 
 | Event ID | Status |
 | --- | --- |
@@ -49,8 +49,8 @@ Based on src/cowrie/core/eventids.py. Done means an emitter exists, without impl
 | cowrie.session.input | Done |
 | cowrie.session.params | Done |
 | cowrie.telnet.error | Done |
-| cowrie.telnet.exploit_attempt | Left — Telnet exploit emulation |
-| cowrie.telnet.exploit_success | Left — Telnet exploit emulation |
+| cowrie.telnet.exploit_attempt | Done — bounded NEW-ENVIRON detection |
+| cowrie.telnet.exploit_success | N/A — optional vulnerable-login emulation is disabled. Environment values never authorize a login. |
 | cowrie.telnet.option | Done |
 | cowrie.urlhaus.submitted | N/A — optional urlhaus plugin |
 | cowrie.virustotal.scanfile | N/A — optional virustotal plugin |

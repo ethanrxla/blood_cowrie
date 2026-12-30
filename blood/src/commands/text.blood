@@ -129,41 +129,6 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
     Reply { text: out, status: if cmd == "grep" && hits == 0 { 1 } else { 0 } }
 }
 
-priv fn print_format(w: Vec<str>) -> Reply {
-    if w.len() < 2 { return error_reply("printf: usage: printf [-v var] format [arguments]", 2) }
-    let fmt = w[1]
-    let out = ""
-    let arg: u64 = 2
-    while true {
-        let before = arg
-        let start: u64 = 0
-        let i: u64 = 0
-        while i < fmt.len() {
-            let c = fmt.byte(i)
-            if (c == 37 || c == 92) && i + 1 < fmt.len() {
-                out.push(fmt[start..i])
-                let op = fmt.byte(i+1)
-                if c == 92 {
-                    if op == 'n' { out.push("\n") }
-                    else if op == 't' { out.push("\t") }
-                    else if op == 92 { out.push("\\") }
-                    else { i += 1; start = i-1; continue }
-                } else if op == 37 { out.push("%") }
-                else if op == 's' || op == 'd' {
-                    if arg < w.len() { out.push(w[arg]); arg += 1 }
-                    else if op == 'd' { out.push("0") }
-                } else { return error_reply("printf: invalid format character", 1) }
-                i += 2
-                start = i
-            } else { i += 1 }
-        }
-        out.push(fmt[start..])
-        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
-        if arg == before || arg == w.len() { break }
-    }
-    Reply { text: out }
-}
-
 priv fn echo_command(w: Vec<str>) -> Reply {
     let start: u64 = 1
     let escapes = false

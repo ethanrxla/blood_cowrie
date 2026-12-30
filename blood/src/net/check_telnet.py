@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     return bytes(data)
 
                 until(b"login: ")
+                sock.sendall(bytes([255, 250, 39, 0, 0]) + b"LANG\x01C" + bytes([255, 240]))
                 sock.sendall(b"guest\r\nfixture\r\n")
                 until(b"guest@lab:~$ ")
                 sock.sendall(b"discard-this-partial-command")
@@ -88,6 +89,10 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 sock.sendall(b"\x03")
                 assert until(b"guest@lab:~$ ") == b"^C\r\nguest@lab:~$ "
                 assert not model.seen
+                sock.sendall(b"cat\r\nstdin line\r\n\x04")
+                assert until(b"guest@lab:~$ ") == b"stdin line\r\nguest@lab:~$ "
+                sock.sendall(b"busybox echo hello\r\n")
+                assert until(b"guest@lab:~$ ") == b"hello\r\nguest@lab:~$ "
                 sock.sendall(b"fixture-command\r\n")
                 first = until("\u03b1".encode())
                 received = time.perf_counter_ns()
@@ -118,6 +123,10 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             server.wait(timeout=5)
         audit.seek(0)
         rows = [json.loads(row) for row in audit]
+        assert any(e["eventid"] == "cowrie.client.var" and e["name"] == "LANG" and e["value"] == "C" for e in rows)
+        assert any(e["eventid"] == "cowrie.session.input" and e["realm"] == "cat" and e["input"] == "stdin line" for e in rows)
+        assert not any(e["eventid"] == "cowrie.command.input" and e["input"] == "stdin line" for e in rows)
+        assert any(e["eventid"] == "cowrie.command.success" and e["input"] == "echo hello" for e in rows)
         assert any(e["eventid"] == "cowrie.telnet.option" and e["command"] == "WILL"
                    and e["option_name"] == "NAWS" and e["option_byte"] == 31 for e in rows)
         assert any(e["eventid"] == "cowrie.client.size" and (e["width"], e["height"]) == (120, 35) for e in rows)

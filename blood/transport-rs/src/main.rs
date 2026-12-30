@@ -2,14 +2,14 @@
 mod hello;
 mod upload;
 use russh::{
-    server::{self, Auth, Msg, Session},
     Channel, ChannelId, Pty,
+    server::{self, Auth, Msg, Session},
 };
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
-    sync::{oneshot, Semaphore},
+    sync::{Semaphore, oneshot},
     time::timeout,
 };
 /// Stock Debian 13 sshd (openssh-server 1:10.0p1-7+deb13u4), in its order.
@@ -126,6 +126,7 @@ struct Bridge {
     pty: bool,
     user: String,
     prompt: String,
+    reading_stdin: bool,
     hidden: bool, // the worker is reading a simulated password
     echo: Vec<u8>,
     last_status: u32,
@@ -367,6 +368,7 @@ impl Bridge {
                 Some("end") => {
                     self.last_status = frame["status"].as_u64().ok_or("bad status")?.try_into()?;
                     self.hidden = frame["hidden"] == true;
+                    self.reading_stdin = frame["stdin"] == true;
                     self.prompt = frame["prompt"].as_str().ok_or("missing prompt")?.to_owned();
                     // Reuse the process only within this authenticated connection.
                     // Blood constructs a fresh Session for each exec request.
@@ -480,6 +482,7 @@ impl server::Handler for Bridge {
             self.closed = false;
             self.pty = false;
             self.hidden = false;
+            self.reading_stdin = false;
             self.cr = false;
             self.escape = 0;
             self.depth = 0;
@@ -667,6 +670,7 @@ impl server::Handler for Bridge {
                         .ok_or("missing interrupt prompt")?;
                     self.prompt = serde_json::from_str(&row)?;
                     self.hidden = false;
+                    self.reading_stdin = false;
                     terminal_data(
                         s,
                         id,
@@ -716,6 +720,12 @@ impl server::Handler for Bridge {
                     self.show_edit(id, s)?;
                 }
                 4 if self.pty && !self.pending.is_empty() => continue,
+                4 if self.reading_stdin => {
+                    self.pending.push(4);
+                    if !self.line(id, s, false).await? {
+                        break;
+                    }
+                }
                 4 => {
                     self.finish_shell(id, s).await?;
                     break;
@@ -742,7 +752,9 @@ impl server::Handler for Bridge {
                     if self.pty {
                         let mut shown = String::new();
                         if !self.hidden {
-                            self.remember();
+                            if !self.reading_stdin {
+                                self.remember();
+                            }
                             shown = String::from_utf8_lossy(&self.pending).into_owned();
                         }
                         shown.push_str("\r\n");
@@ -821,8 +833,17 @@ async fn main() -> Result<()> {
         .split_whitespace()
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let [port @ 0..=65535, auth @ 1..=3600, idle @ 1..=3600, cap @ 0..=10485760, seconds @ 1..=600, total @ 1..=256, per_ip @ 1..=256, playback @ 0..=1, line_bytes @ 1..=4096] =
-        values[..]
+    let [
+        port @ 0..=65535,
+        auth @ 1..=3600,
+        idle @ 1..=3600,
+        cap @ 0..=10485760,
+        seconds @ 1..=600,
+        total @ 1..=256,
+        per_ip @ 1..=256,
+        playback @ 0..=1,
+        line_bytes @ 1..=4096,
+    ] = values[..]
     else {
         return Err("invalid SSH settings".into());
     };
@@ -926,6 +947,7 @@ async fn main() -> Result<()> {
             pty: false,
             user: String::new(),
             prompt: String::new(),
+            reading_stdin: false,
             hidden: false,
             echo: vec![],
             last_status: 0,

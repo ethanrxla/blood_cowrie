@@ -74,16 +74,28 @@ priv fn command_paths(fs: Vfs, w: Vec<str>) -> Reply {
     let internals: Vec<str> = ["cd", "pwd", "echo", "false", "true", "export", "unset", "history", "exit", "test", "printf"]
     let binaries: Vec<str> = ["cat", "ls", "pwd", "echo", "id", "whoami", "bash", "sh", "grep", "uname", "wc", "true", "false"]
     let i: u64 = 1
-    if w.len() > 1 && (w[1] == "-v" || w[1] == "-a") { i += 1 }
+    let all = w.len() > 1 && w[1] == "-a"
+    if w.len() > 1 && (w[1] == "-v" || all || w[1] == "--") { i += 1 }
+    else if w.len() > 1 && w[0] == "which" && w[1].starts_with("-") {
+        return error_reply("Illegal option ${w[1]}\nUsage: /usr/bin/which [-a] args", 2)
+    }
+    if i == w.len() && w[0] == "which" { return Reply { status: 1 } }
     let out = ""
     let status: u8 = 0
     while i < w.len() {
         let name = w[i]
         let builtin_name = internals.contains(name)
         if w[0] == "command" && builtin_name { out.push("$name\n") }
-        else if !name.contains("/") && (file_data(fs, "/usr/bin/$name").is_some() ||
+        else if name.contains("/") {
+            let leaf = vfs_name(name)
+            let path = vfs_path(fs.cwd, name)
+            if (path == "/bin/$leaf" || path == "/usr/bin/$leaf") &&
+                (binaries.contains(leaf) || file_data(fs, path).is_some()) { out.push("$name\n") }
+            else { status = 1 }
+        } else if !name.contains("/") && (file_data(fs, "/usr/bin/$name").is_some() ||
             binaries.contains(name)) {
             out.push("/usr/bin/$name\n")
+            if all && (binaries.contains(name) || file_data(fs, "/bin/$name").is_some()) { out.push("/bin/$name\n") }
         } else { status = 1 }
         i += 1
     }

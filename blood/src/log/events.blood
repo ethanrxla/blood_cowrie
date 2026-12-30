@@ -56,6 +56,8 @@ priv struct LocalEvent {
     ttylog: str = ""
     username: str = ""
     password: str = ""
+    cve: str = ""
+    realm: str = ""
     input: str = ""
     message: str = ""
 }
@@ -139,6 +141,11 @@ priv fn event_message(e: LocalEvent) -> str {
         "cowrie.login.success" => "login attempt [${e.username}/${e.password}] succeeded",
         "cowrie.login.failed" => "login attempt [${e.username}/${e.password}] failed",
         "cowrie.command.input" => "CMD: ${e.input}",
+        "cowrie.command.chpasswd" => "Password change attempt for ${e.username}",
+        "cowrie.command.success" if e.command == "busybox" => "Command found: ${e.input}",
+        "cowrie.session.input" => "INPUT (${e.realm}): ${e.input}",
+        "cowrie.telnet.exploit_attempt" => "${e.cve} attempt detected",
+        "cowrie.command.failed" if e.status == 127 => "Command not found: ${e.input}",
         "cowrie.command.failed" => "Command failed: ${e.input}",
         "cowrie.direct-tcpip.request" => "Direct TCP forwarding refused",
         "cowrie.session.file_upload" => "Upload quarantined (${e.shasum})",
@@ -174,7 +181,7 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             option_name: policy.option_name.clone(), option_byte: policy.option_byte,
             command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
-            username: policy.username.clone(), password: policy.password.clone(), input: policy.input.clone(),
+            username: policy.username.clone(), password: policy.password.clone(), realm: policy.realm.clone(), input: policy.input.clone(),
             src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
         event.url = policy.download_url.clone()
         if eventid == "cowrie.session.file_download" { event.outfile = "${policy.quarantine_dir}/$digest" }
@@ -184,7 +191,8 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             event.orig_ip = policy.metadata.orig_ip.clone()
             event.orig_port = policy.metadata.orig_port
         }
-        if eventid == "cowrie.client.var" {
+        if eventid == "cowrie.telnet.exploit_attempt" { event.cve = "CVE-2026-24061" }
+        if eventid == "cowrie.client.var" || eventid == "cowrie.telnet.exploit_attempt" {
             event.name = policy.metadata.name.clone()
             event.value = policy.metadata.value.clone()
         }

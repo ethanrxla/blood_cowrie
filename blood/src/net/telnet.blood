@@ -141,6 +141,7 @@ priv fn telnet_byte(mut t: Terminal, byte: u8, limit: u64) -> u8 {
             if byte == 240 {
                 t.state = 0
                 if t.sub.is_empty() { return 5 }
+                if t.sub[0] == 39 { return 7 }
                 if t.sub[0] == 31 { return if t.sub.len() == 5 { 4 } else { 5 } }
                 return 0
             }
@@ -234,7 +235,10 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 if !telnet_send(fd, redraw_line(t, shell_prompt(session))) { return }
             }
             if action == 0 { continue }
-            if action == 2 { return }
+            if action == 2 {
+                if phase != 2 || buf.view_of()[i] != 4 || session.prompt.step != "stdin" { return }
+                t.line.push(4)
+            }
             if action == 6 {
                 if phase != 2 { return }
                 let _ = abort_prompt(mut session)
@@ -248,8 +252,24 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
             }
             if action == 3 {
                 telnet_option(policy, t)
+                if t.verb == 251 && t.option == 39 && phase == 0 {
+                    std.sys.Net.send(fd, b"\xff\xfd\x27\xff\xfa\x27\x01\x00USER\xff\xf0") ?? return
+                }
                 if t.verb == 251 && t.option == 31 {
                     std.sys.Net.send(fd, b"\xff\xfd\x1f") ?? return
+                }
+                continue
+            }
+            if action == 7 {
+                let .Some(vars) = environment_fields(t.sub) else {
+                    record_local(policy, "cowrie.telnet.error", 0, 1)
+                    return
+                }
+                for field in vars {
+                    let event = policy.clone()
+                    event.metadata = field.clone()
+                    record_local(event, "cowrie.client.var", 0, 0)
+                    if suspicious_login(field) { record_local(event, "cowrie.telnet.exploit_attempt", 0, 0) }
                 }
                 continue
             }
@@ -287,11 +307,11 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 let command = session.prompt.step.is_empty()
                 if command { remember_line(mut t, line) }
                 seq += 1
+                session.command_sequence = seq
                 if command { record_command(policy, "cowrie.command.input", typed, seq, 0) }
                 let more = provide { TelnetOutput(fd, policy) } {
                     run_line(mut session, config, policy, line, false)
                 }
-                if command && session.status != 0 { record_command(policy, "cowrie.command.failed", typed, seq, session.status) }
                 if !more { return }
             }
             deadline = std.sys.Clock.now() + policy.idle_seconds * 1000000000

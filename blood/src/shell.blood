@@ -34,6 +34,9 @@ priv struct Session {
     pending: Option<Download> = .None
     artifact: str = ""
     artifact_size: u64 = 0
+    command_sequence: u64 = 0
+    lookup_failures: Vec<str> = []
+    applets: Vec<str> = []
     password_targets: Vec<str> = []
     user: Identity = Identity {}
     parents: Vec<Login> = []
@@ -179,7 +182,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "tr" => .Some(transform(words, input))
         "cut" | "awk" => .Some(select_fields(s.fs, words, input))
         "grep" | "uniq" | "sort" | "base64" => .Some(line_filter(s.fs, words, input))
-        "printf" => .Some(print_format(words))
+        "printf" => .Some(print_format(mut s, words))
         "basename" | "dirname" => .Some(path_command(words))
         "tee" => {
             let append = n > 1 && words[1] == "-a"
@@ -304,6 +307,8 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     session.artifact = ""
     session.artifact_size = 0
     session.password_targets.clear()
+    session.applets.clear()
+    session.lookup_failures.clear()
     session.transferred = false
     session.transfer_prefix = ""
     if !session.prompt.step.is_empty() {
@@ -457,9 +462,17 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 case_run(mut session, choice, depth)
             } else if st.group is .Some(g) {
                 group_run(mut session, g, read.text, depth)
+            } else if session.interactive && !session.piped && !session.capture && depth == 0 &&
+                session.nesting == 0 && st.after != "|" && !invert && st.error_path.is_empty() &&
+                terminal_reader(words) {
+                session.prompt = Dialogue { step: "stdin", command: words[0].clone(), args: words.clone(), destination: dest.clone() }
+                Reply {}
             } else { match builtin(mut session, words, read.text) {
                 .Some(r) => r,
                 .None => {
+                    if session.lookup_failures.len() < 64 {
+                        session.lookup_failures.push(std.text.join(words, " "))
+                    }
                     if stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
                     error_reply("${words[0]}: command not found", 127)
                 },

@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as directory:
                           "src_ip", "src_port", "dst_ip", "dst_port", "size", "url", "outfile", "shasum", "duration", "width", "height", "version", "arch",
                           "command", "option_byte", "option_name", "duration_ms", "sensor", "message", "fingerprint", "ttylog",
                           "orig_ip", "orig_port", "name", "value", "hassh", "hasshAlgorithms",
-                          "username", "password", "input", "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
+                          "username", "password", "cve", "realm", "input", "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
     assert events[0]["eventid"] == "cowrie.session.connect"
@@ -169,3 +169,13 @@ frames = [json.loads(row) for row in result.stdout.splitlines()]
 assert frames[0] == "guest@lab:~$ "
 assert [f["text"] for f in frames[1:] if f["kind"] == "data"] == ["/tmp\n", "/home/guest\n"]
 assert all(f["reusable"] for f in frames[1:] if f["kind"] == "end")
+
+
+with tempfile.TemporaryDirectory() as directory:
+    profile = Path(directory) / "command-events.toml"
+    profile.write_text(sample.replace("json_stderr = false", "json_stderr = true"))
+    result = run(profile, b"false\nno-such-command arg; true\nbusybox echo ok\n")
+    events = [json.loads(row) for row in result.stderr.splitlines()]
+    assert [(e["sequence"], e["input"]) for e in events if e["eventid"] == "cowrie.command.failed"] == [
+        (2, "no-such-command arg")]
+    assert any(e["eventid"] == "cowrie.command.success" and e["input"] == "echo ok" for e in events)

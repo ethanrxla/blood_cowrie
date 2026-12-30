@@ -10,6 +10,8 @@ priv struct Identity {
 priv struct Login { user: Identity, cwd: str, previous: str, vars: Vec<VFile> }
 priv struct Dialogue {
     step: str = ""
+    args: Vec<str> = []
+    destination: str = ""
     read: ReadSpec = ReadSpec {}
     packages: Vec<PackageInfo> = []
     stages: Vec<Stage> = []
@@ -92,6 +94,7 @@ priv fn abort_prompt(mut s: Session) -> Reply {
     if step == "document" || step == "more" { return Reply { status: 130 } }
     if step.starts_with("add-") { return Reply { status: 130 } }
     if step == "read" { return Reply { status: 1 } }
+    if step == "stdin" { return Reply { status: 130 } }
     if step == "top" { return Reply { status: 130 } }
     if step == "su" { return error_reply("su: Authentication failure", 1) }
     let prefix = if step == "current" { "" } else { "Password change has been aborted.\n" }
@@ -134,6 +137,7 @@ priv fn answer(mut s: Session, line: str) -> Reply {
         return dispatch(mut s, next) ?? error_reply("command not found", 127)
     }
     if p.step.starts_with("add-") { return adduser_answer(mut s, p, line) }
+    if p.step == "stdin" { return terminal_answer(mut s, p, line) }
     if p.step == "read" { return read_assign(mut s, p.read, "$line\n", false) }
     if p.step == "top" {
         let keys = std.text.split_whitespace(line)

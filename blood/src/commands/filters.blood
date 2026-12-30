@@ -64,40 +64,96 @@ priv fn wc_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
     Reply { text: out }
 }
 
+priv fn tr_set(spec: str) -> Option<Vec<u32>> {
+    let expanded = std.text.replace(spec, "[:digit:]", "0-9")
+    expanded = std.text.replace(expanded, "[:upper:]", "A-Z")
+    expanded = std.text.replace(expanded, "[:lower:]", "a-z")
+    expanded = std.text.replace(expanded, "[:alnum:]", "0-9A-Za-z")
+    expanded = std.text.replace(expanded, "[:alpha:]", "A-Za-z")
+    expanded = std.text.replace(expanded, "[:space:]", " \t\n\r\x0b\x0c")
+    expanded = std.text.replace(expanded, "[:blank:]", " \t")
+    let values: Vec<u32> = []
+    let escape = false
+    for scalar in expanded.chars() {
+        let c = scalar.to_u64().to_u32()
+        if escape {
+            values.push(match c { 110 => 10, 116 => 9, 114 => 13, 48 => 0, _ => c, })
+            escape = false
+        } else if c == 92 { escape = true }
+        else { values.push(c) }
+    }
+    if escape { values.push(92) }
+    let set: Vec<u32> = []
+    let i: u64 = 0
+    while i < values.len() {
+        if i+2 < values.len() && values[i+1] == 45 {
+            let lo = values[i]
+            let hi = values[i+2]
+            if hi < lo || hi > 255 { return .None }
+            for x in lo.to_u64()..hi.to_u64()+1 { set.push(x.to_u32()) }
+            i += 3
+        } else { set.push(values[i]); i += 1 }
+        if set.len() > 4096 { return .None }
+    }
+    .Some(set)
+}
+
 priv fn transform(w: Vec<str>, input: str) -> Reply {
-    if w.len() != 3 { return usage("tr", "missing operand") }
-    let a = w[1]
-    let b = w[2]
-    if (a == "a-z" && b == "A-Z") || (a == "[:lower:]" && b == "[:upper:]") {
-        return Reply { text: std.text.ascii_upper_str(input) }
+    let i: u64 = 1
+    let flags = ""
+    while i < w.len() && w[i].starts_with("-") && w[i] != "-" {
+        if w[i] == "--" { i += 1; break }
+        flags.push(w[i])
+        i += 1
     }
-    if (a == "A-Z" && b == "a-z") || (a == "[:upper:]" && b == "[:lower:]") {
-        return Reply { text: std.text.ascii_lower_str(input) }
-    }
-    let remove = a == "-d"
-    let from = std.text.replace(if remove { b.clone() } else { a.clone() }, r"\n", "\n")
-    let to = std.text.replace(b, r"\n", "\n")
-    if !remove && to.is_empty() { return error_reply("tr: when not truncating set1, string2 must be non-empty", 1) }
-    let out = ""
-    for c in input.chars() {
-        let pos: u64 = 0
-        let found = for x in from.chars() {
-            if x == c { break true }
-            pos += 1
-        } else { false }
-        if !found { std.text.push_scalar(mut out, c) }
-        else if !remove {
-            let last = c
-            for x in to.chars() {
-                last = x
-                if pos == 0 { break }
-                pos -= 1
-            }
-            std.text.push_scalar(mut out, last)
+    let remove = flags.contains("d")
+    let squeeze = flags.contains("s")
+    let cut = flags.contains("t")
+    let invert = flags.contains("c") || flags.contains("C")
+    if i == w.len() || (!remove && !squeeze && i+1 == w.len()) { return usage("tr", "missing operand") }
+    if w.len()-i > 2 || (remove && !squeeze && w.len()-i > 1) { return usage("tr", "extra operand") }
+    let a = tr_set(w[i]) ?? return error_reply("tr: invalid range", 1)
+    let translate = !remove && i+1 < w.len()
+    let b = if i+1 < w.len() { tr_set(w[i+1]) ?? return error_reply("tr: invalid range", 1) } else { a.clone() }
+    if translate && b.is_empty() && !cut { return error_reply("tr: when not truncating set1, string2 must be non-empty", 1) }
+    let index: Vec<u64> = []
+    let repeat: Vec<bool> = []
+    for j in 0..256 { index.push(a.len()); repeat.push(false) }
+    for j in 0..a.len() { if a[j] < 256 { index[a[j].to_u64()] = j } }
+    for x in b { if x < 256 { repeat[x.to_u64()] = true } }
+    if invert {
+        let rank: u64 = 0
+        for j in 0..256 {
+            if index[j] == a.len() { index[j] = rank; rank += 1 }
+            else { index[j] = 4097 }
         }
+    }
+    let out = ""
+    let last: u32 = 1114112
+    for scalar in input.chars() {
+        let c = scalar.to_u64().to_u32()
+        let pos = if c < 256 { index[c.to_u64()] } else { 4097u64 }
+        let selected = if invert { pos != 4097 } else { pos < a.len() }
+        if remove && selected { continue }
+        let output = c
+        if translate && selected {
+            if pos < b.len() { output = b[pos] }
+            else if !cut && !b.is_empty() { output = b[b.len()-1] }
+        }
+        if squeeze && output == last && output < 256 && repeat[output.to_u64()] { continue }
+        std.text.push_scalar(mut out, output)
+        last = output
         if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
     }
     Reply { text: out }
+}
+
+test "tr translates ranges and combines flags" {
+    assert transform(["tr", "a-z", "n-za-m"], "hello").text == "uryyb"
+    assert transform(["tr", "-cd", "l\\n"], "hello\n").text == "ll\n"
+    assert transform(["tr", "-s", "l", "x"], "hello").text == "hexo"
+    assert transform(["tr", "-t", "abc", "x"], "abc").text == "xbc"
+    assert transform(["tr", "-d", "[:digit:]"], "a1b2").text == "ab"
 }
 
 priv fn select_fields(fs: Vfs, w: Vec<str>, input: str) -> Reply {

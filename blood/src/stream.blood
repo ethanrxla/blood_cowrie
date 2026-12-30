@@ -26,6 +26,7 @@ priv struct Finish {
     kind: str = "end"
     prompt: str = ""
     reusable: bool = false
+    stdin: bool = false
     waiting: bool = false
     hidden: bool = false
     sha256: str = ""

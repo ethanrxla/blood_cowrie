@@ -43,3 +43,12 @@ Configure s.fs.host (HostProfile) with name, machine, release, build and startin
 The SSH bridge supplies COWRIE_SHELL_USER and COWRIE_SHELL_MODE (shell or exec) alongside its session metadata. An SSH frame worker sends a JSON string with its initial prompt before commands. Each end frame carries prompt, hidden and waiting. A single ETX line aborts a dialogue and returns a JSON prompt string. Ordinary stdio clients retain the original framing. Telnet calls the same Blood functions directly. Downloads require quarantine_dir and use a separate client that rejects private IPs. The model reactor remains loopback-capable. Transport tests default to ephemeral loopback sockets. The optional LAN checks are outside the integration test run.
 
 An end frame with reusable=true and stop=false permits the bridge to retain an exec process for the next exec channel on the same authenticated connection. The engine resets the session, filesystem, status, model context and user before consuming the next request. Interactive channels always start a separate worker. An older worker without this field is closed after each channel.
+
+## Command stdin
+
+When stdin is true in an end frame, the command owns input. Send an EOT
+byte as a line to finish stdin and resume the shell. An interrupt discards
+the pending data. Interactive cat streams lines, PHP accepts text without
+executing it, and the other supported filters buffer at most OUTPUT_LIMIT
+bytes. The transport excludes these lines from command recall and model
+context. Redirection affects only the per-session virtual filesystem.

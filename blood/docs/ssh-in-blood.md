@@ -8,7 +8,7 @@ Cowrie remains the reference implementation.
 ## Running the lab
 
 From blood/, build the worker with Blood 0.0.26 and the temporary bridge with
-`cargo build --locked --manifest-path transport-rs/Cargo.toml`. Keep build outputs
+`cargo build --release --locked --manifest-path transport-rs/Cargo.toml`. Keep build outputs
 outside the checkout. Copy cowrie.toml into a private directory. Set the userdb
 path to an ASCII lab account file. Use forward slashes for Windows paths. Enable
 only the intended transport and choose port 0 to allocate an ephemeral port.
@@ -22,7 +22,8 @@ only the intended transport and choose port 0 to allocate an ephemeral port.
 * Telnet runs as `WORKER --config PROFILE --telnet`. It prints its port too.
   It serves max_connections clients at once, up to 64. Later ones wait. Negotiation emits cowrie.telnet.option
   with command, option_name and option_byte. NAWS reports width and height
-  through cowrie.client.size. Invalid or oversized subnegotiation frames
+  through cowrie.client.size. NEW-ENVIRON records bounded client.var events and
+  flags suspicious USER values. It never changes login decisions. Invalid or oversized subnegotiation frames
   emit cowrie.telnet.error and end the connection.
 * Stdio runs as `WORKER --config PROFILE --frames`. Omit --frames for plain text.
 
@@ -103,8 +104,8 @@ unsupported. Unknown fields in some sections are ignored.
   cowrie.client.fingerprint event records only the SHA-256 fingerprint of the
   offered public key, without the key blob or signature. cowrie.login.success and
   cowrie.login.failed carry the attempted username and password, and
-  cowrie.command.input and cowrie.command.failed carry the typed line in input,
-  as Cowrie does. Bytes outside printable ASCII appear as \xNN. Treat the log as
+  cowrie.command.input carries the typed line. cowrie.command.failed identifies
+  the failed lookup or rejected input. Bytes outside printable ASCII appear as \xNN. Treat the log as
   sensitive, because people sometimes type real passwords. Independent SSH event and command writers can emit out of order.
   This stream covers a subset of Cowrie events.
 * output.tty_dir enables UML output records. Use an existing private directory.
@@ -169,7 +170,7 @@ bodies with message number and length only, and reports unexpected exchange
 messages 30, 32 and 34 before KEXINIT with an empty kexalg. It does not
 inspect later packets, rekeys or encrypted data. No raw packet is logged.
 
-The integrated producers cover 25 of 51 IDs in src/cowrie/core/eventids.py.
+The integrated producers cover 26 of 51 IDs in src/cowrie/core/eventids.py.
 See [the event inventory](event-coverage.md) for triggers, field limitations and optional plugins.
 Forwarding remains refused. The Discord consumer accepts the cowrie prefix.
 

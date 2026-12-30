@@ -371,6 +371,7 @@ priv fn vfs_command(mut fs: Vfs, words: Vec<str>, stdin: str) -> Option<Reply> {
             }
             let flag = words.len() > 1 && ((cmd == "mkdir" && words[1] == "-p") || (cmd == "rm" && words[1] == "-f"))
             let start = if flag { 2u64 } else { 1u64 }
+            if cmd == "rm" && words.len() == 1 { return .Some(usage(cmd, "missing operand")) }
             if words.len() <= start && !(cmd == "rm" && flag) { return .Some(vfs_error(cmd, "", "Missing operand")) }
             for i in start..words.len() {
                 let path = vfs_path(fs.cwd, words[i])

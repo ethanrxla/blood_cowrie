@@ -37,7 +37,7 @@ priv fn worker_line(mut s: Session, config: Config, line: str, invalid: bool) ->
     }
     if result.is_none() { record_context(mut s, line) }
     if config.frames {
-        let end = Finish { waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
+        let end = Finish { stdin: s.prompt.step == "stdin", waiting: !s.prompt.step.is_empty(), hidden: private_input(s.prompt), sha256: s.artifact.clone(), status: s.status, stop, source: out.source.clone(), dispatch_ns: out.sent,
             first_ns: out.first, elapsed_ns: std.sys.Clock.now() - out.start }
         let encoded = std.json.encode(end)
         std.sys.Stdio.write_out("$encoded\n") ?? return false
