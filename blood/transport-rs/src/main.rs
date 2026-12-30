@@ -7,7 +7,7 @@ use russh::{
 };
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
     sync::{Semaphore, oneshot},
     time::timeout,
@@ -826,6 +826,32 @@ impl server::Handler for Bridge {
         Ok(())
     }
 }
+/// PROXY protocol v1, sent by a relay on this machine: the visitor's address and ours.
+async fn proxy_header(
+    socket: &mut tokio::net::TcpStream,
+) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+    let mut line = vec![];
+    while !line.ends_with(b"\r\n") {
+        if line.len() == 107 {
+            return None;
+        }
+        line.push(socket.read_u8().await.ok()?);
+    }
+    let text = std::str::from_utf8(&line).ok()?.trim_end();
+    let [from, to, from_port, to_port] = text
+        .strip_prefix("PROXY TCP4 ")?
+        .split(' ')
+        .collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    let end = |ip: &str, port: &str| {
+        let ip = ip.parse::<std::net::Ipv4Addr>().ok()?;
+        Some(std::net::SocketAddr::from((ip, port.parse::<u16>().ok()?)))
+    };
+    Some((end(from, from_port)?, end(to, to_port)?))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -861,6 +887,7 @@ async fn main() -> Result<()> {
         per_ip @ 1..=256,
         playback @ 0..=1,
         line_bytes @ 1..=4096,
+        proxied @ 0..=1,
     ] = values[..]
     else {
         return Err("invalid SSH settings".into());
@@ -899,13 +926,18 @@ async fn main() -> Result<()> {
         std::collections::BTreeMap::<std::net::IpAddr, std::sync::Weak<Semaphore>>::new();
     loop {
         // A visitor can vanish before we get here. That must not stop the listener.
-        let Ok((socket, peer)) = listener.accept().await else {
+        let Ok((mut socket, mut peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let Ok(local) = socket.local_addr() else {
+        let Ok(mut local) = socket.local_addr() else {
             continue;
         };
+        if proxied == 1 {
+            let header = timeout(Duration::from_secs(1), proxy_header(&mut socket)).await;
+            let Ok(Some(ends)) = header else { continue };
+            (peer, local) = ends;
+        }
         let _ = socket.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;

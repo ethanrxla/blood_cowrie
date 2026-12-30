@@ -296,8 +296,9 @@ pub fn main() -> u8 {
             if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
             if !sinks_ready(policy) { return 2 }
             let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
+            let proxied = if policy.proxy_protocol { 1u64 } else { 0u64 }
             let playback = if policy.tty_dir.is_empty() { 0u64 } else { 1u64 }
-            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds} ${policy.max_connections} ${policy.per_ip} $playback ${policy.line_bytes}\n${policy.ssh_version}\n${policy.host_key}\n${policy.ssh_address}\n") ?? return 2
+            std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds} ${policy.max_connections} ${policy.per_ip} $playback ${policy.line_bytes} $proxied\n${policy.ssh_version}\n${policy.host_key}\n${policy.ssh_address}\n") ?? return 2
             return 0
         }
         if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }

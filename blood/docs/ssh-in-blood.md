@@ -91,8 +91,11 @@ unsupported. Unknown fields in some sections are ignored.
   directory. Empty disables uploads. download_limit_size allows up to 10 MiB
   per file. download_idle_timeout is a transfer deadline in seconds. SFTP
   accepts sequential writes to one open handle. Legacy SCP supports a single
-  C record. No directory recursion, reads or remote metadata changes. Set an
-  external disk quota. No automatic retention or aggregate quota is provided.
+  C record. No directory recursion, reads or remote metadata changes. Captured
+  files and terminal recordings each stop at output.storage_mb in total.
+* cowrie.json rotates at 32 MiB to cowrie.json.<time>, keeping eight.
+  Listeners refuse to start, and refuse visitors, when the log is not writable.
+* ssh.proxy_protocol trusts a PROXY v1 header from a relay on this machine.
 * output.json_file appends one JSON object per line in a private directory.
   A sibling lock file serializes worker writes. If the append fails the worker
   reports the error and falls back to stderr. output.json_stderr enables an

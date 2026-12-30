@@ -128,6 +128,29 @@ with tempfile.TemporaryDirectory() as folder:
             server.kill()
             server.wait()
 
+    # A local relay names the visitor.
+    log.unlink()
+    relay = profile("relay.toml", extra=[("proxy_protocol = false", "proxy_protocol = true")])
+    with subprocess.Popen([BRIDGE, WORKER, relay], stdout=subprocess.PIPE, text=True) as server:
+        try:
+            port = int(server.stdout.readline())
+            for header in (b"SSH-2.0-direct\r\n", b"PROXY TCP4 nonsense\r\n"):
+                with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+                    sock.sendall(header)
+                    try:
+                        assert sock.recv(10) == b""
+                    except ConnectionError:
+                        pass
+            with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+                sock.sendall(b"PROXY TCP4 192.0.2.44 192.0.2.1 40022 22\r\nSSH-2.0-relayed\r\n")
+                assert sock.recv(8) == b"SSH-2.0-"
+            assert wait_for(lambda: closed() == 1, 4)
+            seen = {(r["src_ip"], r["src_port"], r["dst_ip"], r["dst_port"]) for r in rows(log)}
+            assert seen == {("192.0.2.44", 40022, "192.0.2.1", 22)}, seen
+        finally:
+            server.kill()
+            server.wait()
+
     # A log that can't be written: no listener, and no visitor once it breaks later.
     missing = root / "missing" / "cowrie.json"
     for args in ([WORKER, "--config", profile("bad.toml", missing), "--telnet"], [BRIDGE, WORKER, profile("bad.toml", missing)]):

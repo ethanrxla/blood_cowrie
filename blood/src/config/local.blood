@@ -46,6 +46,7 @@ priv struct LocalPolicy {
     height: u32 = 0
     arch: str = ""
     ssh_enabled: bool = false
+    proxy_protocol: bool = false
     telnet_enabled: bool = false
     ssh_address: str = "127.0.0.1"
     telnet_address: str = "127.0.0.1"
@@ -156,6 +157,10 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                     if section == "[ssh]" { policy.ssh_address = ip.text() }
                     else { policy.telnet_address = ip.text() }
                 }
+                if section == "[ssh]" && key == "proxy_protocol" {
+                    if value != "true" && value != "false" { return .None }
+                    policy.proxy_protocol = value == "true"
+                }
                 if key == "enabled" {
                     if value != "true" && value != "false" { return .None }
                     if section == "[ssh]" { policy.ssh_enabled = value == "true" }
@@ -264,6 +269,8 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
         }
     }
     if (policy.random_auth && policy.state_file.is_empty()) || !limit || !output { return .None }
+    // Anyone who can reach the port can claim any address, so only a local relay may.
+    if policy.proxy_protocol && !policy.ssh_address.starts_with("127.") { return .None }
     if policy.discord && policy.spool.is_empty() { return .None }
     if policy.ollama && policy.model.is_empty() { return .None }
     .Some(policy)
@@ -288,7 +295,7 @@ test "network profiles accept any IPv4 address and port, and reject bad ones" {
     let assert .Some(open) = local_policy("$base[ssh]\naddress=\"0.0.0.0\"\nport=22\n[telnet]\naddress=\"192.0.2.7\"\nport=23")
     assert open.ssh_address == "0.0.0.0" && open.ssh_port == 22 && !open.ssh_enabled
     assert open.telnet_address == "192.0.2.7" && open.telnet_port == 23 && !open.telnet_enabled
-    for tail in ["[ssh]\nport=65536", "[telnet]\nport=x", "[llm]\nport=22022",
+    for tail in ["[ssh]\naddress=\"0.0.0.0\"\nproxy_protocol=true", "[ssh]\nport=65536", "[telnet]\nport=x", "[llm]\nport=22022",
         "[ssh]\naddress=\"example.com\"", "[telnet]\naddress=\"::\"", "[ssh]\naddress=0.0.0.0", "[ssh]\nenabled=false\nenabled=true"] {
         assert local_policy("$base$tail").is_none()
     }

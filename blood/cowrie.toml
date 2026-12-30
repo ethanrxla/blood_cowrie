@@ -34,6 +34,8 @@ host_key = ""
 enabled = false
 address = "0.0.0.0"
 port = 2322
+# A relay on this machine sends the visitor's address first (PROXY v1). Needs a 127.x address.
+proxy_protocol = false
 [telnet]
 enabled = false
 address = "0.0.0.0"
