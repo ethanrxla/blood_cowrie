@@ -18,6 +18,7 @@ priv struct Vfs {
     stamp: str = "Jun 12  2024"
     removed: Vec<str> = []
     previous: str = ""
+    owner: str = "guest"
     cwd: str = "/home/guest"
     dirs: Vec<str> = ["/", "/bin", "/dev", "/etc", "/home", "/home/guest", "/root", "/proc", "/proc/self", "/proc/1", "/proc/sys", "/proc/sys/kernel", "/tmp", "/usr", "/var"]
     files: Vec<VFile> = [
@@ -107,7 +108,11 @@ priv fn file_data(fs: Vfs, path: str) -> Option<str> {
         if proc_data(fs, path) is .Some(text) { return .Some(text) }
     }
     if path == "/etc/hostname" { return .Some("${fs.host.name}\n") }
-    if path == "/etc/hosts" { return .Some("127.0.0.1 localhost\n127.0.1.1 ${fs.host.name}\n") }
+    if path == "/etc/hosts" {
+        // An added hosts file must name this host.
+        if image_content(path) is .Some(data) { if data.contains(fs.host.name) { return .Some(data) } }
+        return .Some("127.0.0.1 localhost\n127.0.1.1 ${fs.host.name}\n")
+    }
     let i = vfs_index(fs, path)
     if i < fs.files.len() { return .Some(fs.files[i].data.clone()) }
     if path.is_empty() || fs.removed.contains(path) || path == "/etc/shadow" { return .None }

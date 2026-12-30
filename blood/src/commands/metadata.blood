@@ -10,13 +10,19 @@ priv struct Metadata {
 }
 
 priv fn owner_name(id: str) -> str {
-    match id { "0" => "root", "1000" => "guest", _ => id.clone() }
+    if id == "0" { return "root" }
+    let accounts = image_content("/etc/passwd") ?? ""
+    for row in accounts.lines() {
+        let f = row.split(":")
+        if f.len() == 7 && f[2] == id { return f[0].clone() }
+    }
+    if id == "1000" { "guest" } else { id.clone() }
 }
 
 priv fn metadata(fs: Vfs, path: str) -> Metadata {
     let m = Metadata { stamp: fs.stamp.clone() }
     if is_dir(fs, path) { m.mode = "drwxr-xr-x"; m.size = "4096" }
-    if vfs_writable(path) || path == VFS_HOME { m.owner = "guest"; m.group = "guest" }
+    if vfs_writable(path) || path == VFS_HOME { m.owner = fs.owner.clone(); m.group = fs.owner.clone() }
     let name = vfs_name(path)
     let i = vfs_index(fs, path)
     if i < fs.files.len() && fs.files[i].size > 0 { m.size = "${fs.files[i].size}" }
