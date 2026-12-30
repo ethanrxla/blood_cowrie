@@ -60,6 +60,11 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
     let flags = ""
     while i < w.len() && w[i].starts_with("-") && w[i] != "-" {
         if w[i] == "--" { i += 1; break }
+        if cmd == "base64" && w[i] == "-w" && i+1 < w.len() && w[i+1] == "0" {
+            flags.push("w0")
+            i += 2
+            continue
+        }
         flags.push(w[i])
         i += 1
     }
@@ -79,19 +84,12 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         if flags.contains("d") {
             let compact = std.text.join(std.text.split_whitespace(data), "")
             let raw = std.enc.base64_decode_vec(std.bytes.of_str(compact).view_of(), .Standard) ?? return error_reply("base64: invalid input", 1)
-            if archive_index(raw) is .Some(index) { return Reply { archive: .Some(index) } }
-            return Reply { text: raw.to_str() ?? return error_reply("base64: invalid input", 1) }
+            if archive_index(raw) is .Some(index) { return Reply { archive: .Some(index), binary: raw } }
+            if (try raw.to_str()) is .Ok(text) { return Reply { text } }
+            return Reply { binary: raw }
         }
         let encoded = std.enc.base64_str(std.bytes.of_str(data).view_of(), .Standard)
-        let text = ""
-        let pos: u64 = 0
-        while pos < encoded.len() {
-            let end = std.num.min(pos + 76, encoded.len())
-            text.push(encoded[pos..end])
-            text.push("\n")
-            pos = end
-        }
-        return Reply { text }
+        return wrapped_base64(encoded, flags.contains("w0"))
     }
     let lines = data.lines()
     if cmd == "sort" { lines.sort() }
@@ -208,4 +206,46 @@ priv fn cat_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
         if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
     }
     Reply { text: out, status }
+}
+
+priv fn wrapped_base64(encoded: str, nowrap: bool) -> Reply {
+    if nowrap { return Reply { text: encoded.clone() } }
+    let text = ""
+    let pos: u64 = 0
+    while pos < encoded.len() {
+        let end = std.num.min(pos + 76, encoded.len())
+        text.push(encoded[pos..end])
+        text.push("\n")
+        pos = end
+    }
+    Reply { text }
+}
+
+// Invalid UTF-8 stays in memory between stages. Never emit it on the text protocol.
+priv fn byte_filter(w: Vec<str>, raw: Vec<u8>) -> Reply {
+    let cmd = vfs_name(w[0])
+    if cmd == "cat" && w.len() == 1 { return Reply { binary: raw.clone(), archive: archive_index(raw) } }
+    if cmd == "wc" && w.len() == 2 {
+        if w[1] == "-c" || w[1] == "--bytes" { return Reply { text: "${raw.len()}\n" } }
+        if w[1] == "-l" {
+            let n: u64 = 0
+            for b in raw { if b == 10 { n += 1 } }
+            return Reply { text: "$n\n" }
+        }
+    }
+    if cmd == "base64" && (w.len() == 1 || (w.len() == 2 && w[1] == "-w0") ||
+        (w.len() == 3 && w[1] == "-w" && w[2] == "0")) {
+        return wrapped_base64(std.enc.base64_str(raw.view_of(), .Standard), w.len() > 1)
+    }
+    error_reply("$cmd: unsupported binary input", 1)
+}
+
+test "binary data stays inside bounded pipelines" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "echo /wAK | base64 -d | cat | base64 -w 0")
+    assert a.text == "/wAK"
+    let assert .Some(b) = dispatch(mut s, "echo /wAK | base64 -d | wc -c")
+    assert b.text == "3\n"
+    let assert .Some(c) = dispatch(mut s, "printf '\\xff\\000\\n' | base64")
+    assert c.text == "/wAK\n"
 }

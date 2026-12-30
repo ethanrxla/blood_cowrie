@@ -5,6 +5,8 @@ priv struct FormatArgs {
     at: u64
     diagnostic: str = ""
     stop: bool = false
+    collect_bytes: bool = false
+    raw: Vec<u8> = []
 }
 
 priv fn format_arg(mut a: FormatArgs, w: Vec<str>) -> str {
@@ -17,6 +19,7 @@ priv fn format_escapes(text: str, argument: bool, mut a: FormatArgs) -> str {
     let out = ""
     let i: u64 = 0
     let start: u64 = 0
+    let copied: u64 = 0
     while i+1 < text.len() {
         if text.byte(i) != 92 { i += 1; continue }
         out.push(text[start..i])
@@ -31,7 +34,7 @@ priv fn format_escapes(text: str, argument: bool, mut a: FormatArgs) -> str {
             'v' => out.push("\x0b"),
             'f' => out.push("\x0c"),
             'e' | 'E' => out.push("\x1b"),
-            'c' if argument => { a.stop = true; return out }
+            'c' if argument => { a.stop = true; start = text.len(); break }
             92 => out.push("\\"),
             _ if op == 'x' || op == 'u' || op == 'U' || (op >= 48 && op <= 55) => {
                 let octal = op >= 48 && op <= 55
@@ -46,6 +49,13 @@ priv fn format_escapes(text: str, argument: bool, mut a: FormatArgs) -> str {
                     i += 1
                 }
                 let code = std.num.parse_u64_radix(text[first..i], base) ?? 0
+                if a.collect_bytes && (octal || op == 'x') && code >= 128 {
+                    for j in copied..out.len() { a.raw.push(out.byte(j)) }
+                    a.raw.push((code % 256).to_u8())
+                    copied = out.len()
+                    start = i
+                    continue
+                }
                 if code <= 1114111 && !(code >= 55296 && code <= 57343) { std.text.push_scalar(mut out, code.to_u32()) }
             }
             _ => { out.push("\\"); i -= 1 }
@@ -53,6 +63,9 @@ priv fn format_escapes(text: str, argument: bool, mut a: FormatArgs) -> str {
         start = i
     }
     out.push(text[start..])
+    if !a.raw.is_empty() {
+        for j in copied..out.len() { a.raw.push(out.byte(j)) }
+    }
     out
 }
 
@@ -239,6 +252,14 @@ priv fn print_format(mut s: Session, w: Vec<str>) -> Reply {
     if at >= w.len() { return help }
     let a = FormatArgs { at: at+1 }
     let fmt = w[at]
+    if at != 3 && (!fmt.contains("%") || (fmt == "%b" && w.len() == at+2)) {
+        a.collect_bytes = true
+        let arg = fmt == "%b"
+        let text = format_escapes(if arg { w[at+1].clone() } else { fmt.clone() }, arg, mut a)
+        if a.raw.is_empty() { return Reply { text } }
+        if (try a.raw.to_str()) is .Ok(valid) { return Reply { text: valid } }
+        return Reply { binary: a.raw }
+    }
     let out = ""
     while true {
         let before = a.at

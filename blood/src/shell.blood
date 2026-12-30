@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-priv struct Reply { archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
+priv struct Reply { binary: Vec<u8> = [], archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
     cleared_rules: bool = false
     local_text: str = "192.0.2.20"
@@ -390,6 +390,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
     if stages.is_empty() { return .Some(Reply { status: session.status }) }
     let out = ""
     let pipe = input.clone()
+    let binary: Vec<u8> = []
     let run = initial
     let piped = !input.is_empty()
     let invert = false
@@ -458,7 +459,10 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 uid: session.user.uid.clone(), gid: session.user.gid.clone(), args: std.text.join(words, "\x00") }
             session.piped = piped || st.body_ready || st.here || !st.source.is_empty()
             let ready = read.status == 0
-            let r = if !ready { read } else if st.choice is .Some(choice) {
+            let r = if !ready { read } else if !binary.is_empty() && st.source.is_empty() &&
+                !st.body_ready && !st.here && st.group.is_none() && st.choice.is_none() {
+                byte_filter(words, binary)
+            } else if st.choice is .Some(choice) {
                 case_run(mut session, choice, depth)
             } else if st.group is .Some(g) {
                 group_run(mut session, g, read.text, depth)
@@ -490,6 +494,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 } else if stages.len() != 1 { session.pending = .None }
             }
             pipe = ""
+            binary.clear()
             if r.status != 0 && r.diagnostic.is_empty() && words[0] != "grep" {
                 r.diagnostic = r.text.clone()
                 r.text = ""
@@ -509,7 +514,10 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             }
             if invert && st.after != "|" { r.status = if r.status == 0 { 1 } else { 0 } }
             session.status = r.status
-            if st.after == "|" && !r.stop { pipe = r.text.clone() }
+            if st.after == "|" && !r.stop {
+                pipe = r.text.clone()
+                if st.redirect.is_empty() { binary = std.mem.take(mut r.binary) }
+            }
             else {
                 if out.len() + r.text.len() > OUTPUT_LIMIT {
                     session.status = 1

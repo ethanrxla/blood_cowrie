@@ -4,11 +4,11 @@ Based on src/cowrie/core/eventids.py. Done means an emitter exists, without impl
 
 | Event ID | Status |
 | --- | --- |
-| cowrie.abuseipdb.ratelimited | N/A — optional abuseipdb plugin |
-| cowrie.abuseipdb.reportedip | N/A — optional abuseipdb plugin |
-| cowrie.abuseipdb.reportfail | N/A — optional abuseipdb plugin |
-| cowrie.abuseipdb.started | N/A — optional abuseipdb plugin |
-| cowrie.abuseipdb.wakeup | N/A — optional abuseipdb plugin |
+| cowrie.abuseipdb.ratelimited | Optional add-on, left out — abuseipdb plugin |
+| cowrie.abuseipdb.reportedip | Optional add-on, left out — abuseipdb plugin |
+| cowrie.abuseipdb.reportfail | Optional add-on, left out — abuseipdb plugin |
+| cowrie.abuseipdb.started | Optional add-on, left out — abuseipdb plugin |
+| cowrie.abuseipdb.wakeup | Optional add-on, left out — abuseipdb plugin |
 | cowrie.client.fingerprint | Done |
 | cowrie.client.kex | Done |
 | cowrie.client.kex_unexpected | Done |
@@ -20,27 +20,27 @@ Based on src/cowrie/core/eventids.py. Done means an emitter exists, without impl
 | cowrie.command.failed | Done |
 | cowrie.command.input | Done |
 | cowrie.command.success | Done |
-| cowrie.direct-tcpip.data | N/A — forwarding, tunneling and traffic fingerprinting are disabled |
-| cowrie.direct-tcpip.ja4 | N/A — forwarding, tunneling and traffic fingerprinting are disabled |
-| cowrie.direct-tcpip.ja4h | N/A — forwarding, tunneling and traffic fingerprinting are disabled |
-| cowrie.direct-tcpip.redirect | N/A — forwarding, tunneling and traffic fingerprinting are disabled |
+| cowrie.direct-tcpip.data | Not applicable — forwarding, tunneling and traffic fingerprinting are disabled |
+| cowrie.direct-tcpip.ja4 | Not applicable — forwarding, tunneling and traffic fingerprinting are disabled |
+| cowrie.direct-tcpip.ja4h | Not applicable — forwarding, tunneling and traffic fingerprinting are disabled |
+| cowrie.direct-tcpip.redirect | Not applicable — forwarding, tunneling and traffic fingerprinting are disabled |
 | cowrie.direct-tcpip.request | Done |
-| cowrie.direct-tcpip.tunnel | N/A — forwarding, tunneling and traffic fingerprinting are disabled |
-| cowrie.tunnelproxy-tcpip.data | N/A — forwarding, tunneling and traffic fingerprinting are disabled |
-| cowrie.greynoise.result | N/A — optional greynoise plugin |
-| cowrie.malwarebazaar.submitted | N/A — optional malwarebazaar plugin |
+| cowrie.direct-tcpip.tunnel | Not applicable — forwarding, tunneling and traffic fingerprinting are disabled |
+| cowrie.tunnelproxy-tcpip.data | Not applicable — forwarding, tunneling and traffic fingerprinting are disabled |
+| cowrie.greynoise.result | Optional add-on, left out — greynoise plugin |
+| cowrie.malwarebazaar.submitted | Optional add-on, left out — malwarebazaar plugin |
 | cowrie.log.closed | Done |
 | cowrie.log.open | Done |
 | cowrie.login.failed | Done |
 | cowrie.login.success | Done |
-| cowrie.otx.submitted | N/A — optional otx plugin |
-| cowrie.proxy.backend_connect_error | N/A — optional backend proxy |
-| cowrie.proxy.backend_connected | N/A — optional backend proxy |
-| cowrie.proxy.backend_disconnected | N/A — optional backend proxy |
-| cowrie.proxy.client_disconnect | N/A — optional backend proxy |
-| cowrie.proxy.ssh | N/A — optional backend proxy |
-| cowrie.reversedns.connect | N/A — optional reversedns plugin |
-| cowrie.reversedns.forward | N/A — optional reversedns plugin |
+| cowrie.otx.submitted | Optional add-on, left out — otx plugin |
+| cowrie.proxy.backend_connect_error | Optional add-on, left out — backend proxy |
+| cowrie.proxy.backend_connected | Optional add-on, left out — backend proxy |
+| cowrie.proxy.backend_disconnected | Optional add-on, left out — backend proxy |
+| cowrie.proxy.client_disconnect | Optional add-on, left out — backend proxy |
+| cowrie.proxy.ssh | Optional add-on, left out — backend proxy |
+| cowrie.reversedns.connect | Optional add-on, left out — reversedns plugin |
+| cowrie.reversedns.forward | Optional add-on, left out — reversedns plugin |
 | cowrie.session.closed | Done |
 | cowrie.session.connect | Done |
 | cowrie.session.file_download | Done |
@@ -50,8 +50,8 @@ Based on src/cowrie/core/eventids.py. Done means an emitter exists, without impl
 | cowrie.session.params | Done |
 | cowrie.telnet.error | Done |
 | cowrie.telnet.exploit_attempt | Done — bounded NEW-ENVIRON detection |
-| cowrie.telnet.exploit_success | N/A — optional vulnerable-login emulation is disabled. Environment values never authorize a login. |
+| cowrie.telnet.exploit_success | Not applicable — vulnerable-login emulation is disabled. Environment values never authorize a login. |
 | cowrie.telnet.option | Done |
-| cowrie.urlhaus.submitted | N/A — optional urlhaus plugin |
-| cowrie.virustotal.scanfile | N/A — optional virustotal plugin |
-| cowrie.virustotal.scanurl | N/A — optional virustotal plugin |
+| cowrie.urlhaus.submitted | Optional add-on, left out — urlhaus plugin |
+| cowrie.virustotal.scanfile | Optional add-on, left out — virustotal plugin |
+| cowrie.virustotal.scanurl | Optional add-on, left out — virustotal plugin |
