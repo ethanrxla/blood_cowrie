@@ -15,6 +15,10 @@ priv fn receive_upload(policy: LocalPolicy) -> u8
         bytes.push_bytes(scratch.view_of())
     }
     let digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    if !has_room(policy.quarantine_dir, bytes.len(), policy.storage_bytes) {
+        std.sys.Stdio.eprintln("quarantine storage full")
+        return 1
+    }
     std.sys.Fs.write_atomic("${policy.quarantine_dir}/$digest", bytes.view_of()) ?? return 1
     write_event(policy, "cowrie.session.file_upload", 0, 0, digest, bytes.len(), 0)
     0

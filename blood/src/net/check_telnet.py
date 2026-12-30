@@ -66,43 +66,43 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 until(b"login: ")
                 sock.sendall(bytes([255, 250, 39, 0, 0]) + b"LANG\x01C" + bytes([255, 240]))
                 sock.sendall(b"guest\r\nfixture\r\n")
-                until(b"guest@lab:~$ ")
+                until(b"guest@svr04:~$ ")
                 sock.sendall(b"discard-this-partial-command")
                 sock.sendall(b"\x03")
-                assert until(b"guest@lab:~$ ") == b"^C\r\nguest@lab:~$ "
+                assert until(b"guest@svr04:~$ ") == b"^C\r\nguest@svr04:~$ "
                 sock.sendall(b"discard\x15\x17wrong\xce\xb1 \t\x17pw\xce")
                 sock.sendall(b"\xb1\x7fd\x01\x1b[")
                 sock.sendall(b"C\xce\xb1\x1b[D\x1b[3~\x05\x02\x04d\r\n")
-                assert until(b"guest@lab:~$ ") == b"/home/guest\r\nguest@lab:~$ "
+                assert until(b"guest@svr04:~$ ") == b"/home/guest\r\nguest@svr04:~$ "
                 # Recall pwd, restore a draft with a suffix and redraw before submission.
                 sock.sendall(b"whami\x01\x06\x06\x1b[")
                 sock.sendall(b"A")
-                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ pwd\x1b7\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@svr04:~$ pwd\x1b7\x1b8"
                 sock.sendall(b"\x1b[B")
-                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ wh\x1b7ami\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@svr04:~$ wh\x1b7ami\x1b8"
                 sock.sendall(b"o\x0c")
-                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ who\x1b7ami\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@svr04:~$ who\x1b7ami\x1b8"
                 sock.sendall(b"\r\n")
-                assert until(b"guest@lab:~$ ") == b"guest\r\nguest@lab:~$ "
+                assert until(b"guest@svr04:~$ ") == b"guest\r\nguest@svr04:~$ "
                 sock.sendall(b"\x10")
-                assert until(b"\x1b8") == b"\r\x1b[2Kguest@lab:~$ whoami\x1b7\x1b8"
+                assert until(b"\x1b8") == b"\r\x1b[2Kguest@svr04:~$ whoami\x1b7\x1b8"
                 sock.sendall(b"\x03")
-                assert until(b"guest@lab:~$ ") == b"^C\r\nguest@lab:~$ "
+                assert until(b"guest@svr04:~$ ") == b"^C\r\nguest@svr04:~$ "
                 assert not model.seen
                 sock.sendall(b"cat\r\nstdin line\r\n\x04")
-                assert until(b"guest@lab:~$ ") == b"stdin line\r\nguest@lab:~$ "
+                assert until(b"guest@svr04:~$ ") == b"stdin line\r\nguest@svr04:~$ "
                 sock.sendall(b"busybox echo hello\r\n")
-                assert until(b"guest@lab:~$ ") == b"hello\r\nguest@lab:~$ "
+                assert until(b"guest@svr04:~$ ") == b"hello\r\nguest@svr04:~$ "
                 sock.sendall(b"fixture-command\r\n")
                 first = until("\u03b1".encode())
                 received = time.perf_counter_ns()
-                transcript = first + until(b"guest@lab:~$ ")
+                transcript = first + until(b"guest@svr04:~$ ")
                 assert received < model.final_send, "Telnet buffered model output"
-                assert transcript == "\u03b1b\r\nguest@lab:~$ ".encode(), transcript
+                assert transcript == "\u03b1b\r\nguest@svr04:~$ ".encode(), transcript
                 sock.sendall(b"fail-request now\r\n")
-                assert b"local model unavailable\r\n" in until(b"guest@lab:~$ ")
+                assert b"local model unavailable\r\n" in until(b"guest@svr04:~$ ")
                 sock.sendall(b"pwd\r\n")
-                assert b"/home/guest\r\n" in until(b"guest@lab:~$ ")
+                assert b"/home/guest\r\n" in until(b"guest@svr04:~$ ")
                 sock.sendall(b"exit\r\n")
                 assert sock.recv(1) == b""
             assert len(model.seen) == 2

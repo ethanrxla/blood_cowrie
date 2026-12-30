@@ -204,6 +204,29 @@ priv layer TelnetOutput(fd: std.os.Fd, policy: LocalPolicy): std.sys.Stdio
     ..
 }
 
+// Look for a hang-up every 100 ms. Typed-ahead input hides one, so the idle limit bounds the rest.
+priv layer TelnetPause(fd: std.os.Fd): Pause needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    fn wait(ms: u64) -> bool {
+        let poll = std.sys.Poll.open() ?? return false
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? return false
+        let events: Vec<std.sys.PollEvent> = []
+        let end = std.sys.Clock.now() + ms * 1000000
+        while true {
+            let now = std.sys.Clock.now()
+            if now >= end { return true }
+            let step = std.num.min(end - now, 100000000)
+            let ready = std.sys.Poll.wait(mut poll, mut events, .Some(step)) ?? return false
+            if ready > 0 {
+                let pending = std.sys.Net.readable(fd) ?? return false
+                if pending == 0 { return false }
+                std.sys.Clock.sleep(std.time.Duration { ns: step.to_i64() })
+            }
+        }
+        true
+    }
+}
+
 priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
     needs { Transfers, http.Client, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let poll = std.sys.Poll.open() ?? return
@@ -304,12 +327,12 @@ priv fn terminal_session(fd: std.os.Fd, policy: LocalPolicy, db: str)
                 begin_shell(mut session, login, policy)
                 phase = 2
             } else {
-                let command = session.prompt.step.is_empty()
+                let command = shell_input(session.prompt)
                 if command { remember_line(mut t, line) }
                 seq += 1
                 session.command_sequence = seq
                 if command { record_command(policy, "cowrie.command.input", typed, seq, 0) }
-                let more = provide { TelnetOutput(fd, policy) } {
+                let more = provide { TelnetOutput(fd, policy), TelnetPause(fd) } {
                     run_line(mut session, config, policy, line, false)
                 }
                 if !more { return }
@@ -329,6 +352,7 @@ priv fn telnet_visit(fd: std.os.Fd, policy: LocalPolicy)
     needs { Transfers, http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let db = if policy.random_auth { "" } else { std.sys.Fs.read_text(policy.userdb) ?? return }
     let start = std.sys.Clock.now()
+    if !sinks_ready(policy) { return }
     record_local(policy, "cowrie.session.connect", 0, 0)
     let current = policy.clone()
     current.tty_started = start

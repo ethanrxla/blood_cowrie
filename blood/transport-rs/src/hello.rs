@@ -7,13 +7,14 @@ use std::{
     task::{Context, Poll},
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpStream,
-    sync::oneshot,
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
+    net::{TcpStream, tcp::OwnedWriteHalf},
+    sync::{oneshot, watch},
 };
 
 pub struct Hello {
-    stream: TcpStream,
+    input: DuplexStream,
+    output: OwnedWriteHalf,
     initial: Option<Initial>,
 }
 struct Initial {
@@ -22,9 +23,22 @@ struct Initial {
     buffer: Vec<u8>,
 }
 impl Hello {
-    pub fn new(stream: TcpStream, tx: oneshot::Sender<String>) -> Self {
+    /// Read in the background, so a hang-up is noticed while a command is running.
+    /// `gone` turns true when the peer closes. Unread input still reaches russh.
+    pub fn new(stream: TcpStream, tx: oneshot::Sender<String>, gone: watch::Sender<bool>) -> Self {
+        let (mut socket, output) = stream.into_split();
+        let (mut feed, input) = tokio::io::duplex(65536);
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::io::copy(&mut socket, &mut feed) => {}
+                _ = gone.closed() => {}
+            }
+            let _ = gone.send(true);
+            let _ = feed.shutdown().await;
+        });
         Self {
-            stream,
+            input,
+            output,
             initial: Some(Initial {
                 tx,
                 version: true,
@@ -107,7 +121,7 @@ impl AsyncRead for Hello {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let start = buf.filled().len();
-        let result = Pin::new(&mut self.stream).poll_read(cx, buf);
+        let result = Pin::new(&mut self.input).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = result {
             if let Some(initial) = self.initial.take() {
                 self.initial = initial.feed(&buf.filled()[start..]);
@@ -122,13 +136,13 @@ impl AsyncWrite for Hello {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
+        Pin::new(&mut self.output).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
+        Pin::new(&mut self.output).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        Pin::new(&mut self.output).poll_shutdown(cx)
     }
 }
 

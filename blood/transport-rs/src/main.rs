@@ -110,6 +110,7 @@ struct Worker {
     lines: Lines<BufReader<ChildStdout>>,
 }
 struct Bridge {
+    gone: tokio::sync::watch::Receiver<bool>,
     engine: Arc<Engine>,
     events: tokio::io::DuplexStream,
     ready: Option<oneshot::Sender<()>>,
@@ -356,7 +357,19 @@ impl Bridge {
             .write_all(&self.pending)
             .await?;
         self.pending.clear();
-        while let Some(row) = w.lines.next_line().await? {
+        // Input already sent still runs, but only for a moment after the visitor leaves.
+        let mut gone = self.gone.clone();
+        let left = async move {
+            let _ = gone.wait_for(|gone| *gone).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        };
+        tokio::pin!(left);
+        loop {
+            let row = tokio::select! {
+                row = w.lines.next_line() => row?,
+                () = &mut left => return Err("visitor left".into()),
+            };
+            let Some(row) = row else { break };
             let frame: serde_json::Value = serde_json::from_str(&row)?;
             match frame["kind"].as_str() {
                 Some("data") => {
@@ -598,11 +611,7 @@ impl server::Handler for Bridge {
         Ok(())
     }
     async fn exec_request(&mut self, id: ChannelId, data: &[u8], s: &mut Session) -> Result<()> {
-        if data == [3]
-            || data.len() > self.engine.line_bytes
-            || data.contains(&10)
-            || data.contains(&13)
-        {
+        if data == [3] || data.contains(&30) {
             s.channel_failure(id)?;
             return Ok(());
         }
@@ -629,7 +638,13 @@ impl server::Handler for Bridge {
         }
         if self.start("exec", id, s).await? {
             self.events.write_all(b"S").await?;
-            self.pending.extend_from_slice(data);
+            // One request is one command, however many lines it has. The worker restores them.
+            let text = data.strip_suffix(b"\n").unwrap_or(data);
+            self.pending.extend(
+                text.iter()
+                    .filter(|b| **b != 13)
+                    .map(|b| if *b == 10 { 30 } else { *b }),
+            );
             self.line(id, s, true).await?;
         }
         Ok(())
@@ -921,7 +936,8 @@ async fn main() -> Result<()> {
         let mut pipe = logger.stdin.take().unwrap();
         let (events, mut reader) = tokio::io::duplex(8192);
         let (hello_tx, hello_rx) = oneshot::channel();
-        let socket = hello::Hello::new(socket, hello_tx);
+        let (gone_tx, gone) = tokio::sync::watch::channel(false);
+        let socket = hello::Hello::new(socket, hello_tx, gone_tx);
         tokio::spawn(async move {
             if let Ok(frame) = hello_rx.await {
                 let _ = pipe.write_all(frame.as_bytes()).await;
@@ -931,6 +947,7 @@ async fn main() -> Result<()> {
             let _ = logger.wait().await;
         });
         let handler = Bridge {
+            gone,
             engine: connection,
             events,
             ready: Some(tx),

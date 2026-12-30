@@ -46,6 +46,9 @@ priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) {
     s.transfer_lists = !policy.quarantine_dir.is_empty()
     s.peer_text = policy.peer.clone()
     s.local_text = policy.local_address.clone()
+    if !policy.hostname.is_empty() { s.fs.host.name = policy.hostname.clone() }
+    if !policy.kernel.is_empty() { s.fs.host.release = policy.kernel.clone() }
+    if !policy.kernel_build.is_empty() { s.fs.host.build = policy.kernel_build.clone() }
     s.peer_port = "${policy.peer_port}"
     if lookup_user(s, login) is .Some(user) { s.user = user.clone() }
     else if !login.is_empty() && !login.contains("/") && login != "." && login != ".." {
@@ -66,8 +69,26 @@ priv layer RestrictedTransfers: Transfers needs { http.Client, std.sys.Fs, std.s
     }
 }
 
+// Simulated delays end early when the visitor leaves. False means stop the session.
+priv shareable service Pause {
+    fn wait(ms: u64) -> bool
+}
+
+// SSH and stdio: the bridge watches the socket and ends this process.
+priv layer PlainPause: Pause needs { std.sys.Clock } {
+    fn wait(ms: u64) -> bool {
+        std.time.sleep(std.time.Duration { ns: ms.to_i64() * 1000000 })
+        true
+    }
+}
+
+// Continuation lines run as commands too, so they are logged like the first line.
+priv fn shell_input(p: Dialogue) -> bool {
+    p.step.is_empty() || p.step == "more" || p.step == "document"
+}
+
 priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str, invalid: bool) -> bool
-    needs { Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
+    needs { Pause, Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
     let out = Output { frames: config.frames, start: std.sys.Clock.now() }
     set_clock(mut s, std.time.wall_ns())
     if invalid && !s.prompt.step.is_empty() { let _ = abort_prompt(mut s) }
@@ -89,7 +110,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     let cached: Option<Reply> = if command { site_cache(s, line) } else { .None }
     let tier = "LOCAL_RUNTIME"
     let result: Option<Reply> = .None
-    if invalid { result = .Some(error_reply("invalid input", 2)) }
+    if invalid { result = .Some(error_reply("bash: syntax error: unexpected end of file", 2)) }
     else if cached.is_some() {
         tier = "LOCAL_CACHE"
         result = move cached
@@ -106,7 +127,9 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         event.download_url = printable(request.url)
         if s.transfer_lists {
             let cap = if policy.upload_bytes < DOWNLOAD_LIMIT { policy.upload_bytes } else { DOWNLOAD_LIMIT }
-            result = .Some(Transfers.finish(mut s, policy.quarantine_dir, cap))
+            if has_room(policy.quarantine_dir, cap, policy.storage_bytes) {
+                result = .Some(Transfers.finish(mut s, policy.quarantine_dir, cap))
+            } else { std.sys.Stdio.eprintln("quarantine storage full") }
         }
         if !s.artifact.is_empty() { write_event(event, "cowrie.session.file_download", 0, 0, s.artifact, s.artifact_size, 0) }
         else { record_local(event, "cowrie.session.file_download.failed", 0, 1) }
@@ -131,7 +154,11 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         }
     }
     if command && s.delay_ms == 0 && tier == "LOCAL_RUNTIME" { s.delay_ms = site_delay(line, out.start) }
-    if !invalid && s.delay_ms > 0 { std.time.sleep(std.time.Duration { ns: s.delay_ms.to_i64() * 1000000 }) }
+    if !invalid && s.delay_ms > 0 {
+        // A command that outlasts the idle limit ends the session, as an idle visitor would.
+        let limit = policy.idle_seconds * 1000
+        if !Pause.wait(std.num.min(s.delay_ms, limit)) || s.delay_ms > limit { return false }
+    }
     let stop = false
     if result is .Some(reply) {
         if verifying && reply.status == 0 && reply.text.starts_with("passwd: password updated") {
@@ -174,7 +201,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     !stop
 }
 
-priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
+priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
     let s = Session {}
     if policy.protocol == "ssh" {
         s.terminal = policy.command != "exec"
@@ -207,9 +234,13 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Transfers, std.
                     if eof { return s.status }
                     continue
                 }
+                // The bridge sends a multi-line exec request as one line.
+                if policy.protocol == "ssh" && policy.command == "exec" {
+                    for at in 0..line.len() { if line[at] == 30 { line[at] = 10 } }
+                }
                 let parsed = try line.to_str()
                 sequence += 1
-                let command = s.prompt.step.is_empty()
+                let command = shell_input(s.prompt)
                 s.command_sequence = sequence
                 if command { record_command(policy, "cowrie.command.input", line, sequence, 0) }
                 let invalid_input = match parsed { .Err(_) => true, .Ok(_) => overflow, }
@@ -263,6 +294,7 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--upload" { return receive_upload(policy) }
         if args.len() == 1 && args[0] == "--ssh-settings" {
             if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
+            if !sinks_ready(policy) { return 2 }
             let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
             let playback = if policy.tty_dir.is_empty() { 0u64 } else { 1u64 }
             std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds} ${policy.max_connections} ${policy.per_ip} $playback ${policy.line_bytes}\n${policy.ssh_version}\n${policy.host_key}\n${policy.ssh_address}\n") ?? return 2
@@ -282,6 +314,7 @@ pub fn main() -> u8 {
             if args.len() == 1 && args[0] == "--telnet" {
                 provide { std.os.Libc } {
                     if !policy.telnet_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
+                    if !sinks_ready(policy) { return 2 }
                     if !policy.random_auth { let _ = std.sys.Fs.read_text(policy.userdb) ?? return 2 }
                     let address = std.sys.SocketAddr.parse_ip(policy.telnet_address, policy.telnet_port) ?? return 2
                     let listener = std.sys.Net.listen(address, std.sys.ListenOptions {}) ?? return 2
@@ -309,7 +342,7 @@ pub fn main() -> u8 {
                 let started = std.sys.Clock.now()
                 policy.tty_started = started
                 tty_record(policy, 1, "")
-                let status = serve(cfg, policy)
+                let status = provide { PlainPause } { serve(cfg, policy) }
                 tty_record(policy, 2, "")
                 if policy.protocol != "ssh" {
                     write_event(policy, "cowrie.session.closed", 0, status, "", 0, (std.sys.Clock.now() - started) / 1000000)

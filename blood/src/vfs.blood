@@ -23,7 +23,7 @@ priv struct Vfs {
     files: Vec<VFile> = [
         VFile { path: "/dev/null", data: "" },
         VFile { path: "/etc/hostname", data: "lab\n" },
-        VFile { path: "/etc/os-release", data: "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nID=debian\n" },
+        VFile { path: "/etc/os-release", data: "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nID=debian\n" },
         VFile { path: "/etc/hosts", data: "127.0.0.1 localhost\n127.0.1.1 lab\n" },
     ]
 }

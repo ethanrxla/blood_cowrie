@@ -112,10 +112,11 @@ priv fn record_local(policy: LocalPolicy, eventid: str, sequence: u64, status: u
 
 // Serialize sibling worker writes. Keep the lock separate from the JSONL
 // file so readers can tail it while a session is active on Windows.
-priv fn append_event(path: str, encoded: str) -> bool needs { std.sys.Fs } {
-    let lock = std.sys.Fs.open("$path.lock", .Append) ?? return false
+priv fn append_event(path: str, encoded: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let lock = std.sys.Fs.open("$path-lock", .Append) ?? return false
     defer { std.sys.Fs.close(move lock) ?? () }
     std.sys.Fs.lock(lock, .Exclusive) ?? return false
+    rotate_log(path, ROTATE_BYTES)
     let fd = std.sys.Fs.open(path, .Append) ?? return false
     defer { std.sys.Fs.close(move fd) ?? () }
     let line = std.bytes.Bytes.new()
@@ -184,7 +185,7 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             username: policy.username.clone(), password: policy.password.clone(), realm: policy.realm.clone(), input: policy.input.clone(),
             src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
         event.url = policy.download_url.clone()
-        if eventid == "cowrie.session.file_download" { event.outfile = "${policy.quarantine_dir}/$digest" }
+        if (eventid == "cowrie.session.file_download" || eventid == "cowrie.session.file_upload") && !digest.is_empty() { event.outfile = "${policy.quarantine_dir}/$digest" }
         if eventid == "cowrie.direct-tcpip.request" {
             event.dst_ip = policy.metadata.dst_ip.clone()
             event.dst_port = policy.metadata.dst_port
@@ -250,6 +251,13 @@ priv fn tty_record(policy: LocalPolicy, op: u32, text: str)
     data.push_u32_le(((stamp / 1000) % 1000000).to_u32())
     data.push_str_range(text, 0, text.len())
     let path = "${policy.tty_dir}/${policy.session}.tty"
+    if op == 1 && !has_room(policy.tty_dir, 0, policy.storage_bytes) { std.sys.Stdio.eprintln("tty storage full"); return }
+    if op == 3 {
+        // No file means recording was refused at the start. A full one stops growing.
+        let info = std.sys.Fs.stat(path) ?? return
+        if info.len + data.len() > TTY_BYTES { return }
+    }
+    if op == 2 && !(std.sys.Fs.exists(path) ?? false) { return }
     let fd = std.sys.Fs.open(path, .Append) ?? { std.sys.Stdio.eprintln("tty open failed"); return }
     defer { std.sys.Fs.close(move fd) ?? () }
     std.sys.Fs.write_all(fd, data.view_of()) ?? { std.sys.Stdio.eprintln("tty write failed"); return }
@@ -267,6 +275,8 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
     let opened = false
     let playback = policy.clone()
     let start = std.sys.Clock.now()
+    // The bridge drops the visitor when this process ends.
+    if !sinks_ready(policy) { return 1 }
     record_local(policy, "cowrie.session.connect", 0, 0)
     let status = read_transport_events(policy, mut playback, mut opened)
     if opened { tty_record(playback, 2, "") }

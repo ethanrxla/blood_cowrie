@@ -129,11 +129,11 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             keyed = ssh("password", "guest@" + lan, "pwd")
             assert keyed.returncode == 0 and keyed.stdout == b"/home/guest\n", keyed
             typed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"whoamx\x7fi\rexit\r")
-            assert b"guest@lab:~$ whoamx\x08 \x08i\r\nguest\r\nguest@lab:~$ exit\r\n" in typed.stdout, typed
+            assert b"guest@svr04:~$ whoamx\x08 \x08i\r\nguest\r\nguest@svr04:~$ exit\r\n" in typed.stdout, typed
             stdin_case = ssh("password", "-tt", "guest@127.0.0.1", payload=b"sort\rb\ra\r\x04pwd\rexit\r")
-            assert b"a\r\nb\r\nguest@lab:~$ pwd\r\n/home/guest\r\n" in stdin_case.stdout, stdin_case
+            assert b"a\r\nb\r\nguest@svr04:~$ pwd\r\n/home/guest\r\n" in stdin_case.stdout, stdin_case
             changed = ssh("password", "-tt", "guest@127.0.0.1", payload=b"cd /tmp\rpwd\rexit\r")
-            assert b"guest@lab:/tmp$ pwd\r\n/tmp\r\n" in changed.stdout, changed
+            assert b"guest@svr04:/tmp$ pwd\r\n/tmp\r\n" in changed.stdout, changed
             rejected_key = ssh("publickey", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
                                "-i", test_identity.as_posix(), "guest@127.0.0.1", "pwd")
             assert rejected_key.returncode == 255, rejected_key
@@ -157,7 +157,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             exact = ssh("password", "guest@127.0.0.1", "echo " + "a"*59)
             assert exact.returncode == 0 and exact.stdout == b"a"*59 + b"\n", exact
             over = ssh("password", "guest@127.0.0.1", "echo " + "b"*60)
-            assert over.returncode != 0 and not over.stdout, over
+            assert over.returncode == 2 and b"b"*8 not in over.stdout, over
             over = ssh("password", "-tt", "guest@127.0.0.1", payload=b"x"*64+b"\x01y\x15pwd\r\x04")
             assert over.returncode != 0 and b"/home/guest" not in over.stdout, over
             elapsed = []
@@ -167,14 +167,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 elapsed.append((time.perf_counter()-start)*1000)
                 assert result.returncode == 0 and result.stdout == b"/home/guest\n", result
             result = ssh("password", "-tt", "guest@127.0.0.1", payload=b"discard-command\x03discard\x15\x17wrong\xce\xb1 \t\x17whoam\xce\xb1\x7fi\x1b[H\x1b[C\xce\xb1\x1b[D\x1b[3~\x1b[F\x02\x04i\rexit\r")
-            assert b"^C\r\nguest@lab:~$ " in result.stdout and b"guest\r\n" in result.stdout, result
+            assert b"^C\r\nguest@svr04:~$ " in result.stdout and b"guest\r\n" in result.stdout, result
             edited = ssh("password", "-tt", "guest@127.0.0.1",
                          payload=b"\x10pwd\rwhami\x01\x06\x06\x1b[A\x1b[Bo\x0c\r\x10\r\x04")
             assert edited.returncode == 0, edited
             assert edited.stdout.count(b"\x1b[2K") >= 4, edited
-            assert b"\r\x1b[2Kguest@lab:~$ pwd\x1b7\x1b8" in edited.stdout
-            assert b"\r\x1b[2Kguest@lab:~$ wh\x1b7ami\x1b8" in edited.stdout
-            assert b"\r\x1b[2Kguest@lab:~$ who\x1b7ami\x1b8" in edited.stdout
+            assert b"\r\x1b[2Kguest@svr04:~$ pwd\x1b7\x1b8" in edited.stdout
+            assert b"\r\x1b[2Kguest@svr04:~$ wh\x1b7ami\x1b8" in edited.stdout
+            assert b"\r\x1b[2Kguest@svr04:~$ who\x1b7ami\x1b8" in edited.stdout
             assert edited.stdout.count(b"\r\nguest\r\n") == 2, edited
             for payload, status in [(b"\x04", 0), (b"false\r\x04", 1), (b"discard\x03\x04", 130)]:
                 closed = ssh("password", "-tt", "guest@127.0.0.1", payload=payload)
@@ -211,7 +211,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     timer = threading.Timer(10, shell.kill)
                     timer.start()
                     try:
-                        assert shell.stdout.read(len(b"guest@lab:~$ ")) == b"guest@lab:~$ "
+                        assert shell.stdout.read(len(b"guest@svr04:~$ ")) == b"guest@svr04:~$ "
                         prompts.append((time.perf_counter()-start)*1000)
                         shell.communicate(b"exit\n", timeout=5)
                     finally:
@@ -233,6 +233,7 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
             logins = {(r["eventid"][13:], r["username"], r["password"]) for r in rows if r["eventid"].startswith("cowrie.login.")}
             assert ("failed", "other", "fixture") in logins and ("success", "guest", "fixture") in logins, logins
             assert any(r["eventid"] == "cowrie.command.input" and r["input"] == "fixture-command" for r in rows)
+            assert any(r["eventid"] == "cowrie.command.input" and r["input"].startswith("echo " + "b"*50) for r in rows)
             offers = [r for r in rows if r["eventid"] == "cowrie.client.kex"]
             assert offers and len(offers) == len({r["session"] for r in offers})
             for algorithm in tested:
@@ -284,5 +285,5 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                 recordings.append(bytes(output))
             assert b"/home/guest\n" in recordings
             assert "\u03b1b\n".encode() in recordings
-            assert any(b"guest@lab:~$ whoami\r\nguest\r\n" in out for out in recordings)
+            assert any(b"guest@svr04:~$ whoami\r\nguest\r\n" in out for out in recordings)
         assert "cowrie.login.success" in events and "cowrie.login.failed" in events
