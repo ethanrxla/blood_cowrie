@@ -56,6 +56,7 @@ priv fn identity_command(s: Session, w: Vec<str>) -> Reply {
 priv fn restore_login(mut s: Session) {
     let old = s.parents.pop() ?? return
     s.user = old.user.clone()
+    s.fs.owner = s.user.name.clone()
     s.fs.cwd = old.cwd.clone()
     s.fs.previous = old.previous.clone()
     s.vars = old.vars.clone()
@@ -147,6 +148,7 @@ priv fn answer(mut s: Session, line: str) -> Reply {
     if p.step == "su" {
         s.parents.push(Login { user: s.user.clone(), cwd: s.fs.cwd.clone(), previous: s.fs.previous.clone(), vars: s.vars.clone() })
         s.user = p.target.clone()
+        s.fs.owner = s.user.name.clone()
         s.vars.retain(|v| v.path != "HOME" && v.path != "USER" && v.path != "LOGNAME")
         if p.login { s.fs.cwd = s.user.home.clone(); s.vars.clear() }
         if p.command.is_empty() { return Reply {} }

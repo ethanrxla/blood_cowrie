@@ -164,6 +164,8 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             }
             if i < n && n <= 128 {
                 if builtin(mut s, words.slice(i, n), input) is .Some(r) { return .Some(r) }
+                if s.lookup_failures.len() < 64 { s.lookup_failures.push(std.text.join(words.slice(i, n), " ")) }
+                return .Some(error_reply("sudo: ${words[i]}: command not found", 1))
             }
             .Some(Reply { text: image_command("sudo usage") ?? "" })
         }

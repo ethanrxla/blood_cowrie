@@ -76,3 +76,21 @@ test "image reads, directory merge and copy on write" {
     assert vfs_test(mut other, ["cat", "users"]).status == 1
     assert vfs_test(mut other, ["cat", "/etc/passwd"]).text.starts_with("root:")
 }
+
+test "root changes the simulated disk and others only their own files" {
+    let s = Session { user: Identity { name: "root", uid: "0", gid: "0", home: "/root" } }
+    s.fs.owner = "root"
+    let assert .Some(a) = dispatch(mut s, "mkdir -p /root/.ssh; echo key >> /root/.ssh/authorized_keys; cat /root/.ssh/authorized_keys")
+    assert a.text == "key\n"
+    let assert .Some(b) = dispatch(mut s, "echo 10.0.0.9 c2 >> /etc/hosts; cat /etc/hosts")
+    assert b.text == "127.0.0.1 localhost\n127.0.1.1 lab\n10.0.0.9 c2\n"
+    let assert .Some(c) = dispatch(mut s, "rm /etc/hosts; cat /etc/hosts")
+    assert c.status == 1
+    let assert .Some(d) = dispatch(mut s, "echo 1 > /proc/version")
+    assert d.status == 1
+    let assert .Some(f) = dispatch(mut s, "sudo blorp now")
+    assert f.text == "sudo: blorp: command not found\n" && f.status == 1
+    let guest = Session {}
+    let assert .Some(e) = dispatch(mut guest, "echo x > /etc/new")
+    assert e.status == 1 && file_data(guest.fs, "/etc/new").is_none()
+}

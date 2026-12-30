@@ -5,9 +5,9 @@ namespace cowrie
 // never a URL, an executable, an argument, a tool call or a local file path.
 priv struct Config { directory: str = "", frames: bool = false, model: str = "", port: u16 = 11434 }
 @derive(std.Json)
-priv struct Generate { model: str, prompt: str, stream: bool = true, options: Budget = Budget {} }
-@derive(Copy, std.Json)
-priv struct Budget { num_predict: u64 = 256, temperature: u64 = 0 }
+priv struct Generate { model: str, prompt: str, stream: bool = true, raw: bool = false, options: Budget = Budget {} }
+@derive(std.Json)
+priv struct Budget { num_predict: u64 = 300, temperature: u64 = 0, num_ctx: u64 = 4096, stop: Vec<str> = ["\nCommand:", "Command:"] }
 @derive(std.Json)
 priv struct Token { response: str = "", done: bool = false, error: str = "" }
 
@@ -77,21 +77,37 @@ priv fn consume_record(mut d: Decoder) -> Option<str> {
     .Some(safe_text(t.response))
 }
 
+// Small models wrap answers in Markdown fences. Text streams on, whole fence lines are dropped.
+priv fn model_text(mut line: str, delta: str, done: bool, mut out: Output) -> bool needs { std.sys.Stdio, std.sys.Clock } {
+    line.push(delta)
+    while !line.is_empty() {
+        let end = try std.text.find(line, "\n")
+        let fence = out.last_lf && line.starts_with("```")
+        if out.last_lf && !done && end is .Err(_) && (fence || "```".starts_with(line)) { return true }
+        let at = match end { .Ok(pos) => pos + 1, .Err(_) => line.len(), }
+        if !fence && !emit(mut out, line[..at]) { return false }
+        line = line[at..].clone()
+    }
+    true
+}
+
 priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Output) -> bool
     needs { http.Client, std.sys.Stdio, std.sys.Clock } {
     let context = std.text.join(s.context, "\n")
-    let prompt = "Simulate a restricted shell for a defensive lab. Output plain terminal text only. Never call tools. Host ${s.fs.host.name}, user ${s.user.name}, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
+    let prompt = "You are the terminal of ${s.fs.host.name}, a Debian 13 arm64 machine. Print exactly what the command prints and nothing else. No explanations, no notes, no Markdown. Keep it short. User ${s.user.name}, directory ${s.fs.cwd}.\n$context\nCommand: $command\nOutput:"
     let body = Generate { model: config.model.clone(), prompt }
+    if site_prompt(s) is .Some(text) { body.prompt = "$text\nCommand: $command\nOutput:\n"; body.raw = true }
     let req = http.ClientRequest.post("http://127.0.0.1:${config.port}/api/generate")
         .with_json(body)
         .with_max_response_bytes(524288)
-        .with_timeout(http.ClientTimeout { connect_ms: 500, headers_ms: 5000, total_ms: 15000, idle_ms: 5000 })
+        .with_timeout(http.ClientTimeout { connect_ms: 500, headers_ms: 12000, total_ms: 20000, idle_ms: 5000 })
     out.sent = std.sys.Clock.now() - out.start
     let .Ok(opened) = try http.Client.open(req) else { return false }
     let (status, _, handle) = http.OpenedResponse.into_parts(move opened)
     defer http.Client.close_body_quiet(move handle)
     if status != 200 { return false }
     let d = Decoder {}
+    let line = ""
     // Drain HTTP framing after the final model record so the pool can reuse the socket.
     while true {
         let .Ok(chunk) = try http.Client.read_body(mut handle, 8192) else { return false }
@@ -101,7 +117,7 @@ priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Outpu
             if d.done { continue }
             if byte == 10 {
                 let .Some(delta) = consume_record(mut d) else { return false }
-                if !emit(mut out, delta) { return false }
+                if !model_text(mut line, delta, d.done, mut out) { return false }
                 if d.done { break }
             } else {
                 if d.pending.len() >= 32768 { return false }
@@ -111,7 +127,7 @@ priv fn ollama_generate(config: Config, s: Session, command: str, mut out: Outpu
         if chunk.done {
             if !d.done && !d.pending.is_empty() {
                 let .Some(delta) = consume_record(mut d) else { return false }
-                if !emit(mut out, delta) { return false }
+                if !model_text(mut line, delta, d.done, mut out) { return false }
             }
             break
         }

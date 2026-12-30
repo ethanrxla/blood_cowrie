@@ -7,7 +7,7 @@ priv const VFS_LIMIT: u64 = 128
 priv const VFS_BYTES: u64 = 8192
 priv const VFS_OUTPUT: u64 = 32768
 
-priv struct VFile { path: str, data: str, size: u64 = 0, archive: Option<ArchiveIndex> = .None }
+priv struct VFile { path: str, data: str, size: u64 = 0, changed: bool = false, archive: Option<ArchiveIndex> = .None }
 priv struct Vfs {
     installed: Vec<str> = []
     ended: Vec<str> = []
@@ -61,8 +61,11 @@ priv fn vfs_name(path: str) -> str {
     path[slash + 1..].clone()
 }
 
-priv fn vfs_writable(path: str) -> bool {
-    path.starts_with("/tmp/") || path.starts_with("/home/guest/")
+priv fn vfs_writable(fs: Vfs, path: str) -> bool {
+    for dir in ["/tmp", "/var/tmp", "/dev/shm"] { if path.starts_with("$dir/") { return true } }
+    // Root may change the simulated disk. Kernel files stay fixed.
+    if fs.owner == "root" { return path != "/" && !path.starts_with("/proc") && !path.starts_with("/sys") && !path.starts_with("/dev") }
+    path.starts_with("/home/${fs.owner}/")
 }
 
 priv fn vfs_index(fs: Vfs, path: str) -> u64 {
@@ -107,6 +110,10 @@ priv fn file_data(fs: Vfs, path: str) -> Option<str> {
         if parts.len() >= 3 && fs.ended.contains(parts[2]) { return .None }
         if proc_data(fs, path) is .Some(text) { return .Some(text) }
     }
+    // A session that wrote its own copy sees that one.
+    let own = vfs_index(fs, path)
+    if own < fs.files.len() && fs.files[own].changed { return .Some(fs.files[own].data.clone()) }
+    if fs.removed.contains(path) { return .None }
     if path == "/etc/hostname" { return .Some("${fs.host.name}\n") }
     if path == "/etc/hosts" {
         // An added hosts file must name this host.
@@ -126,20 +133,23 @@ priv fn file_data(fs: Vfs, path: str) -> Option<str> {
 
 priv fn vfs_write(mut fs: Vfs, path: str, text: str, append: bool) -> bool {
     if path == "/dev/null" { return true }
-    if text.len() > VFS_BYTES || !vfs_writable(path) || is_dir(fs, path) { return false }
+    if text.len() > VFS_BYTES || !vfs_writable(fs, path) || is_dir(fs, path) { return false }
     let i = vfs_index(fs, path)
     if i == fs.files.len() {
         if fs.files.len() + fs.dirs.len() >= VFS_LIMIT || !is_dir(fs, vfs_parent(path)) { return false }
         let data = if append { file_data(fs, path) ?? "" } else { "" }
         if data.len() + text.len() > VFS_BYTES { return false }
         data.push(text)
-        fs.files.push(VFile { path: path.clone(), data })
+        fs.files.push(VFile { path: path.clone(), data, changed: true })
+        fs.removed.retain(|item| item != path)
     } else if append {
+        if !fs.files[i].changed { fs.files[i].data = file_data(fs, path) ?? "" }
         if fs.files[i].data.len() + text.len() > VFS_BYTES { return false }
+        fs.files[i].changed = true
         if !text.is_empty() { fs.files[i].size = 0; fs.files[i].archive = .None }
         fs.files[i].data.push(text)
     } else {
-        fs.files[i] = VFile { path: path.clone(), data: text.clone() }
+        fs.files[i] = VFile { path: path.clone(), data: text.clone(), changed: true }
     }
     true
 }
@@ -163,7 +173,7 @@ priv fn vfs_mkdir(mut fs: Vfs, path: str, parents: bool) -> bool {
         dir.push("/")
         dir.push(name)
         if is_dir(fs, dir) { continue }
-        if (!parents && dir != path) || !vfs_writable(dir) || vfs_index(fs, dir) != fs.files.len() ||
+        if (!parents && dir != path) || !vfs_writable(fs, dir) || vfs_index(fs, dir) != fs.files.len() ||
             fs.files.len() + fs.dirs.len() >= VFS_LIMIT { return false }
         fs.dirs.push(dir.clone())
     }
@@ -295,7 +305,7 @@ priv fn vfs_copy(mut fs: Vfs, words: Vec<str>) -> Reply {
     let src = vfs_path(fs.cwd, words[1])
     if cmd == "mv" && is_dir(fs, src) { return copy_tree(mut fs, words[1], words[2], true) }
     let data = file_data(fs, src) ?? return vfs_error(cmd, src, "No such file")
-    if cmd == "mv" && !vfs_writable(src) { return vfs_error(cmd, src, "Permission denied") }
+    if cmd == "mv" && !vfs_writable(fs, src) { return vfs_error(cmd, src, "Permission denied") }
     let dest = vfs_path(fs.cwd, words[2])
     if is_dir(fs, dest) { dest = vfs_path(dest, vfs_name(src)) }
     if src == dest { return vfs_error(cmd, src, "Same file") }
@@ -312,7 +322,7 @@ priv fn vfs_change(mut fs: Vfs, cmd: str, path: str, flag: bool) -> Reply {
     } else if cmd == "touch" {
         if !vfs_write(mut fs, path, "", true) { return vfs_error(cmd, path, "Cannot touch file") }
     } else if cmd == "rmdir" {
-        if !vfs_writable(path) || path == fs.cwd { return vfs_error(cmd, path, "Permission denied") }
+        if !vfs_writable(fs, path) || path == fs.cwd { return vfs_error(cmd, path, "Permission denied") }
         let prefix = "$path/"
         for dir in fs.dirs { if dir.starts_with(prefix) { return vfs_error(cmd, path, "Directory not empty") } }
         for f in fs.files { if f.path.starts_with(prefix) { return vfs_error(cmd, path, "Directory not empty") } }
@@ -326,15 +336,12 @@ priv fn vfs_change(mut fs: Vfs, cmd: str, path: str, flag: bool) -> Reply {
             if flag { return Reply {} }
             return vfs_error(cmd, path, "No such file or directory")
         }
-        if !vfs_writable(path) { return vfs_error(cmd, path, "Permission denied") }
-        if image_dir(vfs_parent(path)) is .Some(entries) {
-            if entries.lines().contains(vfs_name(path)) && !fs.removed.contains(path) {
-                if fs.removed.len() >= VFS_LIMIT { return vfs_error(cmd, path, "No space left on device") }
-                fs.removed.push(path.clone())
-            }
-        }
+        if !vfs_writable(fs, path) { return vfs_error(cmd, path, "Permission denied") }
+        if fs.removed.len() >= VFS_LIMIT { return vfs_error(cmd, path, "No space left on device") }
         fs.modes.retain(|item| item.path != path)
         if i < fs.files.len() { let _ = fs.files.swap_remove(i) ?? return vfs_error(cmd, path, "No such file") }
+        // Hide the image's copy too.
+        if file_data(fs, path).is_some() { fs.removed.push(path.clone()) }
     }
     Reply {}
 }

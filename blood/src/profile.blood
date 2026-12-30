@@ -9,5 +9,11 @@ priv fn site_init(mut s: Session) { }
 priv fn site_cache(s: Session, line: str) -> Option<Reply> { .None }
 priv fn site_delay(line: str, now: u64) -> u64 { 0 }
 priv fn site_cloud(line: str) -> bool { false }
+// A complete model prompt for this host, sent without a chat template.
+priv fn site_prompt(s: Session) -> Option<str> { .None }
+// Installed here although the seed image lacks it.
+priv fn site_program(name: str) -> bool { false }
+// The model answers this better than the built-in text.
+priv fn site_model(name: str) -> bool { false }
 priv fn site_sync(settings: SiteSettings, line: str, s: Session) -> Option<str> { .None }
 priv fn site_metric(settings: SiteSettings, session: str, line: str, tier: str, elapsed: u64, status: u8) { }
