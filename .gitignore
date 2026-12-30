@@ -31,3 +31,6 @@ _trial_temp
 
 # nix build output
 /result
+
+# Source, not logs.
+!/blood/src/log/
