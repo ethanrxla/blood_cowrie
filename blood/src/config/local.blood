@@ -59,6 +59,7 @@ priv struct LocalPolicy {
     sensor: str = "blood-cowrie"
     json_file: str = ""
     storage_bytes: u64 = 1073741824
+    omit_empty: bool = false
     hostname: str = ""
     kernel: str = ""
     kernel_build: str = ""
@@ -122,6 +123,11 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                 if key == "json_file" {
                     if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
                     policy.json_file = portion(value, 1, value.len()-1)
+                    continue
+                }
+                if key == "omit_empty" {
+                    if value != "true" && value != "false" { return .None }
+                    policy.omit_empty = value == "true"
                     continue
                 }
                 if key == "storage_mb" {

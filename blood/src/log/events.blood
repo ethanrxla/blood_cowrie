@@ -62,6 +62,31 @@ priv struct LocalEvent {
     message: str = ""
 }
 
+// Like Cowrie, leave out fields an event has no value for. Quotes inside values
+// are escaped, so these patterns only match real fields.
+priv fn without_empty(row: str, eventid: str) -> str {
+    let out = row.clone()
+    for key in ["option_name","command","version","fingerprint","hassh","hasshAlgorithms","kexalg","arch","dst_ip",
+        "orig_ip","name","value","url","outfile","shasum","ttylog","cve","realm","input","message"] {
+        out = std.text.replace(out, ",\"$key\":\"\"", "")
+    }
+    if !eventid.starts_with("cowrie.login.") {
+        for key in ["username", "password"] { out = std.text.replace(out, ",\"$key\":\"\"", "") }
+    }
+    for key in ["kexAlgs","keyAlgs","encCS","macCS","compCS","langCS"] { out = std.text.replace(out, ",\"$key\":[]", "") }
+    for key in ["option_byte","width","height","messagenum","datalen","orig_port","size"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
+    if eventid != "cowrie.session.closed" && eventid != "cowrie.log.closed" {
+        for key in ["duration", "duration_ms"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
+    }
+    out
+}
+
+test "empty fields are dropped, empty passwords and typed text are kept" {
+    let row = "{\"eventid\":\"x\",\"url\":\"\",\"size\":0,\"width\":0,\"duration\":0,\"username\":\"a\",\"password\":\"\",\"input\":\",\\\"url\\\":\\\"\\\"\"}"
+    assert without_empty(row, "cowrie.login.failed") == "{\"eventid\":\"x\",\"username\":\"a\",\"password\":\"\",\"input\":\",\\\"url\\\":\\\"\\\"\"}"
+    assert !without_empty(row, "cowrie.command.input").contains("password")
+}
+
 // Same rule as Cowrie's escape_nonprintable: one log line per event, whatever was typed.
 priv fn printable_bytes(raw: Vec<u8>) -> str {
     let hex = "0123456789abcdef"
@@ -220,6 +245,7 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
         }
         event.message = event_message(event)
         let encoded = std.json.encode(event)
+        if policy.omit_empty { encoded = without_empty(encoded, eventid) }
         if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
             std.sys.Stdio.eprintln("JSON log append failed")
             if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }

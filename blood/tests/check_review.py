@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     # A local relay names the visitor.
     log.unlink()
-    relay = profile("relay.toml", extra=[("proxy_protocol = false", "proxy_protocol = true")])
+    relay = profile("relay.toml", extra=[("proxy_protocol = false", "proxy_protocol = true"), ("omit_empty = false", "omit_empty = true")])
     with subprocess.Popen([BRIDGE, WORKER, relay], stdout=subprocess.PIPE, text=True) as server:
         try:
             port = int(server.stdout.readline())
@@ -146,6 +146,7 @@ with tempfile.TemporaryDirectory() as folder:
                 assert sock.recv(8) == b"SSH-2.0-"
             assert wait_for(lambda: closed() == 1, 4)
             seen = {(r["src_ip"], r["src_port"], r["dst_ip"], r["dst_port"]) for r in rows(log)}
+            assert not any(value in ("", []) for r in rows(log) for value in r.values()), rows(log)
             assert seen == {("192.0.2.44", 40022, "192.0.2.1", 22)}, seen
         finally:
             server.kill()

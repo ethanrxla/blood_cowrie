@@ -6,6 +6,8 @@ per_ip = 4
 [output]
 json_stderr = false
 json_file = ""
+# Leave out fields an event has no value for, as Cowrie does.
+omit_empty = false
 tty_dir = ""
 # Most disk space for recordings, and separately for captured files.
 storage_mb = 1024
