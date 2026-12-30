@@ -13,7 +13,6 @@ use tokio::{
     time::timeout,
 };
 /// Stock Debian 13 sshd (openssh-server 1:10.0p1-7+deb13u4), in its order.
-/// russh does not implement UMAC, so sshd's four umac entries are left out.
 fn debian_algorithms() -> russh::Preferred {
     use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
     use russh::{cipher, compression, kex, mac};
@@ -54,9 +53,13 @@ fn debian_algorithms() -> russh::Preferred {
         ]
         .into(),
         mac: vec![
+            mac::UMAC_64_ETM,
+            mac::UMAC_128_ETM,
             mac::HMAC_SHA256_ETM,
             mac::HMAC_SHA512_ETM,
             mac::HMAC_SHA1_ETM,
+            mac::UMAC_64,
+            mac::UMAC_128,
             mac::HMAC_SHA256,
             mac::HMAC_SHA512,
             mac::HMAC_SHA1,

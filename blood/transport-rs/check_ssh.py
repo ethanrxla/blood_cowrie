@@ -19,12 +19,12 @@ sys.path.insert(0, str(Path("tests").resolve()))
 from probe import fixture
 
 # Captured from openssh-server 1:10.0p1-7+deb13u4 on Debian 13 with its stock sshd_config.
-# russh has no UMAC, so the four umac names are the only known difference.
 DEBIAN_BANNER = b"SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
 CIPHERS = ("chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,"
            "aes128-ctr,aes192-ctr,aes256-ctr")
-MACS = ("hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,"
-        "hmac-sha2-256,hmac-sha2-512,hmac-sha1")
+MACS = ("umac-64-etm@openssh.com,umac-128-etm@openssh.com,"
+        "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,"
+        "umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1")
 DEBIAN_KEXINIT = [
     "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,"
     "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,"
@@ -193,6 +193,14 @@ with tempfile.TemporaryDirectory() as folder, fixture() as model:
                     cwd=root, capture_output=True, env=env, timeout=15)
                 assert (quarantine / hashlib.sha256(payload).hexdigest()).read_bytes() == payload
                 assert result.returncode == 0, result
+            # Echo and erase without growing the command line or uploading a file.
+            pairs = 550_000
+            for mac in (name for name in MACS.split(",") if name.startswith("umac-")):
+                transfer = ssh("password", "-tt", "-c", "aes128-ctr", "-m", mac,
+                               "guest@127.0.0.1", payload=b"x\x7f" * pairs + b"exit\r")
+                assert transfer.returncode == 0, (mac, transfer.stderr)
+                assert b"x\x08 \x08" * pairs in transfer.stdout, (mac, len(transfer.stdout))
+                print(mac, "verified PTY input/output bytes", pairs * 2, pairs * 4)
             prompts = []
             for _ in range(5):
                 start = time.perf_counter()
