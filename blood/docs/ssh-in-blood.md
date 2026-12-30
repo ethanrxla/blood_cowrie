@@ -8,7 +8,7 @@ Cowrie remains the reference implementation.
 ## Running the lab
 
 From blood/, build the worker with Blood 0.0.26 and the temporary bridge with
-`cargo build --locked --manifest-path transport-rs/Cargo.toml`. Keep build outputs
+`cargo build --release --locked --manifest-path transport-rs/Cargo.toml`. Keep build outputs
 outside the checkout. Copy cowrie.toml into a private directory. Set the userdb
 path to an ASCII lab account file. Use forward slashes for Windows paths. Enable
 only the intended transport and choose port 0 to allocate an ephemeral port.
@@ -151,10 +151,14 @@ unsupported. Unknown fields in some sections are ignored.
   applying them. Only bounded TERM, LANG, LC_ALL and LC_CTYPE tokens can
   appear as environment values. Other values are replaced with [redacted]. The Blood session supplies the prompt, including user, hostname, cwd and privilege marker.
   The SSH PTY echoes typed text unless the worker reports a hidden prompt.
-* The identification, key exchange, host key, cipher and compression lists match
+* The identification, key exchange, host key, cipher, MAC and compression lists match
   openssh-server 1:10.0p1-7+deb13u4 on Debian 13, in order. check_ssh.py holds
-  the captured values. Known differences: russh has no UMAC, so four MAC names
-  are missing and a server HASSH differs from Debian. keyboard-interactive is
+  the captured values. The local russh patch adds RFC 4418 UMAC. The MAC order is
+  umac-64-etm, umac-128-etm, hmac-sha2-256-etm, hmac-sha2-512-etm, hmac-sha1-etm,
+  umac-64, umac-128, hmac-sha2-256, hmac-sha2-512, hmac-sha1 (all EtM and UMAC
+  names end in `@openssh.com`). The loopback test forces each UMAC with
+  AES-128-CTR and checks more than 1 MiB in each direction.
+  Known differences remain. Keyboard-interactive is
   offered as well as publickey and password, to record clients that only use it.
   Timing is not emulated.
 
