@@ -185,8 +185,14 @@ with tempfile.TemporaryDirectory() as folder:
 
     # Rotation keeps every record, under a name the log follower looks for.
     log.write_bytes(b'{"eventid":"old"}\n' * 2000000)
+    # The oldest rotated log goes. Files that only share the prefix stay.
+    mine = [root / f"cowrie.json.{i:04}.backup" for i in range(9)]
+    aged = [root / f"cowrie.json.{1700000000000000000 + i}" for i in range(8)]
+    for p in mine + aged:
+        p.write_bytes(b"x")
     subprocess.run([WORKER, "--config", profile("rotate.toml"), "--frames"], input=b"pwd\n", capture_output=True, timeout=8, check=True)
-    old = [p for p in root.glob("cowrie.json.*")]
+    assert all(p.exists() for p in mine) and [p.exists() for p in aged] == [False] + [True] * 7
+    old = [p for p in root.glob("cowrie.json.*") if p not in mine + aged]
     assert len(old) == 1 and old[0].stat().st_size == 36000000, old
     assert typed(log) == ["pwd"]
 

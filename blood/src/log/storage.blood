@@ -26,6 +26,13 @@ priv fn split_path(path: str) -> (str, str) {
     (portion(path, 0, cut - 1), portion(path, cut, path.len()))
 }
 
+// Only names rotate_log gave out: the log's name, a dot and a time in nanoseconds.
+priv fn is_rotated(entry: str, name: str) -> bool {
+    if !entry.starts_with("$name.") || entry.len() != name.len() + 20 { return false }
+    for i in name.len()+1..entry.len() { if entry.byte(i) < '0' || entry.byte(i) > '9' { return false } }
+    true
+}
+
 // Called with the log lock held.
 priv fn rotate_log(path: str, limit: u64) needs { std.sys.Fs, std.sys.Clock } {
     let info = std.sys.Fs.stat(path) ?? return
@@ -35,7 +42,7 @@ priv fn rotate_log(path: str, limit: u64) needs { std.sys.Fs, std.sys.Clock } {
     let (dir, name) = split_path(path)
     let old: Vec<str> = []
     let entries = std.sys.Fs.list(dir) ?? return
-    for entry in entries { if entry.name.starts_with("$name.") { old.push(entry.name.clone()) } }
+    for entry in entries { if is_rotated(entry.name, name) { old.push(entry.name.clone()) } }
     // Names end in a fixed-width time and listings are sorted, so the oldest come first.
     let extra = if old.len() > ROTATED_FILES { old.len() - ROTATED_FILES } else { 0 }
     for i in 0..extra { std.sys.Fs.remove("$dir/${old[i]}") ?? continue }
@@ -60,6 +67,13 @@ priv fn sinks_ready(policy: LocalPolicy) -> bool needs { std.sys.Fs, std.sys.Std
         }
     }
     true
+}
+
+test "only rotated logs count toward the limit" {
+    assert is_rotated("cowrie.json.1798611267029742100", "cowrie.json")
+    for other in ["cowrie.json", "cowrie.json.0000.backup", "cowrie.json.1", "cowrie.json.17986112670297421.0", "cowrie.json-1798611267029742100", "cowrie_json.1798611267029742100"] {
+        assert !is_rotated(other, "cowrie.json")
+    }
 }
 
 test "paths split at either separator" {
