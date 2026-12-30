@@ -95,7 +95,46 @@ def main():
     if args.honeyfs:
         if not args.full or not args.honeyfs.is_dir():
             parser.error("--honeyfs requires --full and a directory")
-        for f in args.honeyfs.rglob("*"):
+        # Sizes, owners and dates follow the added files. Private names lose group and world access.
+        homes = {}
+        accounts = args.honeyfs / "etc/passwd"
+        text = accounts.read_text(errors="replace") if accounts.is_file() else contents.get("/etc/passwd", "")
+        for row in text.splitlines():
+            field = row.split(":")
+            if len(field) == 7 and field[5].startswith("/home/"):
+                homes[field[5]] = (field[2], field[3])
+
+        def describe(path, f):
+            parent, _, name = path.rpartition("/")
+            rows = metadata.setdefault(parent or "/", [])
+            old = next((r for r in rows if r.startswith(name + "\t")), None)
+            if old and f.is_dir():
+                return
+            uid, gid = homes.get("/".join(path.split("/")[:3]), ("0", "0"))
+            private = any(p in (".aws", ".ssh", ".bash_history") for p in path.split("/"))
+            mode = stat.filemode((stat.S_IFDIR | 0o755 if f.is_dir() else stat.S_IFREG | 0o644) & ~(0o077 if private else 0))
+            if old:
+                mode, uid, gid = old.split("\t")[1:4]
+                rows.remove(old)
+            size = 4096 if f.is_dir() else f.stat().st_size
+            stamp = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).strftime("%b %d  %Y")
+            rows.append(f"{name}\t{mode}\t{uid}\t{gid}\t{size}\t{stamp}")
+
+        # A supplied home replaces the seed account's one.
+        if (args.honeyfs / "home").is_dir() and "/home/guest" not in homes:
+            for group in (dirs, contents, links, metadata):
+                for key in [k for k in group if k == "/home/guest" or k.startswith("/home/guest/")]:
+                    del group[key]
+            dirs["/home"] = [n for n in dirs["/home"] if n != "guest"]
+            metadata["/home"] = [r for r in metadata["/home"] if not r.startswith("guest\t")]
+        for f in sorted(args.honeyfs.rglob("*")):
+            if f.is_dir() and not f.is_symlink():
+                path = "/" + f.relative_to(args.honeyfs).as_posix()
+                describe(path, f)
+                dirs.setdefault(path, [])
+                parent = path.rpartition("/")[0] or "/"
+                if f.name not in dirs[parent]:
+                    dirs[parent].append(f.name)
             if f.is_symlink() or not f.is_file():
                 continue
             rel = f.relative_to(args.honeyfs)
@@ -103,6 +142,7 @@ def main():
             if path == "/etc/shadow" or f.stat().st_size > 32768:
                 continue
             contents[path] = f.read_bytes().decode(errors="replace")
+            describe(path, f)
             parent = "/"
             for name in rel.parts:
                 names = dirs.setdefault(parent, [])

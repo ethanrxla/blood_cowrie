@@ -55,6 +55,9 @@ priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) {
         s.user = Identity { name: login.clone(), home: "/home/$login" }
     }
     s.fs.cwd = s.user.home.clone()
+    s.fs.owner = s.user.name.clone()
+    // Only the seed account has this home. The image keeps its own entry.
+    if s.user.home != VFS_HOME { s.fs.dirs.retain(|dir| dir != "/home/guest") }
 }
 
 // Bind to the restricted client before installing the loopback model reactor.
