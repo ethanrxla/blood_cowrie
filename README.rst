@@ -3,6 +3,72 @@
 ..
 .. SPDX-License-Identifier: BSD-3-Clause
 
+Cowrie in Blood
+###############
+
+This is a fork of `Cowrie <https://github.com/cowrie/cowrie>`_ that rewrites the
+honeypot in `Blood <https://github.com/anomalyco/blood>`_. The rewrite is in
+`blood/ <blood/>`_. The original Python code is still here, unchanged, as the
+reference for behaviour and speed.
+
+The shell, fake filesystem, commands, login rules, logging and Telnet server are
+written in Blood. SSH still goes through a small Rust bridge
+(`blood/transport-rs <blood/transport-rs>`_) until Blood has its own SSH library.
+
+Speed
+*****************************************
+
+Median time per command inside one SSH session, on the same Windows PC over
+loopback. Blood was writing its JSON log and session recordings. Python's event
+logging was off, which can only help Python:
+
+==================  ===========  ===========
+Command             Python       Blood
+==================  ===========  ===========
+``whoami``          12.8 ms      2.6 ms
+``ps aux``          90 ms        2.5 ms
+``ls -la /etc``     117 ms       2.8 ms
+Login               30 ms        29 ms
+==================  ===========  ===========
+
+AI replies and Raspberry Pi hardware were not timed.
+
+Build and run
+*****************************************
+
+You need Blood 0.0.26, Clang, Python 3.11+ and a Rust toolchain. From ``blood/``::
+
+    $ python tools/build.py -o build/cowrie
+    $ cargo build --release --locked --manifest-path transport-rs/Cargo.toml
+
+On Windows, name the output ``build/cowrie.exe``. Copy ``cowrie.toml``, set
+``userdb``, ``host_key`` and ``json_file``, and set ``enabled = true`` under
+``[ssh]``. Both listeners are off until you do. Then::
+
+    $ transport-rs/target/release/cowrie-bridge build/cowrie my-cowrie.toml
+
+Only run it on a machine and network you own, and keep it apart from anything
+you care about.
+
+What works
+*****************************************
+
+* SSH and Telnet logins, an interactive shell, single commands and file uploads
+* Cowrie's JSON event names, so existing log tools can read the output
+* Optional replies from a local Ollama model for unknown commands
+* Discord alerts
+
+It does not match Cowrie completely yet. Proxy mode, most output plugins and some
+command options are missing. See `command coverage <blood/docs/commands.md>`_,
+`event coverage <blood/docs/event-coverage.md>`_ and
+`SSH in Blood <blood/docs/ssh-in-blood.md>`_.
+
+Used by `Project SCALPEL <https://github.com/ethanrxla/Cowrie_Honeypot_IAE_Emerge_Hackathon>`_,
+a honeypot built at the eMERGE 2026 hackathon, and
+`home-network-honeypot <https://github.com/ethanrxla/home-network-honeypot>`_.
+
+The rest of this page is the original Cowrie README.
+
 Cowrie
 ######
 
