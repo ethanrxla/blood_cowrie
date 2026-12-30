@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Limits on what visitors can make this machine store. The JSON log rotates to
+// cowrie.json.<time>, the names log followers already look for.
+priv const ROTATE_BYTES: u64 = 33554432
+priv const ROTATED_FILES: u64 = 8
+priv const STORED_FILES: u64 = 10000
+priv const TTY_BYTES: u64 = 10485760
+
+priv fn has_room(dir: str, more: u64, cap: u64) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? return false
+    if entries.len() >= STORED_FILES { return false }
+    let used = more
+    for entry in entries {
+        let info = std.sys.Fs.stat("$dir/${entry.name}") ?? continue
+        used += info.len
+    }
+    used <= cap
+}
+
+priv fn split_path(path: str) -> (str, str) {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == 92 { cut = i + 1 } }
+    if cut == 0 { return (".", path.clone()) }
+    (portion(path, 0, cut - 1), portion(path, cut, path.len()))
+}
+
+// Called with the log lock held.
+priv fn rotate_log(path: str, limit: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let info = std.sys.Fs.stat(path) ?? return
+    if info.len < limit { return }
+    let stamp = std.time.wall_ns()
+    std.sys.Fs.rename(path, "$path.$stamp") ?? return
+    let (dir, name) = split_path(path)
+    let old: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) ?? return
+    for entry in entries { if entry.name.starts_with("$name.") { old.push(entry.name.clone()) } }
+    // Names end in a fixed-width time and listings are sorted, so the oldest come first.
+    let extra = if old.len() > ROTATED_FILES { old.len() - ROTATED_FILES } else { 0 }
+    for i in 0..extra { std.sys.Fs.remove("$dir/${old[i]}") ?? continue }
+}
+
+// A listener must not take visitors it cannot record.
+priv fn sinks_ready(policy: LocalPolicy) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if !policy.json_file.is_empty() {
+        let fd = std.sys.Fs.open(policy.json_file, .Append) ?? {
+            std.sys.Stdio.eprintln("cannot write json_file ${policy.json_file}")
+            return false
+        }
+        std.sys.Fs.close(move fd) ?? ()
+    }
+    let folders: Vec<str> = [policy.tty_dir.clone(), policy.quarantine_dir.clone()]
+    if policy.discord { folders.push(policy.spool.clone()) }
+    for dir in folders {
+        if dir.is_empty() { continue }
+        let _ = std.sys.Fs.list(dir) ?? {
+            std.sys.Stdio.eprintln("cannot read folder $dir")
+            return false
+        }
+    }
+    true
+}
+
+test "paths split at either separator" {
+    let (a, b) = split_path("D:/logs/cowrie.json")
+    assert a == "D:/logs" && b == "cowrie.json"
+    let (c, d) = split_path("cowrie.json")
+    assert c == "." && d == "cowrie.json"
+}
