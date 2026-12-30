@@ -38,7 +38,7 @@ Build and run
 
 You need Blood 0.0.26, Clang, Python 3.11+ and a Rust toolchain. From ``blood/``::
 
-    $ python tools/build.py -o build/cowrie
+    $ python tools/build.py --entry cowrie.main -o build/cowrie
     $ cargo build --release --locked --manifest-path transport-rs/Cargo.toml
 
 On Windows, name the output ``build/cowrie.exe``. Copy ``cowrie.toml``, set
