@@ -12,6 +12,15 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::timeout,
 };
+fn login_methods() -> russh::MethodSet {
+    [
+        russh::MethodKind::PublicKey,
+        russh::MethodKind::Password,
+        russh::MethodKind::KeyboardInteractive,
+    ][..]
+        .into()
+}
+
 /// Stock Debian 13 sshd (openssh-server 1:10.0p1-7+deb13u4), in its order.
 fn debian_algorithms() -> russh::Preferred {
     use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
@@ -312,7 +321,12 @@ impl Bridge {
             self.user = user.to_owned();
             return Ok(Auth::Accept);
         }
-        Ok(Auth::reject())
+        // The default rejection removes password from the remaining methods.
+        // Keep the configured choices until the connection's attempt cap.
+        Ok(Auth::Reject {
+            proceed_with_methods: Some(login_methods()),
+            partial_success: false,
+        })
     }
     async fn start(&mut self, kind: &str, id: ChannelId, s: &mut Session) -> Result<bool> {
         if self.transfer || self.worker.is_some() || self.channel != Some(id) {
@@ -909,12 +923,7 @@ async fn main() -> Result<()> {
     let address: std::net::Ipv4Addr = lines.next().ok_or("missing listen address")?.parse()?;
     config.preferred = debian_algorithms();
     config.max_auth_attempts = 6;
-    config.methods = [
-        russh::MethodKind::PublicKey,
-        russh::MethodKind::Password,
-        russh::MethodKind::KeyboardInteractive,
-    ][..]
-        .into();
+    config.methods = login_methods();
     // OpenSSH starts with a method-discovery request, not a password attempt.
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.inactivity_timeout = Some(Duration::from_secs(idle));
