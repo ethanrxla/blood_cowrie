@@ -49,8 +49,8 @@ test "persona files override the seed, create directories and stay session local
     ]
     let assert .Some(seed) = parse_persona(std.json.encode(entries))
     let fs = seed.clone()
-    assert vfs_test(mut fs, ["cat", "/etc/os-release"]).text == "NAME=Sample\n"
-    assert vfs_test(mut fs, ["ls", "/var/demo"]).text == "info\n"
+    assert file_data(fs, "/etc/os-release") == .Some("NAME=Sample\n")
+    assert vfs_listing(fs, "/var/demo", false).text == "info\n"
     assert !vfs_write(mut fs, "/var/demo/info", "changed", false)
     fs.owner = "root"
     assert vfs_write(mut fs, "/var/demo/info", "changed", false)
