@@ -4,6 +4,52 @@ namespace cowrie
 priv struct Download { tool: str, url: str, dest: str, remote: str = "", quiet: bool = false }
 priv const DOWNLOAD_LIMIT: u64 = 1048576
 
+// Capture attempted transfers before list or pipeline handling. This path
+// never creates a pending network request, even with a quarantine configured.
+priv struct BlockedDownload { tool: str, url: str, args: Vec<str> }
+
+priv fn block_download(mut s: Session, words: Vec<str>) -> Reply {
+    let tool = words[0]
+    let curl = tool == "curl"
+    if !curl && tool != "wget" { return error_reply("$tool: transfer failed", 1) }
+    let quiet = false
+    let url = ""
+    let i: u64 = 1
+    while i < words.len() {
+        let arg = words[i]
+        i += 1
+        if arg == "-h" || arg == "--help" || arg == "--version" { return Reply {} }
+        if arg == "--url" && curl && i < words.len() { url = words[i].clone(); break }
+        if arg.starts_with("--url=") && curl { url = arg[6..].clone(); break }
+        if arg == "--quiet" || arg == "--silent" || (!arg.starts_with("--") && arg.starts_with("-") &&
+            ((curl && arg.contains("s")) || (!curl && arg.contains("q")))) { quiet = true }
+        if arg == "--header" || arg == "-H" || arg == "--output" || arg == "-o" ||
+            arg == "--user-agent" || arg == "--timeout" || arg == "--tries" ||
+            arg == "--max-redirect" || arg == "--post-data" || arg == "--output-document" ||
+            (!curl && (arg == "-P" || arg == "-T" || arg == "-U" || arg == "-O" || arg == "-qO")) ||
+            (curl && (arg == "-A" || arg == "-d" || arg == "-X" || arg == "-u" || arg == "--data")) {
+            i += 1
+        } else if !arg.starts_with("-") && url.is_empty() {
+            url = std.text.trim(arg)
+        }
+    }
+    if !url.is_empty() && url.len() <= LINE_LIMIT && s.blocked.len() < 64 {
+        if !url.contains("://") { url = "http://$url" }
+        // Expanded arguments may be longer than the input. Bound the JSON
+        // line below the agent's 64 KiB cap even after escaping.
+        let end: u64 = 1
+        let size: u64 = 0
+        while end < words.len() && size + words[end].len() <= LINE_LIMIT {
+            size += words[end].len()
+            end += 1
+        }
+        s.blocked.push(BlockedDownload { tool: tool.clone(), url, args: words.slice(1, end) })
+    }
+    let status: u8 = if curl { 7 } else { 1 }
+    if quiet { return Reply { status } }
+    error_reply("$tool: Network is unreachable", status)
+}
+
 priv fn download_request(w: Vec<str>) -> Option<Download> {
     let tool = w[0]
     let tftp = tool == "tftp"

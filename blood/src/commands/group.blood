@@ -71,6 +71,7 @@ priv fn group_run(mut s: Session, g: Compound, input: str, depth: u64) -> Reply 
     s.fs = child.fs.clone()
     s.next_pid = child.next_pid
     s.budget = child.budget
+    s.blocked = std.mem.take(mut child.blocked)
     s.delay_ms = child.delay_ms
     r.stop = false
     r

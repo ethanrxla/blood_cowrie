@@ -3,6 +3,10 @@ namespace cowrie
 
 priv struct LocalPolicy {
     site: SiteSettings = SiteSettings {}
+    xynprize: bool = false
+    download_tool: str = ""
+    download_args: Vec<str> = []
+    upload_name: str = ""
     download_url: str = ""
     quarantine_dir: str = ""
     upload_bytes: u64 = 10485760
@@ -24,6 +28,7 @@ priv struct LocalPolicy {
     state_file: str = ""
     model: str = ""
     ollama: bool = false
+    relay: bool = false
     model_port: u16 = 11434
     session: str = ""
     protocol: str = "stdio"
@@ -61,6 +66,7 @@ priv struct LocalPolicy {
     storage_bytes: u64 = 1073741824
     omit_empty: bool = false
     hostname: str = ""
+    persona: str = ""
     kernel: str = ""
     kernel_build: str = ""
     json_stderr: bool = false
@@ -120,6 +126,11 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                 limit = true
             }
             "[output]" => {
+                if key == "xynprize" {
+                    if value != "true" && value != "false" { return .None }
+                    policy.xynprize = value == "true"
+                    continue
+                }
                 if key == "json_file" {
                     if value.len() < 2 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }
                     policy.json_file = portion(value, 1, value.len()-1)
@@ -190,6 +201,7 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
                     policy.hostname = profile_label(value) ?? return .None
                     if policy.hostname.contains(" ") { return .None }
                 }
+                if key == "persona" { policy.persona = profile_label(value) ?? return .None }
                 if key == "idle_timeout" || key == "authentication_timeout" {
                     let seconds = std.num.parse_u64(value) ?? return .None
                     if seconds == 0 || seconds > 3600 { return .None }
@@ -247,8 +259,9 @@ priv fn local_policy(text: str) -> Option<LocalPolicy> {
             "[llm]" => {
                 match key {
                     "backend" => {
-                        if value != "\"disabled\"" && value != "\"ollama\"" { return .None }
+                        if value != "\"disabled\"" && value != "\"ollama\"" && value != "\"relay\"" { return .None }
                         policy.ollama = value == "\"ollama\""
+                        policy.relay = value == "\"relay\""
                     }
                     "model" => {
                         if value.len() < 2 || value.len() > 130 || value.byte(0) != 34 || value.byte(value.len()-1) != 34 { return .None }

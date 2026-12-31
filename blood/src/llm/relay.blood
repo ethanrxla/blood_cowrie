@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// The agent identifies the decoy by the mounted socket. Never send a
+// decoy id, credentials or the local shell's recall history.
+@derive(std.Json)
+priv struct RelayTurn { command: str, output: str }
+@derive(std.Json)
+priv struct RelayRequest { session_id: str, username: str, cwd: str, command: str, history: Vec<RelayTurn> }
+@derive(std.Json)
+priv struct RelayResponse { source: str, output: str }
+
+priv fn relay_prefix(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = limit
+    while end > 0 && text.byte(end) >= 128 && text.byte(end) < 192 { end -= 1 }
+    text[..end].clone()
+}
+
+priv fn relay_output(raw: str) -> Option<str> {
+    let .Ok(reply) = try std.json.decode<RelayResponse>(raw) else { return .None }
+    if reply.source != "cache" && reply.source != "model" { return .None }
+    .Some(relay_prefix(safe_text(reply.output), 8192))
+}
+
+// A full backlog or short write falls back immediately. One deadline for
+// the whole response prevents a stalled or trickling relay holding a worker.
+priv fn relay_exchange(request: str) -> Option<str>
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if request.len() > 65536 { return .None }
+    let deadline = std.sys.Clock.now() + 25000000000
+    let fd = std.os.unix_connect_nonblocking("/xynprize/relay/shell.sock") ?? return .None
+    defer std.sys.Net.close_quiet(move fd)
+    let tx = std.bytes.Bytes.new()
+    tx.push_str_range(request, 0, request.len())
+    let sent = std.sys.Net.send_from(fd, tx, 0) ?? return .None
+    if sent != request.len() { return .None }
+    let poll = std.sys.Poll.open() ?? return .None
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? return .None
+    let events: Vec<std.sys.PollEvent> = []
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let data: Vec<u8> = []
+    while data.len() < 65536 {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .None }
+        let ready = std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now)) ?? return .None
+        if ready == 0 { return .None }
+        buf.clear()
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) ?? return .None
+        if n == 0 || data.len() + n > 65536 { return .None }
+        for i in 0..n {
+            let c = buf.view_of()[i]
+            if c == 10 {
+                if i + 1 != n { return .None }
+                let raw = data.to_str() ?? return .None
+                return relay_output(raw)
+            }
+            data.push(c)
+        }
+    }
+    .None
+}
+
+priv fn relay_answer(mut s: Session, session: str, line: str) -> Option<Reply>
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if !plain_line(line) || s.lookup_failures.len() != 1 { return .None }
+    let head = first_word(line)
+    let name = vfs_name(head)
+    if name.is_empty() || name.starts_with(".") || name.len() > 64 { return .None }
+    if name != head && head != "/usr/bin/$name" && head != "/usr/sbin/$name" && head != "/bin/$name" && head != "/sbin/$name" { return .None }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !name_byte(c) && c != '.' && c != '-' && c != '+' { return .None }
+    }
+    let command = relay_prefix(line, 1024)
+    let request = RelayRequest { session_id: session.clone(), username: relay_prefix(s.user.name, 32),
+        cwd: relay_prefix(s.fs.cwd, 256), command: command.clone(), history: s.relay_history.clone() }
+    let encoded = std.json.encode(request)
+    let text = relay_exchange("$encoded\n") ?? return .None
+    let trimmed = std.text.trim(text)
+    if trimmed == "bash: $head: command not found" || trimmed == "-bash: $head: command not found" ||
+        trimmed == "sh: $head: command not found" || trimmed == "-sh: $head: command not found" { return .None }
+    if s.relay_history.len() == 12 { s.relay_history = s.relay_history.slice(1, 12) }
+    s.relay_history.push(RelayTurn { command, output: relay_prefix(text, 2048) })
+    if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    .Some(Reply { text })
+}
+
+test "relay responses require a successful source and complete text" {
+    assert relay_output("{\"source\":\"model\",\"output\":\"ok\\r\\n\\u001b\"}") == .Some("ok\n")
+    assert relay_output("{\"source\":\"cache\",\"output\":\"\"}") == .Some("")
+    assert relay_output("{\"source\":\"fallback\",\"output\":\"ignored\"}").is_none()
+    assert relay_output("{\"source\":\"model\",\"output\":null}").is_none()
+    assert relay_output("{\"output\":\"partial").is_none()
+    assert relay_prefix("abé", 3) == "ab"
+}
+
+test "relay needs no model and never switches to the HTTP backend" {
+    let base = "[limits]\nline_bytes=4096\n[output]\njson_stderr=false\n[llm]\n"
+    let assert .Some(policy) = local_policy("${base}backend=\"relay\"\n")
+    assert policy.relay && !policy.ollama
+    assert options(["--ollama", "demo"], policy).is_none()
+}

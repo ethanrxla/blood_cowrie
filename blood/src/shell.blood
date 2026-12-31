@@ -27,6 +27,8 @@ priv struct Session {
     shell_pid: u64 = 28104
     next_pid: u64 = 28105
     transfer_lists: bool = false
+    block_transfers: bool = false
+    blocked: Vec<BlockedDownload> = []
     transferred: bool = false
     transfer_prefix: str = ""
     tail: Vec<Stage> = []
@@ -43,6 +45,7 @@ priv struct Session {
     prompt: Dialogue = Dialogue {}
     changed: Vec<VFile> = []
     context: Vec<str> = []
+    relay_history: Vec<RelayTurn> = []
     history: Vec<str> = []
     vars: Vec<VFile> = []
     fs: Vfs = Vfs {}
@@ -174,6 +177,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "uname" => .Some(uname_command(s.fs.host, words))
         "tftp" if n == 1 => .Some(error_reply("usage: tftp [-h] [-c C C] [-l L] [-g G] [-p P] [-r R] [hostname]", 1))
         "wget" | "dget" | "curl" | "tftp" if n > 1 => {
+            if s.block_transfers { return .Some(block_download(mut s, words)) }
             s.pending = download_request(words)
             .Some(error_reply("$cmd: transfer failed", 1))
         }
@@ -306,6 +310,7 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
     session.delay_ms = 0
     session.shared = .None
     session.pending = .None
+    session.blocked.clear()
     session.artifact = ""
     session.artifact_size = 0
     session.password_targets.clear()
@@ -336,7 +341,7 @@ priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
 }
 
 priv fn record_context(mut session: Session, line: str) {
-    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && !line.contains("<<") && !line.contains("\n") && session.pending.is_none() && session.prompt.step.is_empty() {
+    if !line.is_empty() && line.len() <= 512 && !line.contains("passwd") && !line.contains("<<") && !line.contains("\n") && session.pending.is_none() && session.blocked.is_empty() && session.prompt.step.is_empty() {
         if session.context.len() == 6 { session.context = session.context.slice(1, 6) }
         session.context.push("Command: $line (exit ${session.status})")
     }
@@ -415,6 +420,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                         return .Some(error_reply("command not found", 127))
                     }
                     session.budget = child.budget
+                    session.blocked = std.mem.take(mut child.blocked)
                     session.fs.ended = child.fs.ended.clone()
                     let end = reply.text.len()
                     while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }

@@ -15,6 +15,8 @@ The shell, fake filesystem, commands, login rules, logging and Telnet server are
 written in Blood. SSH still goes through a small Rust bridge
 (`blood/transport-rs <blood/transport-rs>`_) until Blood has its own SSH library.
 
+For the isolated Linux image, see the `decoy setup and test guide <blood/decoy/README.md>`_.
+
 Speed
 *****************************************
 

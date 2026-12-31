@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[cfg(target_os = "linux")]
+mod decoy;
 mod hello;
 mod upload;
 use russh::{
@@ -90,7 +92,11 @@ impl Engine {
         self.spawn_for(mode, "", "")
     }
     fn spawn_for(&self, mode: &str, user: &str, kind: &str) -> Result<Child> {
-        Ok(Command::new(&self.exe)
+        Ok(self.command(mode, user, kind).spawn()?)
+    }
+    fn command(&self, mode: &str, user: &str, kind: &str) -> Command {
+        let mut command = Command::new(&self.exe);
+        command
             .env("COWRIE_SHELL_USER", user)
             .env("COWRIE_SHELL_MODE", kind)
             .env("COWRIE_PEER", self.peer.ip().to_string())
@@ -101,8 +107,8 @@ impl Engine {
             .args(["--config", &self.profile, mode])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?)
+            .kill_on_drop(true);
+        command
     }
 }
 struct Worker {
@@ -855,6 +861,14 @@ async fn proxy_header(
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
+    let exe = args.next().ok_or("expected worker path")?;
+    #[cfg(target_os = "linux")]
+    let exe = if exe == "--decoy" {
+        decoy::prepare()?;
+        "/bin/cowrie".to_owned()
+    } else {
+        exe
+    };
     let engine = Arc::new(Engine {
         cap: 0,
         line_bytes: 0,
@@ -863,7 +877,7 @@ async fn main() -> Result<()> {
         local: ([127, 0, 0, 1], 0).into(),
         playback: false,
         session: 0,
-        exe: args.next().ok_or("expected worker path")?,
+        exe,
         profile: args.next().ok_or("expected config path")?,
     });
     let settings = engine.spawn("--ssh-settings")?.wait_with_output().await?;

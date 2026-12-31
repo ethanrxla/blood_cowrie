@@ -28,6 +28,20 @@ test "transfers are explicit, single-use and never delegated to the model" {
     assert t.remote == "sample"
 }
 
+test "decoy downloads are blocked before a request exists and keep expanded arguments" {
+    let s = Session { block_transfers: true, transfer_lists: true }
+    let assert .Some(result) = dispatch(mut s, "wget -O /tmp/file http://127.0.0.1/example | cat; curl -L 127.0.0.1/list")
+    assert result.status == 7 && s.pending.is_none() && s.blocked.len() == 2
+    assert s.blocked[0].tool == "wget" && s.blocked[0].url == "http://127.0.0.1/example"
+    assert s.blocked[0].args[1] == "/tmp/file" && file_data(s.fs, "/tmp/file").is_none()
+    assert s.blocked[1].tool == "curl" && s.blocked[1].url == "http://127.0.0.1/list"
+    let assert .Some(quiet) = dispatch(mut s, "sh -c 'curl -fsSL https://127.0.0.1/abc'")
+    assert quiet.status == 7 && quiet.text.is_empty()
+    assert s.blocked.len() == 1 && s.blocked[0].url == "https://127.0.0.1/abc"
+    let _ = dispatch(mut s, "tftp -g -r sample 127.0.0.1")
+    assert s.pending.is_none() && s.blocked.is_empty()
+}
+
 test "download client refuses private addresses even inside the model reactor" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let pool = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)

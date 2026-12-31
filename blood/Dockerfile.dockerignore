@@ -1,0 +1,16 @@
+**
+!blood/package.blood
+!blood/package.lock
+!blood/src/**
+!blood/tools/build.py
+!blood/tools/image.py
+!blood/tools/full_readers.blood.in
+!blood/transport-rs/Cargo.*
+!blood/transport-rs/src/**
+!blood/transport-rs/vendor/**
+!src/cowrie/data/fs.pickle
+!src/cowrie/data/cmdoutput.json
+!src/cowrie/data/txtcmds/**
+!src/cowrie/commands/*.py
+**/.env*
+**/__pycache__
