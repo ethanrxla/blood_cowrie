@@ -15,7 +15,7 @@ archive dependencies, set BLOOD_SOURCE to the absolute path of a matching
 Blood source tree containing pkg/tar and pkg/zip. Other locked dependencies
 must already be cached for an offline build.
 
-No listener starts during the build or test. The supplied settings leave SSH,
+The build and identity test start no listeners. The supplied settings leave SSH,
 Telnet, Discord and model inference off. The operator supplies authentication,
 host keys, event storage and listener settings separately. Keep the profile
 and sensor together. Changing guest identity requires rebuilding.
@@ -29,3 +29,31 @@ them or copy them into the host filesystem.
 
 The simulated package inventory and service output cover a small web stack.
 They represent a fixed subset of installed packages and running services.
+
+## Review checks
+
+The identity test also checks the programs declared in `inventory.py`. It
+exercises discovery, package ownership, bare invocation, a common option and
+an invalid option. It checks the virtual network, PCI bus and CPU accounting
+through the same framed shell that handles commands.
+
+```sh
+python3 blood/profiles/cloud/test_identity.py "$HOME/bc-cloud/out" --compare-debian
+python3 blood/profiles/cloud/test_keys.py "$HOME/bc-cloud/out"
+```
+
+The first command needs a local `debian:13-slim` image. It compares paths,
+exit status and the first invalid-option diagnostic for programs present
+there. The reference container is read-only with networking disabled. Set
+`DOCKER=docker.exe` for Docker Desktop from WSL.
+
+The second command uses temporary host keys and a disposable loopback
+listener on an ephemeral port. It compares the public material offered by
+SSH with the files presented to the guest. It does not authenticate.
+The bridge sends the worker only the public algorithm and encoded key,
+without comments. An unconfigured bridge generates only an Ed25519 key.
+
+The shell simulates common arguments. It never runs the guest's Python,
+starts services or installs packages on the host. Python support here is
+limited to printing literal strings and integers. The guest NIC uses
+192.0.2.20 even behind a relay. Transport logs retain the actual endpoints.

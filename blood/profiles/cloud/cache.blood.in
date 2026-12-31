@@ -1,16 +1,357 @@
-priv fn cloud_answer(s: Session, cmd: str) -> Option<Reply> {
-    if cmd == "crontab -l" && s.user.name != "root" { return .None }
-    if cmd.contains(" ") {
-        if image_command("cloud $cmd") is .Some(text) { return .Some(Reply { text }) }
+priv fn site_cache(s: Session, line: str) -> Option<Reply> { .None }
+
+priv fn cloud_keys(mut s: Session, keys: str) {
+    for line in keys.lines() {
+        let kind = if line.starts_with("ssh-ed25519 ") { "ed25519" }
+            else if line.starts_with("ssh-rsa ") { "rsa" }
+            else if line.starts_with("ecdsa-sha2-") { "ecdsa" } else { continue }
+        s.fs.files.push(VFile { path: "/etc/ssh/ssh_host_${kind}_key.pub", data: "$line\n" })
     }
-    .None
 }
 
-priv fn site_cache(s: Session, line: str) -> Option<Reply> {
-    let cmd = std.text.trim(line)
-    if cmd == "hostname -I" || cmd == "hostname -i" || cmd == "hostname -d" ||
-        cmd == "uname -p" || cmd == "uname -i" || cmd == "uname --processor" || cmd == "uname --hardware-platform" {
-        return cloud_answer(s, cmd)
+priv fn cloud_packages(w: Vec<str>) -> Reply {
+    let cmd = w[0]
+    if w.len() == 3 && (w[1] == "-S" || w[1] == "--search") {
+        let path = w[2]
+        let owner = image_command("owner $path") ?? return error_reply("dpkg-query: no path found matching pattern $path", 1)
+        return Reply { text: "$owner: $path\n" }
     }
-    .None
+    let list = cmd == "dpkg"
+    let status = false
+    let patterns: Vec<str> = []
+    for i in 1..w.len() {
+        let a = w[i]
+        if a == "-l" || a == "--list" { list = true }
+        else if a == "-W" || a == "--show" { list = false }
+        else if a == "-s" || a == "--status" { status = true }
+        else if a.starts_with("-") { return error_reply("$cmd: error: unknown option $a", 2) }
+        else { patterns.push(a.clone()) }
+    }
+    if w.len() == 1 { return error_reply("$cmd: error: need an action option", 2) }
+    let rows = image_command("cloud dpkg -l") ?? ""
+    let text = ""
+    for row in rows.lines() {
+        if row.starts_with("||") {
+            if list && !status { text.push("$row\n") }
+            continue
+        }
+        let f = std.text.split_whitespace(row)
+        if f.len() < 4 { continue }
+        let name = f[1]
+        let matched = patterns.is_empty()
+        for pattern in patterns {
+            if filename_matches(name, pattern) || pattern == "$name:amd64" { matched = true }
+        }
+        if !matched { continue }
+        if status { text.push("Package: $name\nStatus: install ok installed\nArchitecture: amd64\nVersion: ${f[2]}\n") }
+        else if list { text.push("$row\n") }
+        else { text.push("$name\t${f[2]}\n") }
+        if text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    }
+    if text.is_empty() || text.starts_with("||") && !text.contains("\nii ") {
+        return error_reply("dpkg-query: no packages found matching ${w[w.len()-1]}", 1)
+    }
+    Reply { text }
+}
+
+priv fn cloud_python(w: Vec<str>) -> Reply {
+    let cmd = w[0]
+    if w.len() == 1 { return Reply {} }
+    if w[1] == "-c" && w.len() >= 3 {
+        // Interpret only literal print expressions. Never execute guest code.
+        let script = std.text.trim(w[2])
+        if script.starts_with("print(") && script.ends_with(")") {
+            let value = std.text.trim(script[6..script.len()-1])
+            if value.len() >= 2 && ((value.starts_with("'") && value.ends_with("'")) ||
+                (value.starts_with("\"") && value.ends_with("\""))) {
+                return Reply { text: "${value[1..value.len()-1]}\n" }
+            }
+            let parsed: Option<i64> = try std.num.parse_i64(value)
+            if parsed.is_some() { return Reply { text: "$value\n" } }
+        }
+        return error_reply("  File \"<string>\", line 1\nSyntaxError: invalid syntax", 1)
+    }
+    if w[1].starts_with("-") { return error_reply("unknown option ${w[1]}\nusage: $cmd [option] ... [-c cmd | -m mod | file | -] [arg] ...", 2) }
+    error_reply("$cmd: can't open file '${w[1]}': [Errno 2] No such file or directory", 2)
+}
+
+priv fn cloud_systemctl(w: Vec<str>) -> Reply {
+    let args: Vec<str> = []
+    for i in 1..w.len() {
+        let a = w[i]
+        if a == "--no-pager" || a == "--full" || a == "-l" || a == "--all" || a == "--type=service" { continue }
+        if a.starts_with("-") { return error_reply("systemctl: unrecognized option '$a'", 1) }
+        args.push(a.clone())
+    }
+    if args.is_empty() || args[0] == "list-units" {
+        return Reply { text: image_command("cloud systemctl list-units --type=service") ?? "" }
+    }
+    let verb = args[0]
+    if verb == "status" || verb == "is-active" || verb == "is-enabled" {
+        if args.len() == 1 { return Reply { text: "● web-01\n    State: running\n" } }
+        let text = ""
+        for i in 1..args.len() {
+            let unit = args[i]
+            let key = if verb == "is-enabled" { "is-active" } else { verb.clone() }
+            let line = image_command("cloud systemctl $key $unit") ?? return error_reply("Unit $unit could not be found.", 4)
+            text.push(if verb == "is-enabled" { "enabled\n" } else { line.clone() })
+            if text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        }
+        return Reply { text }
+    }
+    error_reply("Unknown command verb '$verb'.", 1)
+}
+
+priv fn cloud_program(s: Session, w: Vec<str>, input: str) -> Option<Reply> {
+    let cmd = w[0]
+    let n = w.len()
+    let arg = if n > 1 { w[1].clone() } else { "" }
+    if cmd == "crontab" && s.user.name != "root" { return .None }
+    if image_command("path $cmd").is_none() { return .None }
+    let key = std.text.join(w, " ")
+    if n > 1 {
+        if image_command("cloud $key") is .Some(text) { return .Some(Reply { text }) }
+    }
+
+    if arg == "--help" {
+        return .Some(Reply { text: image_command("$cmd --help") ?? "Usage: $cmd [options]\n" })
+    }
+    if cmd == "journalctl" { return .Some(cloud_journal(w)) }
+    if cmd == "gcc" && n == 1 { return .Some(error_reply("gcc: fatal error: no input files\ncompilation terminated.", 1)) }
+    if cmd == "uname" || cmd == "nproc" { return .None }
+    if cmd == "dpkg" || cmd == "dpkg-query" { return .Some(cloud_packages(w)) }
+    if cmd == "systemctl" { return .Some(cloud_systemctl(w)) }
+    if cmd == "python" || cmd == "python3" { return .Some(cloud_python(w)) }
+    if cmd == "curl" && n == 1 { return .Some(error_reply("curl: try 'curl --help' or 'curl --manual' for more information", 2)) }
+    if cmd == "getconf" {
+        if n == 1 { return .Some(error_reply("Usage: getconf [-v specification] variable_name [pathname]", 2)) }
+        if arg == "-a" { return .Some(Reply { text: "LONG_BIT 64\nPAGESIZE 4096\n_NPROCESSORS_ONLN 1\n" }) }
+        return .Some(error_reply("getconf: Unrecognized variable `$arg'", 2))
+    }
+    if (cmd == "wget" || cmd == "curl") && n > 2 { return .None }
+    if (cmd == "ss" || cmd == "netstat") && n > 1 {
+        let flags = "-"
+        for i in 1..n {
+            let a = w[i]
+            if a == "--listening" { flags.push("l") }
+            else if a == "--numeric" { flags.push("n") }
+            else if a == "--tcp" { flags.push("t") }
+            else if a == "--udp" { flags.push("u") }
+            else if a == "--all" { flags.push("a") }
+            else if a == "--processes" { flags.push("p") }
+            else if a == "--ipv4" { flags.push("4") }
+            else if a == "--ipv6" { flags.push("6") }
+            else if a.starts_with("--") { return .Some(error_reply("$cmd: unrecognized option '$a'", 1)) }
+            else if a.starts_with("-") {
+                for c in a[1..].chars() {
+                    let flag = ""
+                    std.text.push_scalar(mut flag, c)
+                    if !"46antulpxreowHsihV".contains(flag) { return .Some(error_reply("$cmd: invalid option -- '$flag'", 1)) }
+                    flags.push(flag)
+                }
+            }
+        }
+        return .Some(netstat_display(s, [cmd.clone(), flags]))
+    }
+    if arg.starts_with("--") && arg != "--to=iec" && arg != "--show" && arg != "--no-pager" && arg != "--version" &&
+        arg != "--all" && arg != "--list" && arg != "--status" && arg != "--lines=1" {
+        if cmd.starts_with("apt") { return .Some(error_reply("E: Command line option $arg is not boolean", 100)) }
+        if cmd == "ip" { return .Some(error_reply("Option \"$arg\" is unknown, try \"ip -help\".", 255)) }
+        if cmd == "bash" { return .Some(error_reply("bash: $arg: invalid option", 2)) }
+        if cmd == "perl" { return .Some(error_reply("Unrecognized switch: $arg  (-h will show valid options).", 29)) }
+        let code: u8 = if cmd == "hostname" { 255 } else if cmd == "tty" { 2 } else if cmd == "getent" || cmd == "locale" { 64 } else { 1 }
+        return .Some(error_reply("$cmd: unrecognized option '$arg'", code))
+    }
+    if cmd == "vi" || cmd == "vim" || cmd == "nano" || cmd == "bash" || cmd == "perl" || cmd == "hostname" { return .None }
+    if cmd == "sudo" || cmd == "gcc" || cmd == "apt" && n > 1 { return .None }
+    if cmd == "ss" || cmd == "netstat" || cmd == "free" || cmd == "uptime" || cmd == "git" ||
+        cmd == "ssh" || cmd == "curl" || cmd == "wget" { return .None }
+    if n == 1 {
+        if image_command(cmd) is .Some(text) { return .Some(Reply { text }) }
+    }
+    .Some(cloud_tool(s, w, arg, input))
+}
+
+priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
+    let cmd = w[0]
+    let n = w.len()
+    let last = w[n-1]
+    if cmd == "ifconfig" && (arg == "eth0" || arg == "lo") {
+        let text = ""
+        let show = false
+        for line in (image_command(cmd) ?? "").lines() {
+            if !line.starts_with(" ") { show = line.starts_with("$arg:") }
+            if show { text.push("$line\n") }
+        }
+        return Reply { text }
+    }
+    if cmd == "numfmt" && arg == "--to=iec" && n == 3 {
+        let size = std.num.parse_u64(last) ?? return error_reply("numfmt: invalid number: '$last'", 2)
+        let scale: u64 = 1
+        let unit = ""
+        for suffix in ["K", "M", "G", "T", "P", "E"] {
+            if size / scale < 1024 { break }
+            scale *= 1024
+            unit = suffix.clone()
+        }
+        let whole = size / scale
+        if scale > 1 && whole < 10 {
+            let decimal = (size % scale) * 10 / scale
+            return Reply { text: "$whole.$decimal$unit\n" }
+        }
+        return Reply { text: "$whole$unit\n" }
+    }
+    if cmd == "tty" {
+        let tty = variable(s, "SSH_TTY")
+        if tty.is_empty() { return Reply { text: "not a tty\n", status: 1 } }
+        if arg == "-s" { return Reply {} }
+        return Reply { text: "$tty\n" }
+    }
+    if cmd == "getent" && n > 1 {
+        if arg != "passwd" && arg != "group" && arg != "hosts" && arg != "services" { return error_reply("Unknown database: $arg", 1) }
+        let data = file_data(s.fs, "/etc/$arg") ?? return error_reply("Unknown database: $arg", 1)
+        if n == 2 { return Reply { text: data } }
+        for line in data.lines() {
+            let fields = line.split(":")
+            if line.starts_with("$last:") || fields.len() > 2 && fields[2] == last { return Reply { text: "$line\n" } }
+        }
+        return Reply { status: 2 }
+    }
+    if cmd == "stat" {
+        if n == 1 { return error_reply("stat: missing operand", 1) }
+        let path = vfs_path(s.fs.cwd, last)
+        let data = file_data(s.fs, path) ?? return error_reply("stat: cannot statx '$last': No such file or directory", 1)
+        if arg == "-c" && n >= 4 {
+            if w[2] == "%s" { return Reply { text: "${data.len()}\n" } }
+            if w[2] == "%n" { return Reply { text: "$last\n" } }
+        }
+        return Reply { text: "  File: $last\n  Size: ${data.len()}\tBlocks: 8\tIO Block: 4096   regular file\nAccess: (0644/-rw-r--r--)  Uid: (    0/    root)   Gid: (    0/    root)\n" }
+    }
+    if cmd == "sysctl" && n > 1 {
+        let path = std.text.join(last.split("."), "/")
+        let value = file_data(s.fs, "/proc/sys/$path") ?? return error_reply("sysctl: cannot stat /proc/sys/$path: No such file or directory", 1)
+        if arg == "-n" { return Reply { text: value } }
+        return Reply { text: "$last = $value" }
+    }
+    if cmd == "ip" {
+        if n == 1 { return error_reply("Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }", 1) }
+        let route = w.contains("route") || w.contains("r")
+        if route { return Reply { text: image_command("cloud ip route") ?? "" } }
+        if w.contains("a") || w.contains("addr") || w.contains("address") || w.contains("link") || w.contains("l") {
+            let text = ""
+            let rows = image_command(if last == "eth0" { "cloud ip addr show eth0" } else { "cloud ip addr" }) ?? ""
+            for line in rows.lines() {
+                if w.contains("-4") && line.contains("inet6") { continue }
+                if (w.contains("link") || w.contains("l")) && (line.contains("inet") || line.contains("valid_lft")) { continue }
+                text.push("$line\n")
+            }
+            return Reply { text }
+        }
+        return error_reply("Object \"$arg\" is unknown, try \"ip help\".", 1)
+    }
+    if (cmd == "swapon" || cmd == "zramctl") && (n == 1 || arg == "--show" || arg == "-s") { return Reply {} }
+    if cmd == "numfmt" && n == 1 { return Reply { text: input.clone() } }
+    if cmd == "apt-mark" && arg == "showmanual" {
+        let text = ""
+        for row in (image_command("cloud dpkg-query -W") ?? "").lines() {
+            text.push("${row.split("\t")[0]}\n")
+        }
+        return Reply { text }
+    }
+    if cmd == "apt-cache" && arg == "policy" && n == 3 {
+        for row in (image_command("cloud dpkg-query -W") ?? "").lines() {
+            let f = row.split("\t")
+            if f.len() == 2 && f[0] == last { return Reply { text: "$last:\n  Installed: ${f[1]}\n  Candidate: ${f[1]}\n" } }
+        }
+        return Reply {}
+    }
+    if cmd == "modinfo" && (last == "virtio_net" || last == "virtio_blk") {
+        return Reply { text: "filename:       /lib/modules/${s.fs.host.release}/kernel/drivers/${last}.ko.xz\nname:           $last\n" }
+    }
+    if arg == "--version" || arg == "-V" {
+        if cmd == "systemd-analyze" || cmd == "loginctl" || cmd == "timedatectl" || cmd == "hostnamectl" || cmd == "journalctl" || cmd == "systemd-detect-virt" {
+            return Reply { text: image_command("systemctl --version") ?? "" }
+        }
+        if cmd == "lsblk" || cmd == "lsns" || cmd == "lsipc" || cmd == "lslogins" || cmd == "findmnt" || cmd == "prlimit" || cmd == "lscpu" || cmd == "swapon" || cmd == "zramctl" || cmd == "mount" {
+            return Reply { text: "$cmd from util-linux 2.41\n" }
+        }
+        if image_command("$cmd --version") is .Some(text) { return Reply { text } }
+    }
+    if cmd == "mount" && arg == "-t" && n == 3 {
+        let text = ""
+        for line in (image_command(cmd) ?? "").lines() {
+            if line.contains(" type $last ") { text.push("$line\n") }
+        }
+        return Reply { text }
+    }
+    if cmd == "findmnt" && (last == "/" || last == "/proc") {
+        let text = ""
+        for line in (image_command(cmd) ?? "").lines() {
+            if line.starts_with("TARGET") || last == "/" && line.starts_with("/ ") || last == "/proc" && line.contains("/proc ") {
+                text.push("$line\n")
+            }
+        }
+        return Reply { text }
+    }
+    if cmd == "systemd-analyze" && arg == "time" || cmd == "loginctl" && arg == "list-sessions" ||
+        cmd == "timedatectl" && arg == "status" || cmd == "blkid" && arg == "/dev/vda1" ||
+        cmd == "dmesg" && (arg == "-T" || arg == "-k") || cmd == "lsblk" && arg == "-l" ||
+        cmd == "lspci" && (arg == "-v" || arg == "-k") || cmd == "df" && arg == "-k" {
+        return Reply { text: image_command(cmd) ?? "" }
+    }
+    if cmd == "systemd-detect-virt" && arg == "-q" { return Reply {} }
+    if cmd == "lsb_release" && n == 1 { return Reply { text: "No LSB modules are available.\n" } }
+    if cmd == "rsync" && n == 1 { return error_reply("rsync  version 3.4.1  protocol version 32\nUsage: rsync [OPTION]... SRC... [DEST]", 1) }
+    if cmd == "psql" && n == 1 { return error_reply("psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: FATAL:  role \"${s.user.name}\" does not exist", 2) }
+    if cmd == "nginx" && n == 1 { return error_reply("nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)", 1) }
+    if arg.starts_with("-") { return error_reply("$cmd: unrecognized option '$arg'", 1) }
+    error_reply("Usage: $cmd [options]", 1)
+}
+
+priv fn cloud_tcp(mut s: Session) {
+    let header = "  sl  local_address rem_address   st tx_queue:rx_queue tr:tm->when retrnsmt   uid  timeout inode\n"
+    let tail = "00000000:00000000 00:00000000 00000000 0 0"
+    let text = header.clone()
+    let i: u64 = 0
+    for endpoint in ["00000000:0016", "00000000:0050", "0100007F:1F40", "0100007F:1538"] {
+        text.push("   $i: $endpoint 00000000:0000 0A $tail ${1200+i}\n")
+        i += 1
+    }
+    let peer = ""
+    for octet in s.peer_text.split(".") {
+        let part = std.text.fmt_hex_u64_upper(std.num.parse_u64(octet) ?? 0, 2)
+        peer = "$part$peer"
+    }
+    let port = std.text.fmt_hex_u64_upper(std.num.parse_u64(s.peer_port) ?? 0, 4)
+    text.push("   4: 140200C0:0016 $peer:$port 01 $tail 1204\n")
+    s.fs.files.push(VFile { path: "/proc/net/tcp", data: text })
+    let zero = "00000000000000000000000000000000"
+    s.fs.files.push(VFile { path: "/proc/net/tcp6", data: "${header}   0: $zero:0016 $zero:0000 0A $tail 1205\n" })
+}
+
+priv fn cloud_journal(w: Vec<str>) -> Reply {
+    let rows = (image_command("journalctl") ?? "").lines()
+    let count = rows.len()
+    let unit = ""
+    let i: u64 = 1
+    while i < w.len() {
+        let a = w[i]
+        i += 1
+        if a == "-b" || a == "--no-pager" || a == "-x" || a == "-e" { continue }
+        if a == "-u" && i < w.len() { unit = w[i].clone(); i += 1; continue }
+        if a == "-n" && i < w.len() {
+            count = std.num.parse_u64(w[i]) ?? return error_reply("Failed to parse lines", 1)
+            i += 1
+        } else if a.starts_with("--lines=") {
+            count = std.num.parse_u64(a[8..]) ?? return error_reply("Failed to parse lines", 1)
+        } else if a.starts_with("-n") {
+            count = std.num.parse_u64(a[2..]) ?? 10
+        } else { return error_reply("journalctl: unrecognized option '$a'", 1) }
+    }
+    let matches: Vec<str> = []
+    for row in rows { if unit.is_empty() || row.contains(" $unit.") { matches.push(row.clone()) } }
+    let text = ""
+    let start = matches.len() - std.num.min(count, matches.len())
+    for j in start..matches.len() { text.push("${matches[j]}\n") }
+    Reply { text }
 }

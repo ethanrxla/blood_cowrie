@@ -1,4 +1,5 @@
 """Compile a synthetic, offline Debian guest in a disposable engine tree."""
+import inventory
 import os
 import sys
 import tomllib
@@ -23,6 +24,9 @@ PACKAGES = {
     "gunicorn": "23.0.0-1", "perl": "5.40.1-6", "nano": "8.4-1",
     "vim": "2:9.1.1230-2", "rsync": "3.4.1+ds1-5", "sudo": "1.9.16p2-3",
 }
+
+
+PACKAGES.update(inventory.VERSIONS)
 
 
 def processes(start):
@@ -127,6 +131,7 @@ Hugepagesize:       2048 kB""",
                            "bios_vendor":"SeaBIOS", "product_serial":"670013429",
                            "board_vendor":"DigitalOcean"}.items():
             data[f"{prefix}/{key}"] = value
+    inventory.hardware(data)
     return data
 
 
@@ -175,8 +180,6 @@ Operating System: Debian GNU/Linux 13 (trixie)
     add("dmidecode -s system-product-name", "Droplet")
     add("dmidecode|dmidecode -t system|dmidecode -t 1", "System Information\n Manufacturer: DigitalOcean\n Product Name: Droplet\n Serial Number: 670013429")
     add("arch", "x86_64")
-    add("which nginx|command -v nginx", "/usr/sbin/nginx")
-    add("which ip|command -v ip", "/usr/sbin/ip")
     add("getconf GNU_LIBC_VERSION", "glibc 2.41")
     add("gcc --version", "gcc (Debian 14.2.0-19) 14.2.0")
     add("python --version|python -V", "Python 3.13.5")
@@ -208,7 +211,6 @@ Virtualization type:                  full""")
     add("ip addr show eth0|ip a show eth0", addr[addr.index("2: eth0"):])
     add("ip route|ip r|ip route show", f"default via 192.0.2.1 dev eth0\n192.0.2.0/24 dev eth0 proto kernel scope link src {IP}")
     add("ifconfig|ifconfig -a", f"eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST> mtu 1500\n        inet {IP} netmask 255.255.255.0 broadcast 192.0.2.255\n        ether 02:00:00:00:00:14\nlo: flags=73<UP,LOOPBACK,RUNNING> mtu 65536\n        inet 127.0.0.1 netmask 255.0.0.0")
-    add("ss -lnt|ss -tulpn|ss -lntp|ss -tuln", "State  Recv-Q Send-Q Local Address:Port Peer Address:Port\n" + "\n".join(f"LISTEN 0      128    {a:<18} 0.0.0.0:*" for a in ("0.0.0.0:22","0.0.0.0:80","127.0.0.1:8000","127.0.0.1:5432")))
     add("dpkg -l|dpkg --list|dpkg-query -l", "||/ Name                                 Version                  Architecture Description\n"+packages)
     add("dpkg-query -W|dpkg-query --show", "\n".join(f"{p}\t{v}" for p,v in PACKAGES.items()))
     add("apt list --installed", "Listing... Done\n"+"\n".join(f"{p}/stable,now {v} amd64 [installed]" for p,v in PACKAGES.items()))
@@ -238,15 +240,55 @@ Virtualization type:                  full""")
     add("nano --version", " GNU nano, version 8.4")
     add("rsync --version", "rsync  version 3.4.1  protocol version 32")
     add("dmesg", f"[    0.000000] Linux version {kernel}\n[    0.000000] DMI: DigitalOcean Droplet\n[    0.000000] Hypervisor detected: KVM\n[    0.432104] virtio_blk virtio0: [vda] 62914560 512-byte logical blocks (32.2 GB/30.0 GiB)\n[    0.441321]  vda: vda1")
-    add("systemctl list-units --type=service", "nginx.service loaded active running nginx\norders.service loaded active running orders\npostgresql@17-main.service loaded active running PostgreSQL Cluster 17-main\nssh.service loaded active running OpenBSD Secure Shell server")
-    for unit in ("nginx", "orders", "postgresql", "ssh"):
+    add("systemctl list-units --type=service", "cron.service loaded active running cron\nnginx.service loaded active running nginx\norders.service loaded active running orders\npostgresql@17-main.service loaded active running PostgreSQL Cluster 17-main\nssh.service loaded active running OpenBSD Secure Shell server")
+    for unit in ("cron", "nginx", "orders", "postgresql", "ssh"):
         add(f"systemctl is-active {unit}|systemctl is-active {unit}.service", "active")
         add(f"systemctl status {unit}|systemctl status {unit}.service", f"● {unit}.service\n     Loaded: loaded (enabled)\n     Active: active (running) since {boot:%a %F %T} UTC")
-    add("lspci", "00:03.0 Ethernet controller: Red Hat, Inc. Virtio network device\n00:04.0 SCSI storage controller: Red Hat, Inc. Virtio block device")
+    add("lspci", "\n".join(f"{slot} {desc}" for slot, _, _, _, desc, _ in inventory.PCI))
+    add("lspci -n", "\n".join(f"{slot} {kind}: {v}:{d}" for slot, kind, v, d, _, _ in inventory.PCI))
+    add("lspci -nn", "\n".join(f"{slot} {desc} [{v}:{d}]" for slot, _, v, d, desc, _ in inventory.PCI))
+    add("journalctl", "\n".join(f"{boot:%b %d %T} {host} systemd[1]: Started {unit}.service."
+                                for unit in ("ssh", "nginx", "postgresql", "orders", "cron")))
+    add("systemd-analyze", "Startup finished in 2.113s (kernel) + 7.007s (userspace) = 9.120s")
+    add("loginctl", "SESSION UID USER SEAT TTY\n      1   0 root -    pts/0")
+    add("timedatectl", "Time zone: Etc/UTC (UTC, +0000)\nSystem clock synchronized: yes\nNTP service: active")
+    add("findmnt", "TARGET SOURCE    FSTYPE OPTIONS\n/      /dev/vda1 ext4   rw,relatime\n└─/proc proc     proc   rw,nosuid,nodev,noexec")
+    add("blkid", '/dev/vda1: UUID="85015118-b76a-49dc-8ceb-ee1b43e971ad" TYPE="ext4"')
+    add("lsns", "        NS TYPE   NPROCS PID USER COMMAND\n4026531836 pid        18   1 root /sbin/init")
+    add("lsipc", "RESOURCE DESCRIPTION LIMIT USED USE%\nMSGMNI   Message queues 32000 0 0.00%")
+    add("lslogins", "UID USER   PROC\n  0 root     10")
+    add("prlimit", "RESOURCE DESCRIPTION SOFT HARD UNITS\nNOFILE   max number of open files 1024 524288 files")
+    add("sysctl -a", f"kernel.hostname = {host}\nkernel.osrelease = {kernel}\nnet.ipv4.ip_forward = 0\nvm.swappiness = 60")
+    add("sudo -V|sudo --version", "Sudo version 1.9.16p2")
+    add("locale -a", "C\nC.utf8\nPOSIX")
+    add("nginx -t", "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful")
+    add("apt --version|apt-cache --version|apt-mark --version", "apt 3.0.3 (amd64)")
+    add("gunicorn --version", "gunicorn (version 23.0.0)")
+    add("ip -V", "ip utility, iproute2-6.15.0")
+    add("ss --version|ss -V", "ss utility, iproute2-6.15.0")
+    add("netstat --version|netstat -V", "net-tools 2.10")
+    add("udevadm --version", "257")
+    add("lsmod --version|modinfo --version", "kmod version 34.2")
+    add("dpkg-query --version", "Debian 'dpkg-query' package management program query tool version 1.22.21 (amd64).")
+    for tool in ("arch", "numfmt", "df", "stat", "tty", "nproc", "uname"):
+        add(tool+" --version", f"{tool} (GNU coreutils) 9.7")
+
     return table
 
 
 def finish(commands, dirs, metadata, links, contents, boot, host, release):
+    inventory.prune(dirs, metadata, links, contents)
+    modules = (line.split() for line in contents["/proc/modules"].splitlines())
+    commands["lsmod"] = "Module                  Size  Used by\n" + "".join(
+        f"{m[0]:<22}{m[1]:>6}  {m[2]}\n" for m in modules)
+    for name, path in inventory.PATHS.items():
+        commands["path "+name] = path
+    for package, programs in inventory.TOOLS.items():
+        for name in programs.split():
+            commands["owner "+inventory.PATHS[name]] = package
+    for key in list(commands):
+        if key.split(" ")[0] == "php":
+            del commands[key]
     # The seed has symlinks for some of our generated regular files.
     for path in contents:
         links.pop(path, None)
@@ -271,8 +313,6 @@ def finish(commands, dirs, metadata, links, contents, boot, host, release):
         commands["cloud "+key if " " in key else key] = text
         if key.endswith((" --version", " --help")):
             commands[key] = text
-    for key in ("listen", "normal", "all"):
-        commands["netstat "+key] = "unix  2      [ ACC ]     STREAM     LISTENING     14023    /run/postgresql/.s.PGSQL.5432\n"
 
 
 def replace(path, anchor, value):
@@ -290,10 +330,8 @@ def stage(root):
     fs = root.parent/"honeyfs"
     data = files(boot, host)
     data["proc/version"] = f"Linux version {release} (debian-kernel@lists.debian.org) {config['shell']['kernel_build_string']}"
-    for tool in "python python3 gcc gunicorn ssh curl wget psql systemd-detect-virt hostnamectl cloud-init cloud-id lscpu lsblk git ss".split():
-        data[f"usr/bin/{tool}"] = ""
-    data["usr/sbin/nginx"] = ""
-    data["usr/sbin/ip"] = ""
+    for path in inventory.PATHS.values():
+        data[path.lstrip("/")] = ""
     for path in (HERE/"bait").rglob("*"):
         if path.is_file() and not path.is_symlink() and not path.name.startswith(".env") and "__pycache__" not in path.parts:
             data[path.relative_to(HERE/"bait").as_posix()] = path.read_text()
@@ -330,22 +368,49 @@ def stage(root):
     }}
     s.login_text = std.time.format_civil(std.time.utc(std.time.Timestamp {{ ns: s.login_ns }}), "%a %b %e %H:%M")
     let seconds = s.fs.host.uptime + s.fs.host.elapsed''')
-    system = root/"src/commands/system.blood"
-    anchor = "    let cmd = w[0]"
-    replace(system, anchor, '''    if cloud_answer(s, std.text.join(w, " ")) is .Some(r) { return .Some(r) }
-'''+anchor)
-    # Include the web stack in netstat alongside the simulated SSH listener.
-    display = root/"src/commands/displays.blood"
-    anchor = '    if !listening || all {'
-    replace(display, anchor, r'''    if listening || all {
-        text.push("tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN\n")
-        text.push("tcp        0      0 127.0.0.1:8000          0.0.0.0:*               LISTEN\n")
-        text.push("tcp        0      0 127.0.0.1:5432          0.0.0.0:*               LISTEN\n")
-    }
-''' + anchor)
+    integrate(root)
     packages = root/"src/commands/packages.blood"
     replace(packages, "_i386.deb", "_amd64.deb")
 
+
+
+def integrate(root):
+    src = root/"src"
+    cmds = src/"commands"
+    replace(src/"shell.blood", '    if cmd == "type" && n == 2', '''    if cmd == "php" { return .None }
+    if cloud_program(s, words, input) is .Some(reply) { return .Some(reply) }
+    if cmd == "type" && n == 2''')
+    replace(cmds/"terminal.blood", '        "php" => w.len() == 1,', '')
+    replace(cmds/"builtins.blood", '        else if name.contains("/") {', r'''        else if image_command("path $name") is .Some(path) { out.push("$path\n") }
+        else if name.contains("/") {''')
+    replace(cmds/"builtins.blood", 'path == "/usr/bin/$leaf"', 'path == "/usr/bin/$leaf" || path == "/usr/sbin/$leaf"')
+    replace(cmds/"displays.blood", '            for family in ["tcp", "tcp6"] {', r'''            if !flags.contains("6") {
+                for endpoint in ["0.0.0.0:80", "127.0.0.1:8000", "127.0.0.1:5432"] {
+                    if ss { text.push("tcp   LISTEN 0      128    $endpoint       0.0.0.0:*\n") }
+                    else { text.push("tcp        0      0 $endpoint            0.0.0.0:*               LISTEN\n") }
+                }
+            }
+            for family in ["tcp", "tcp6"] {''')
+    replace(cmds/"host.blood", '    let h = fs.host', '''    let h = fs.host
+    let seconds = h.uptime + h.elapsed
+    let idle = seconds - std.num.min(seconds, 1315)
+    if path == "/proc/stat" {
+        let cpu = "91921 0 38103 ${idle}00 920 0 556 0 0 0"
+        let text = "cpu  $cpu\\ncpu0 $cpu\\n"
+        for line in (image_content(path) ?? "").lines() {
+            if !line.starts_with("cpu") { text.push("$line\\n") }
+        }
+        return .Some(text)
+    }''')
+    replace(cmds/"host.blood", '${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00', '$seconds.00 $idle.00')
+    # The simulated NIC always has the profile address, even behind a local relay.
+    replace(src/"main.blood", 's.local_text = policy.local_address.clone()', f's.local_text = "{IP}"')
+    replace(src/"config/local.blood", '    site: SiteSettings', '    public_keys: str = ""\n    site: SiteSettings')
+    replace(src/"main.blood", '            policy.session = id.clone()', '''            policy.public_keys = std.sys.Env.var("COWRIE_PUBLIC_KEYS") ?? ""
+            policy.session = id.clone()''')
+    replace(src/"main.blood", '    s.peer_port = "${policy.peer_port}"', '''    s.peer_port = "${policy.peer_port}"
+    cloud_keys(mut s, policy.public_keys)
+    cloud_tcp(mut s)''')
 
 if __name__ == "__main__":
     stage(Path(sys.argv[1]))

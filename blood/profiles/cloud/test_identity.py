@@ -1,5 +1,6 @@
 """Exercise the compiled worker using synthetic bridge frames, without sockets."""
 import json
+from test_programs import programs, devices
 import os
 from pathlib import Path
 import re
@@ -19,8 +20,8 @@ assert config["llm"]["backend"] == "disabled"
 assert not any(config[k]["enabled"] for k in ("ssh", "telnet", "discord"))
 assert config["ssh"]["ssh_version"] == "SSH-2.0-OpenSSH_10.0p1 Debian-7+deb13u4"
 kernel = "6.12.48+deb13-amd64"
-env = dict(os.environ, COWRIE_BRIDGE_ID="12345", COWRIE_SHELL_USER="root",
-           COWRIE_PEER="198.51.100.27", COWRIE_LOCAL_IP="192.0.2.20",
+env = dict(os.environ, COWRIE_SHELL_MODE="shell", COWRIE_PTY="1", COWRIE_BRIDGE_ID="12345", COWRIE_SHELL_USER="root",
+           COWRIE_PEER="198.51.100.27", COWRIE_LOCAL_IP="127.0.0.1",
            COWRIE_PEER_PORT="49380", COWRIE_LOCAL_PORT="2322")
 
 
@@ -88,6 +89,11 @@ def check(proc):
     run("cat /var/log/auth.log", "web-01")
     run("cat /var/log/nginx/access.log", "GET /")
     print("Cloud identity checks passed")
+    devices(lambda cmd: exchange(proc, cmd), run)
+    programs(lambda cmd: exchange(proc, cmd), run)
+    if "--compare-debian" in sys.argv:
+        from compare_debian import compare
+        compare(lambda cmd: exchange(proc, cmd))
 
 
 with tempfile.TemporaryDirectory() as tmp:

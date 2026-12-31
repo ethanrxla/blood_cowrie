@@ -10,7 +10,7 @@ trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/blood"
 cp -r "$root"/{tools,src,package.blood,package.lock} "$stage/blood/"
 ln -s "$root/../src" "$stage/src"
-cp "$here/cloud.py" "$stage/blood/tools/"
+cp "$here/cloud.py" "$here/inventory.py" "$stage/blood/tools/"
 python3 "$here/cloud.py" "$stage/blood"
 cd "$stage/blood"
 unset BLOOD_DB
@@ -19,5 +19,6 @@ if [[ -n ${BLOOD_SOURCE:-} ]]; then args+=(--blood-source "$BLOOD_SOURCE"); fi
 python3 tools/build.py --entry cowrie.main "${args[@]}" --honeyfs "$stage/honeyfs" -o "$out/sensor"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$stage/target"}
 cp -r "$root/transport-rs" "$stage/bridge"
+python3 "$here/bridge.py" "$stage/bridge/src/main.rs"
 cargo build --release --locked --manifest-path "$stage/bridge/Cargo.toml"
 cp "$CARGO_TARGET_DIR/release/cowrie-bridge" "$here/site.toml" "$out/"
