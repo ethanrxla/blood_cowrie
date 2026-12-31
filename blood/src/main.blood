@@ -40,7 +40,8 @@ priv fn shell_prompt(s: Session) -> str {
     text
 }
 
-priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) {
+priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) needs { std.sys.Clock } {
+    start_processes(mut s, std.time.wall_ns().to_u64())
     site_init(mut s)
     s.interactive = s.terminal
     s.transfer_lists = !policy.quarantine_dir.is_empty()
@@ -256,7 +257,7 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfer
         begin_shell(mut s, policy.username, policy)
         let ready = std.json.encode(shell_prompt(s))
         std.sys.Stdio.write_out("$ready\n") ?? return 1
-    } else { site_init(mut s) }
+    } else { start_processes(mut s, std.time.wall_ns().to_u64()); site_init(mut s) }
     let buf = std.bytes.Bytes.with_capacity(8192)
     let line: Vec<u8> = []
     let overflow = false

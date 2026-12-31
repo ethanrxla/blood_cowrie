@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
+// Production entry points supply a fresh timestamp. Fixtures may supply a fixed seed.
+priv fn start_processes(mut s: Session, seed: u64) {
+    s.shell_pid = 3000 + seed % 29000
+    s.next_pid = s.shell_pid + 1
+}
+
+test "session process IDs share a deterministic starting point" {
+    let s = Session {}
+    start_processes(mut s, 42)
+    let assert .Some(r) = dispatch(mut s, r"echo $$ $PPID; echo $$")
+    assert r.text == "3042 3041\n3042\n"
+    assert s.next_pid > 3042
+}
+
 priv fn set_clock(mut s: Session, ns: i64) {
     if s.login_ns == 0 { s.login_ns = ns }
     if ns >= s.login_ns && s.login_ns >= 0 {
