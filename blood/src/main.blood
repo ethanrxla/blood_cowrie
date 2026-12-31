@@ -53,6 +53,12 @@ priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) needs { std
     if !policy.kernel.is_empty() { s.fs.host.release = policy.kernel.clone() }
     if !policy.kernel_build.is_empty() { s.fs.host.build = policy.kernel_build.clone() }
     s.peer_port = "${policy.peer_port}"
+    if policy.protocol == "ssh" {
+        // Only the simulated service port belongs in the guest environment.
+        s.vars.push(VFile { path: "SSH_CLIENT", data: "${s.peer_text} ${s.peer_port} 22" })
+        s.vars.push(VFile { path: "SSH_CONNECTION", data: "${s.peer_text} ${s.peer_port} ${s.local_text} 22" })
+        if policy.ssh_pty { s.vars.push(VFile { path: "SSH_TTY", data: "/dev/pts/0" }) }
+    }
     if lookup_user(s, login) is .Some(user) { s.user = user.clone() }
     else if !login.is_empty() && !login.contains("/") && login != "." && login != ".." {
         s.user = Identity { name: login.clone(), home: "/home/$login" }
@@ -329,6 +335,7 @@ pub fn main() -> u8 {
             policy.protocol = "ssh"
             policy.username = std.sys.Env.var("COWRIE_SHELL_USER") ?? "guest"
             policy.command = std.sys.Env.var("COWRIE_SHELL_MODE") ?? ""
+            policy.ssh_pty = (std.sys.Env.var("COWRIE_PTY") ?? if policy.command == "shell" { "1" } else { "0" }) == "1"
             if args.len() == 1 && args[0] == "--frames" { policy.tty_dir = "" }
             let peer = std.sys.Env.var("COWRIE_PEER") ?? return 2
             let address = std.sys.SocketAddr.parse_ip(peer, 0) ?? return 2

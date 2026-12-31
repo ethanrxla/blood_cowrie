@@ -96,12 +96,13 @@ struct Engine {
 }
 impl Engine {
     fn spawn(&self, mode: &str) -> Result<Child> {
-        self.spawn_for(mode, "", "")
+        self.spawn_for(mode, "", "", false)
     }
-    fn spawn_for(&self, mode: &str, user: &str, kind: &str) -> Result<Child> {
+    fn spawn_for(&self, mode: &str, user: &str, kind: &str, pty: bool) -> Result<Child> {
         Ok(Command::new(&self.exe)
             .env("COWRIE_SHELL_USER", user)
             .env("COWRIE_SHELL_MODE", kind)
+            .env("COWRIE_PTY", if pty { "1" } else { "0" })
             .env("COWRIE_PEER", self.peer.ip().to_string())
             .env("COWRIE_LOCAL_IP", self.local.ip().to_string())
             .env("COWRIE_PEER_PORT", self.peer.port().to_string())
@@ -334,12 +335,14 @@ impl Bridge {
             return Ok(false);
         }
         self.stream.take();
-        if kind == "exec" && self.idle_exec.is_some() {
+        if kind == "exec" && !self.pty && self.idle_exec.is_some() {
             self.worker = self.idle_exec.take();
             s.channel_success(id)?;
             return Ok(true);
         }
-        let mut child = self.engine.spawn_for("--frames", &self.user, kind)?;
+        let mut child = self
+            .engine
+            .spawn_for("--frames", &self.user, kind, self.pty)?;
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let ready = lines.next_line().await?.ok_or("missing shell prompt")?;
         self.prompt = serde_json::from_str(&ready)?;
@@ -402,7 +405,7 @@ impl Bridge {
                     self.prompt = frame["prompt"].as_str().ok_or("missing prompt")?.to_owned();
                     // Reuse the process only within this authenticated connection.
                     // Blood constructs a fresh Session for each exec request.
-                    if exec && frame["stop"] == false && frame["reusable"] == true {
+                    if exec && !self.pty && frame["stop"] == false && frame["reusable"] == true {
                         self.idle_exec = self.worker.take();
                     }
                     if exec || frame["stop"] == true {
