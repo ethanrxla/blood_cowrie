@@ -275,6 +275,11 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
         event.message = event_message(event)
         let encoded = std.json.encode(event)
         if policy.omit_empty { encoded = without_empty(encoded, eventid) }
+        else if !policy.xynprize {
+            // Keep the original fixed schema for existing log consumers.
+            for key in ["tool","outcome","filename"] { encoded = std.text.replace(encoded, ",\"$key\":\"\"", "") }
+            encoded = std.text.replace(encoded, ",\"args\":[]", "")
+        }
         if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
             std.sys.Stdio.eprintln("JSON log append failed")
             if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }

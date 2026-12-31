@@ -62,6 +62,17 @@ priv fn relay_exchange(request: str) -> Option<str>
     .None
 }
 
+// JSON escaping may expand a full history past the agent's one-line limit.
+// Keep the newest turns that fit, without discarding the session's history.
+priv fn relay_line(mut request: RelayRequest) -> str {
+    let encoded = std.json.encode(request)
+    while encoded.len() >= 65536 && !request.history.is_empty() {
+        request.history = request.history.slice(1, request.history.len())
+        encoded = std.json.encode(request)
+    }
+    "$encoded\n"
+}
+
 priv fn relay_answer(mut s: Session, session: str, line: str) -> Option<Reply>
     needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     if !plain_line(line) || s.lookup_failures.len() != 1 { return .None }
@@ -76,8 +87,7 @@ priv fn relay_answer(mut s: Session, session: str, line: str) -> Option<Reply>
     let command = relay_prefix(line, 1024)
     let request = RelayRequest { session_id: session.clone(), username: relay_prefix(s.user.name, 32),
         cwd: relay_prefix(s.fs.cwd, 256), command: command.clone(), history: s.relay_history.clone() }
-    let encoded = std.json.encode(request)
-    let text = relay_exchange("$encoded\n") ?? return .None
+    let text = relay_exchange(relay_line(mut request)) ?? return .None
     let trimmed = std.text.trim(text)
     if trimmed == "bash: $head: command not found" || trimmed == "-bash: $head: command not found" ||
         trimmed == "sh: $head: command not found" || trimmed == "-sh: $head: command not found" { return .None }
@@ -85,6 +95,16 @@ priv fn relay_answer(mut s: Session, session: str, line: str) -> Option<Reply>
     s.relay_history.push(RelayTurn { command, output: relay_prefix(text, 2048) })
     if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
     .Some(Reply { text })
+}
+
+test "relay history fits after JSON escaping" {
+    let request = RelayRequest { session_id: "test", username: "root", cwd: "/", command: "example", history: [] }
+    let quoted = ""
+    for _ in 0..1024 { quoted.push("\"") }
+    for _ in 0..12 { request.history.push(RelayTurn { command: quoted.clone(), output: "$quoted$quoted" }) }
+    assert std.json.encode(request).len() > 65536
+    assert relay_line(mut request).len() <= 65536
+    assert !request.history.is_empty()
 }
 
 test "relay responses require a successful source and complete text" {

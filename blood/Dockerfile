@@ -24,7 +24,7 @@ COPY blood/tools/ tools/
 COPY blood/src/ src/
 RUN BLOOD_CPU=generic python3 tools/build.py --entry cowrie.main -o /image/bin/cowrie \
     && strip /image/bin/cowrie
-RUN set -e; for lib in $(ldd /image/bin/* | awk '/=> \//{print $3} /^[[:space:]]*\//{print $1}'); do \
+RUN set -e; for lib in $(ldd /image/bin/* | awk '/=> \//{print $3} $1 ~ /^\// && NF > 1 {print $1}'); do \
         cp -L --parents "$lib" /image; done; \
     install -d -o 10001 -g 10001 -m 0700 /image/log /image/state
 

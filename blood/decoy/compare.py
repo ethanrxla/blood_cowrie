@@ -27,9 +27,22 @@ def memory(cid):
     return docker("stats", "--no-stream", "--format", "{{.MemUsage}}", cid)
 
 
+def wait_listener(probe):
+    # Observe LISTEN in the shared namespace without creating a session.
+    subprocess.run([*probe, "ready"], check=True, timeout=75)
+
+
 def start(stack, image, mounts):
     cid = docker("run", "-d", "--network=none", *LIMITS, *mounts, image)
     stack.callback(docker, "rm", "-fv", cid)
+    info = json.loads(docker("inspect", cid))[0]
+    limits = info["HostConfig"]
+    assert limits["NetworkMode"] == "none" and limits["ReadonlyRootfs"]
+    assert limits["Memory"] == limits["MemorySwap"] == 256 * 1024 * 1024
+    assert limits["NanoCpus"] == 500000000 and limits["CapDrop"] == ["ALL"]
+    assert info["Config"]["User"].split(":")[0] not in ("", "0", "root")
+    if image != STOCK:
+        assert {m["Destination"] for m in info["Mounts"] if m["RW"]} == {"/log", "/state"}
     return cid
 
 
@@ -45,6 +58,11 @@ def run(options, stock):
             "[honeypot]\nhostname = node-lab\nttylog = false\n"
             "[ssh]\nenabled = true\nlisten_endpoints = tcp:2322:interface=127.0.0.1\n"
             "[telnet]\nenabled = false\n[output_jsonlog]\nenabled = true\n")
+        # TemporaryDirectory is 0700 on Linux. Only the synthetic fixtures
+        # are shared with the containers' unprivileged users.
+        config.chmod(0o755)
+        for fixture in config.iterdir():
+            fixture.chmod(0o644)
         if stock:
             mounts = []
             for file in ("cowrie.cfg", "userdb.txt"):
@@ -63,15 +81,21 @@ def run(options, stock):
                  "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
                  *relay_args, options.client]
         try:
+            wait_listener(probe)
             time.sleep(5)
             print("stock" if stock else "blood", "idle", memory(cid), flush=True)
             with subprocess.Popen([*probe, "bench"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True) as p:
                 for count in (1, 20):
-                    result = json.loads(p.stdout.readline())
+                    line = p.stdout.readline()
+                    if not line:
+                        raise RuntimeError(f"client stopped before {count}-session sample")
+                    result = json.loads(line)
                     assert result["sessions"] == count
                     print(result, memory(cid), flush=True)
-                p.communicate("\n", timeout=30)
+                    p.stdin.write("\n")
+                    p.stdin.flush()
+                p.communicate(timeout=30)
                 assert p.returncode == 0
             if stock:
                 return
@@ -81,7 +105,7 @@ def run(options, stock):
             time.sleep(2)
             key = subprocess.check_output([*probe, "key"], timeout=40)
             docker("restart", cid)
-            time.sleep(3)
+            wait_listener(probe)
             assert key == subprocess.check_output([*probe, "key"], timeout=40)
             time.sleep(1)
             log = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "cowrie.json"

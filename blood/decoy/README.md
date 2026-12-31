@@ -62,13 +62,21 @@ docker build --platform linux/amd64 -f blood/decoy/Dockerfile.client --iidfile b
 python3 blood/decoy/compare.py "$(cat blood/build/image.id)" "$(cat blood/build/client.id)" /path/to/xynprize/agent/xynprize_agent
 ```
 
-The client times 40 sequential interactive `whoami` round trips after one
-warmup at each load, rotating across open sessions. The controller samples
-Docker stats at idle and while one and twenty authenticated shells remain
-open. Client CPU and memory are outside the decoy cgroup. It also checks login
-rules, host key persistence, session isolation, real relay framing with a
-fixture provider, local fallback, a loopback download trap, SFTP and every
-record through the agent normalizer.
+The controller waits for the SSH listener, then waits five seconds before
+sampling idle memory with Docker stats. The client times 40 sequential
+interactive `whoami` round trips after one warmup, first in one shell and
+then rotating among 20 shells. It holds each group open for the memory
+sample. Client CPU and memory are outside the decoy cgroup.
+
+The Blood run also checks login rules, host key persistence, private mounts,
+session isolation, the agent relay with a fixture provider, local fallback
+and a loopback download trap. It verifies a small SFTP upload and rejects
+the first write above 10 MiB. Every line must pass the agent normalizer.
+
+For the existing regressions, run `tests/check_review.py` with the bridge
+and full worker from the image. Run the SSH and Telnet model fixtures in
+[the transport lab](../docs/ssh-in-blood.md) with the compact worker. They
+use a synthetic command absent from the full filesystem.
 
 Blood 0.0.26 has a separate arm64 Linux archive. The pinned archive and
 compiled runtime here are x86-64. An arm64 build needs its own verified
