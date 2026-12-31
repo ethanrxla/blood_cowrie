@@ -4,6 +4,7 @@ namespace cowrie
 // Production entry points supply a fresh timestamp. Fixtures may supply a fixed seed.
 priv fn start_processes(mut s: Session, seed: u64) {
     s.shell_pid = 3000 + seed % 29000
+    s.fs.caller.pid = s.shell_pid - 1
     s.next_pid = s.shell_pid + 1
 }
 
@@ -101,12 +102,12 @@ priv fn process_list(s: Session, w: Vec<str>) -> Reply {
         }
     }
     let shell = s.shell_pid
-    let pids = [shell - 1, shell, s.next_pid]
-    let parents = [1u64, shell - 1, shell]
-    let names = ["sshd", "bash", "ps"]
-    let args = ["sshd: ${s.user.name}@pts/0", "-bash", std.text.join(w, " ")]
+    let pids = [s.fs.caller.pid, shell, s.next_pid]
+    let parents = [s.fs.caller.parent, s.fs.caller.pid, shell]
+    let names = [s.fs.caller.comm.clone(), s.fs.shell.comm.clone(), "ps"]
+    let args = [if s.fs.caller.comm == "sshd" { "sshd: ${s.user.name}@pts/0" } else { s.fs.caller.args.clone() }, s.fs.shell.args.clone(), std.text.join(w, " ")]
     let start = if all { 0u64 } else { 1u64 }
-    let users = ["root", s.user.name.clone(), s.user.name.clone()]
+    let users = [if s.fs.caller.comm == "sshd" { "root" } else { s.user.name.clone() }, s.user.name.clone(), s.user.name.clone()]
     for i in start..3 {
         let tty = if i == 0 { "?" } else { "pts/0" }
         if full || user {

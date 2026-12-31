@@ -272,7 +272,7 @@ priv fn variable(s: Session, key: str) -> str {
         "#" => "${s.positional.len()}",
         "@" | "*" => std.text.join(s.positional, " "),
         "$$" => "${s.shell_pid}",
-        "PPID" => "${s.shell_pid - 1}",
+        "PPID" => "${s.fs.caller.pid}",
         "?" => "${s.status}",
         "HOME" => s.user.home.clone(),
         "USER" | "LOGNAME" => s.user.name.clone(),
@@ -480,9 +480,9 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
-            session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
+            session.fs.process = ProcessView { comm: if session.dash { "sh" } else { "bash" }, pid: session.shell_pid, parent: session.fs.caller.pid, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             session.fs.shell = session.fs.process.clone()
-            session.fs.shell.args = "-bash"
+            session.fs.shell.args = if session.dash { "sh" } else { "-bash" }
             let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {

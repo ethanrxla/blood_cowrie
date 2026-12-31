@@ -52,11 +52,11 @@ priv fn top_tasks(s: Session, w: Vec<str>, mut t: TopView) {
         top_row(mut t, "1", "root", "S", TopLabel { name: "init", args: "init [2]" }, "      1 root      20   0    2100    688    516 S   0.0   0.1   0:07.00 ")
         top_row(mut t, "2", "root", "S", TopLabel { name: "kthreadd", args: "[kthreadd]" }, "      2 root       0 -20       0      0      0 S   0.0   0.0   0:00.00 ")
     }
-    let pids = [s.shell_pid - 1, s.shell_pid, s.next_pid]
-    let names = ["sshd", "bash", "top"]
-    let args = ["sshd: ${s.user.name}@pts/0", "-bash", std.text.join(w, " ")]
+    let pids = [s.fs.caller.pid, s.shell_pid, s.next_pid]
+    let names = [s.fs.caller.comm.clone(), s.fs.shell.comm.clone(), "top"]
+    let args = [if s.fs.caller.comm == "sshd" { "sshd: ${s.user.name}@pts/0" } else { s.fs.caller.args.clone() }, s.fs.shell.args.clone(), std.text.join(w, " ")]
     let mem = ["  14904   8960   6720", "   8168   4864   3648", "  11600   5248   3936"]
-    let users = ["root", s.user.name.clone(), s.user.name.clone()]
+    let users = [if s.fs.caller.comm == "sshd" { "root" } else { s.user.name.clone() }, s.user.name.clone(), s.user.name.clone()]
     for i in 0..3 {
         let user = users[i]
         let state = if i == 2 { "R" } else { "S" }
