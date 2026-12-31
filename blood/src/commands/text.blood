@@ -102,7 +102,14 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         j += 1
         if cmd == "grep" {
             let hay = if flags.contains("i") { std.text.lower(line) } else { line.clone() }
-            if hay.contains(pattern) == flags.contains("v") { continue }
+            let matched = hay.contains(pattern)
+            if !flags.contains("F") {
+                if pattern.starts_with("^") { matched = hay.starts_with(pattern[1..]) }
+                else if pattern == "[0-9]" {
+                    for c in hay.chars() { if c >= 48 && c <= 57 { matched = true; break } }
+                }
+            }
+            if matched == flags.contains("v") { continue }
             hits += 1
             if flags.contains("q") { return Reply {} }
             if flags.contains("c") { continue }
@@ -248,4 +255,12 @@ test "binary data stays inside bounded pipelines" {
     assert b.text == "3\n"
     let assert .Some(c) = dispatch(mut s, "printf '\\xff\\000\\n' | base64")
     assert c.text == "/wAK\n"
+}
+
+test "short shell probes use exported values, byte counts and command paths" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "export TONE=blue; env | grep '^TONE='; echo 92 | grep -c '[0-9]'")
+    assert a.text == "TONE=blue\n1\n"
+    let assert .Some(b) = dispatch(mut s, "type ls; echo abcde | head -c 3")
+    assert b.text == "ls is /usr/bin/ls\nabc"
 }

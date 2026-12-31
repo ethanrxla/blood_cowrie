@@ -16,6 +16,10 @@ with tempfile.TemporaryDirectory() as tmp:
         "root/.aws/config": "[default]\n",
         "var/www/html/config.php": "<?php\n",
     }
+    devices = ("lspci", "lsusb", "lshw", "dmidecode", "dmesg")
+    seed["proc/cpuinfo"] = "model name : Fixture CPU\n"
+    seed["sys/class/dmi/id/product_name"] = "Fixture system\n"
+    seed.update({f"hardware/{name}": f"Fixture {name}\n" for name in devices})
     for name, text in seed.items():
         path = root / "fs" / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -35,4 +39,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert row.replace("|", r"\t") in image, row
     assert "/home/guest" not in image and r"guest	" not in image
 
-print("Added files keep their details")
+    for name in devices:
+        assert f'"{name}" => .Some("Fixture {name}\\n")' in image, name
+    assert "Fixture CPU" in image and "Fixture system" in image
+    assert '"/hardware' not in image and "GeForce" not in image
+
+    # A partial profile must not fall back to the seed desktop's PCI inventory.
+    (root / "fs/hardware/lspci").unlink()
+    subprocess.run([sys.executable, TOOL, "--full", "--honeyfs", root / "fs", "--output", out], check=True)
+    image = out.read_text(encoding="utf-8")
+    assert '"lspci" => .Some(' not in image and "GeForce" not in image
+
+print("Added files keep their details and hardware comes from the profile")

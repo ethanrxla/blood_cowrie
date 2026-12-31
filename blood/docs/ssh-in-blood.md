@@ -87,6 +87,14 @@ unsupported. Unknown fields in some sections are ignored.
   1024 peers. Both listeners log the visitor's real address. Blood exposes the
   peer address but not its port, so Telnet reports source port zero. When Telnet
   listens on 0.0.0.0 its events carry 0.0.0.0 as dst_ip.
+  For a public decoy set auth_class = "AuthRandom", auth_class_parameters = "3,6,0"
+  and auth_state to a persistent, private writable file under [honeypot].
+  The range counts the successful pair too. This gives two to five
+  distinct failures before acceptance. Zero disables shared acceptance across
+  addresses. Repeated failed pairs do not advance the count. Protect the event
+  log separately because it includes the submitted usernames and passwords.
+  Run python3 tests/check_random_ssh.py BRIDGE WORKER from blood/ on Linux to
+  check the policy on disposable loopback listeners.
 * honeypot.quarantine_dir must be an existing private, non-executable storage
   directory. Empty disables uploads. download_limit_size allows up to 10 MiB
   per file. download_idle_timeout is a transfer deadline in seconds. SFTP

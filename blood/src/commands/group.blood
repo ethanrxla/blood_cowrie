@@ -57,7 +57,7 @@ priv fn group_run(mut s: Session, g: Compound, input: str, depth: u64) -> Reply 
         s.nesting += 1
         let previous = s.shared.clone()
         if s.piped { s.shared = .Some(input.clone()) }
-        let r = run_input(mut s, stages, depth+1, "") ?? error_reply("command not found", 127)
+        let r = run_input(mut s, stages, depth+1, "") ?? missing_command(s, first_word(g.body))
         s.shared = move previous
         s.nesting -= 1
         return r
@@ -65,7 +65,7 @@ priv fn group_run(mut s: Session, g: Compound, input: str, depth: u64) -> Reply 
     let child = s.clone()
     child.parents.clear()
     child.nesting += 1
-    let r = run_input(mut child, stages, depth+1, input) ?? error_reply("command not found", 127)
+    let r = run_input(mut child, stages, depth+1, input) ?? missing_command(child, first_word(g.body))
     child.fs.cwd = s.fs.cwd.clone()
     child.fs.previous = s.fs.previous.clone()
     s.fs = child.fs.clone()

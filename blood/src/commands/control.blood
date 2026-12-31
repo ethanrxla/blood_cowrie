@@ -20,7 +20,7 @@ priv fn clause(stages: Vec<Stage>, start: u64, end: u64) -> Vec<Stage> {
 
 priv fn block_part(mut s: Session, stages: Vec<Stage>, depth: u64, mut result: Reply) -> bool {
     if stages.is_empty() { return true }
-    let r = run_stages(mut s, stages, depth+1) ?? error_reply("${stages[0].words[0]}: command not found", 127)
+    let r = run_stages(mut s, stages, depth+1) ?? missing_command(s, stages[0].words[0])
     s.pending = .None
     if result.text.len() + r.text.len() > OUTPUT_LIMIT {
         result = error_reply("output limit", 1)
@@ -109,6 +109,10 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
                     let item = expanded(head.words[i], values) ?? return error_reply("expansion limit", 2)
                     if head.globs.contains(i) {
                         if !expand_glob(s.fs, item, mut entries) { return error_reply("expansion limit", 2) }
+                    } else if head.words[i].contains("\x02") || head.words[i].contains("\x01") {
+                        if !split_expansion(head.words[i], values, head.substitutions, s.positional, mut entries) {
+                            return error_reply("expansion limit", 2)
+                        }
                     } else { entries.push(item.clone()) }
                 }
             }
