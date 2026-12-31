@@ -66,9 +66,25 @@ priv fn error_reply(msg: str, status: u8) -> Reply {
 }
 
 priv fn missing_command(s: Session, name: str) -> Reply {
+    if name.contains("/") {
+        let dir = is_dir(s.fs, vfs_path(s.fs.cwd, name))
+        if s.dash {
+            if dir { return error_reply("${s.argv0}: 1: $name: Permission denied", 126) }
+            return error_reply("${s.argv0}: 1: $name: not found", 127)
+        }
+        let label = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
+        if dir { return error_reply("$label: $name: Is a directory", 126) }
+        return error_reply("$label: $name: No such file or directory", 127)
+    }
     if s.dash { return error_reply("${s.argv0}: 1: $name: not found", 127) }
     let prefix = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
     error_reply("$prefix: $name: command not found", 127)
+}
+
+test "paths distinguish missing files and directories" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"./absent; echo $?; /etc; echo $?")
+    assert r.text == "bash: line 1: ./absent: No such file or directory\n127\nbash: line 1: /etc: Is a directory\n126\n"
 }
 
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
@@ -489,7 +505,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                     if session.lookup_failures.len() < 64 {
                         session.lookup_failures.push(std.text.join(words, " "))
                     }
-                    if depth == 0 && session.nesting == 0 && !session.capture && stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
+                    if !words[0].contains("/") && depth == 0 && session.nesting == 0 && !session.capture && stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
                     missing_command(session, words[0])
                 },
             } }
