@@ -66,7 +66,7 @@ priv fn scoped_command(mut s: Session, w: Vec<str>, input: str, start: u64) -> R
     let assigned = assign_vars(mut s, w.slice(first, i), 0)
     if assigned.status != 0 { s.vars = move original; return assigned }
     let r = if i == w.len() { environment(s, ["env"]) }
-        else { builtin(mut s, w.slice(i, w.len()), input) ?? error_reply("${w[i]}: command not found", 127) }
+        else { builtin(mut s, w.slice(i, w.len()), input) ?? missing_command(s, w[i]) }
     s.vars = move original
     r
 }

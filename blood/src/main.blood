@@ -160,7 +160,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         if site_sync(policy.site, line, s) is .Some(answer) { result = .Some(Reply { text: answer.clone() }) }
         else {
             tier = "FALLBACK"
-            result = .Some(error_reply("command not found", 127))
+            result = .Some(missing_command(s, first_word(line)))
         }
     } else if command && !config.model.is_empty() && plain_line(line) && site_model(first_word(line)) {
         // Left to the model below.
@@ -222,10 +222,9 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         if !emit(mut out, safe_text(reply.text)) { return false }
     } else if config.model.is_empty() || !program_installed(s.fs, line) {
         tier = "FALLBACK"
-        s.status = 127
-        let words = std.text.trim(line).split(" ")
-        let head = if words.is_empty() { "" } else { safe_text(words[0]) }
-        if !emit(mut out, "bash: $head: command not found\n") { return false }
+        let failure = missing_command(s, first_word(line))
+        s.status = failure.status
+        if !emit(mut out, safe_text(failure.text)) { return false }
     } else {
         tier = "EDGE_INFER"
         out.source = "ollama"

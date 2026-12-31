@@ -42,7 +42,7 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     for row in rows {
         if child.budget == 0 { return error_reply("bash: command limit", 2) }
         child.budget -= 1
-        let reply = execute(mut child, row, 0) ?? error_reply("command not found", 127)
+        let reply = execute(mut child, row, 0) ?? missing_command(child, first_word(row))
         if out.len() + reply.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
         out.push(reply.text)
         code = reply.status

@@ -65,6 +65,12 @@ priv fn error_reply(msg: str, status: u8) -> Reply {
     Reply { text: "$msg\n", status }
 }
 
+priv fn missing_command(s: Session, name: str) -> Reply {
+    if s.dash { return error_reply("${s.argv0}: 1: $name: not found", 127) }
+    let prefix = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
+    error_reply("$prefix: $name: command not found", 127)
+}
+
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     if s.budget == 0 { return .Some(error_reply("bash: command limit", 2)) }
     s.budget -= 1
@@ -377,7 +383,7 @@ priv fn resume_list(mut s: Session, result: Reply) -> Reply {
     s.join_op = ""
     s.status = result.status
     if result.stop || tail.is_empty() { return result.clone() }
-    let next = run_list(mut s, tail, 0, "", run) ?? error_reply("${tail[0].words[0]}: command not found", 127)
+    let next = run_list(mut s, tail, 0, "", run) ?? missing_command(s, tail[0].words[0])
     if result.text.len() + next.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
     let text = result.text.clone()
     text.push(next.text)
@@ -416,7 +422,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                     let child = session.clone()
                     child.capture = true
                     let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
-                        return .Some(error_reply("command not found", 127))
+                        return .Some(missing_command(child, first_word(token[a..token.len()-1])))
                     }
                     session.budget = child.budget
                     session.fs.ended = child.fs.ended.clone()
@@ -483,8 +489,8 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                     if session.lookup_failures.len() < 64 {
                         session.lookup_failures.push(std.text.join(words, " "))
                     }
-                    if stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
-                    error_reply("${words[0]}: command not found", 127)
+                    if depth == 0 && session.nesting == 0 && !session.capture && stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
+                    missing_command(session, words[0])
                 },
             } }
             session.piped = false
@@ -561,7 +567,7 @@ test "local dispatch has no network, process or filesystem capabilities" {
     assert r.text == "ok\n2\n" && r.status == 0
     assert dispatch(mut s, "unknown").is_none()
     let assert .Some(b) = dispatch(mut s, "echo before; unknown; echo after")
-    assert b.text == "before\nunknown: command not found\nafter\n"
+    assert b.text == "before\nbash: line 1: unknown: command not found\nafter\n"
     let assert .Some(e) = dispatch(mut s, "exit; echo after")
     assert e.stop && e.text.is_empty()
 }

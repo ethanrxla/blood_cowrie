@@ -22,8 +22,9 @@ priv fn worker_line(mut s: Session, config: Config, line: str, invalid: bool) ->
         stop = reply.stop
         if !emit(mut out, safe_text(reply.text)) { return false }
     } else if config.model.is_empty() {
-        s.status = 127
-        if !emit(mut out, "command not found\n") { return false }
+        let failure = missing_command(s, first_word(line))
+        s.status = failure.status
+        if !emit(mut out, safe_text(failure.text)) { return false }
     } else {
         out.source = "ollama"
         let complete = generate(config, s, line, mut out)
