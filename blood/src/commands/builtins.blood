@@ -71,8 +71,8 @@ priv fn environment(s: Session, w: Vec<str>) -> Reply {
 }
 
 priv fn command_paths(fs: Vfs, w: Vec<str>) -> Reply {
-    let internals: Vec<str> = ["cd", "pwd", "echo", "false", "true", "export", "unset", "history", "exit", "test", "printf"]
-    let binaries: Vec<str> = ["cat", "ls", "pwd", "echo", "id", "whoami", "bash", "sh", "grep", "uname", "wc", "true", "false"]
+    let internals: Vec<str> = ["cd", "pwd", "echo", "false", "true", "export", "unset", "history", "exit", "test", "printf", "type", "set", "shift", "command"]
+    let binaries: Vec<str> = ["cat", "ls", "pwd", "echo", "id", "whoami", "bash", "sh", "grep", "uname", "wc", "ss", "netstat", "true", "false"]
     let i: u64 = 1
     let all = w.len() > 1 && w[1] == "-a"
     if w.len() > 1 && (w[1] == "-v" || all || w[1] == "--") { i += 1 }

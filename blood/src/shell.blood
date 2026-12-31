@@ -108,6 +108,16 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             return builtin(mut s, args, input)
         }
     }
+    if cmd == "type" && n == 2 && !words[1].starts_with("-") {
+        let name = words[1]
+        let found = command_paths(s.fs, ["command", "-v", name])
+        if found.status != 0 {
+            let label = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
+            return .Some(error_reply("$label: type: $name: not found", 1))
+        }
+        if found.text == "$name\n" && !name.contains("/") { return .Some(Reply { text: "$name is a shell builtin\n" }) }
+        return .Some(Reply { text: "$name is ${found.text}" })
+    }
     if n == 2 && (words[1] == "--help" || words[1] == "--version") {
         if image_command("$cmd ${words[1]}") is .Some(text) { return .Some(Reply { text }) }
     }
@@ -523,6 +533,10 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             }
             pipe = ""
             binary.clear()
+            if words[0] == "cd" && r.text.starts_with("bash: cd:") {
+                let label = if session.dash { "${session.argv0}: 1" } else if session.login_shell { session.argv0.clone() } else { "${session.argv0}: line 1" }
+                r.text = "$label${r.text[4..]}"
+            }
             if r.status != 0 && r.diagnostic.is_empty() && words[0] != "grep" {
                 r.diagnostic = r.text.clone()
                 r.text = ""
