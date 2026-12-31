@@ -1,0 +1,89 @@
+set -- red blue; echo "$#:$1:$2:$@"
+sh -c 'set -- north south; echo "$#:$1:$2"'
+sh -c 'echo $0 $1 $2' demo red blue
+bash -c 'echo $0 $# $1' demo red
+sh -c 'absenttool'
+bash -c 'absenttool'
+absenttool
+absenttool; echo $?
+absenttool | cat
+/absenttool show
+/absenttool; echo $?
+/etc
+./absenttool
+echo left; absenttool option; echo right
+sh -c '/absenttool show'
+absenttool 2>/dev/null; echo $?
+absenttool 2>&1 | cat
+if absenttool; then echo good; else echo bad; fi
+(absenttool)
+v=$(absenttool); echo "<$v> $?"
+echo sample | cat -n
+demo() { echo "$1:$#"; set -- r g b; echo "$#"; }; demo first; echo $#
+set red blue; echo $#; set --; echo $#
+set -e; echo fine
+set -- "red blue" green; for v in "$@"; do echo "<$v>"; done
+set -- r g b; shift; echo "$*" $#
+echo $((11*14+9))
+printf '%05d|%x|%s\n' 24 254 test
+printf 'x\ty\n'
+echo -e 'x\ty'
+echo -n red; echo blue
+test -f /etc/passwd && echo present
+[ 7 -gt 4 ] && echo greater
+cd /absentdir
+cd /absentdir; echo $?
+cat /absentfile
+ls /absentdir
+uname -m; uname -s; uname -r
+id
+whoami
+which ls absenttool
+type ls
+type absenttool
+command -v ls
+echo ${HOME:-none} ${UNDEFINED:-other}
+v=8; echo $v ${v}z
+for v in a b c; do echo $v; done
+i=0; while [ $i -lt 2 ]; do i=$((i+1)); echo $i; done
+case red in r*) echo match;; *) echo other;; esac
+echo b2s= | base64 -d; echo
+echo sample | md5sum
+echo sample | sha256sum
+seq 4
+echo xyz | tr a-z A-Z
+echo 'red blue green' | awk '{print $2}'
+echo xyz | sed 's/y/Q/'
+head -c 6 /etc/passwd; echo
+wc -l < /etc/hostname
+echo $$ | grep -c '[0-9]'
+echo $0
+echo $SHELL
+exit 4
+cat /proc/self/comm
+readlink /proc/self/exe
+ls -la / | head -3
+nproc
+free | head -1
+df -h | head -1
+ps | head -1
+dd if=/dev/zero bs=12 count=1 2>/dev/null | wc -c
+busybox
+/bin/busybox echo sample
+enable
+system
+shell
+false; echo $?
+export COLOR=red; env | grep '^COLOR='
+unset COLOR; echo "[$COLOR]"
+echo "o'h" 'x"y'
+echo \$USER
+echo red\ blue
+time true
+sudo -n true
+ifconfig
+netstat
+curl
+wget
+python3 -c 'print(3+4)'
+perl -e 'print 3+4'
