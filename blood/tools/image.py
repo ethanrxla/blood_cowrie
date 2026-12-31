@@ -4,6 +4,7 @@ import argparse
 import ast
 import json
 import pickle
+import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,11 @@ def table(name, entries):
                      "\n".join(rows) + '\n        _ => .None,\n    }\n}\n')
     return "\n".join(pages + [f"priv fn {name}(key: str) -> Option<str> {{\n" +
                               "\n".join(dispatch) + "\n    .None\n}\n"])
+
+
+def cpu_serial(text):
+    """Only replace the zero placeholder in Pi overlays, never add a serial to x86."""
+    return re.sub(r"(?m)^(Serial[ \t]*:[ \t]*)0{16}(?=\r?$)", r"\g<1>10000000a6c8d34e", text)
 
 
 def main():
@@ -142,6 +148,8 @@ def main():
             if path == "/etc/shadow" or f.stat().st_size > 32768:
                 continue
             contents[path] = f.read_bytes().decode(errors="replace")
+            if path == "/proc/cpuinfo":
+                contents[path] = cpu_serial(contents[path])
             describe(path, f)
             parent = "/"
             for name in rel.parts:
