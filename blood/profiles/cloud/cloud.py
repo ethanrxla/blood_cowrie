@@ -124,6 +124,7 @@ Hugepagesize:       2048 kB""",
         "proc/filesystems": "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\n\text4\nnodev\tcgroup2",
         "proc/stat": f"cpu  91921 0 38103 70040000 920 0 582 0 0 0\ncpu0 91921 0 38103 70040000 920 0 582 0 0 0\nbtime {int(boot.timestamp())}\nprocesses 28104\nprocs_running 1\nprocs_blocked 0",
         "sys/devices/system/cpu/present": "0", "sys/devices/system/cpu/possible": "0",
+        "sys/devices/system/cpu/cpu0/topology/core_id": "0",
         "sys/class/block/vda/size": "62914560", "sys/class/block/vda1/size": "62912512",
     })
     for prefix in ("sys/class/dmi/id", "sys/devices/virtual/dmi/id"):
