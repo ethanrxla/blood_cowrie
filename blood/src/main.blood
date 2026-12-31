@@ -44,6 +44,8 @@ priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) needs { std
     start_processes(mut s, std.time.wall_ns().to_u64())
     site_init(mut s)
     s.interactive = s.terminal
+    s.login_shell = s.terminal
+    if s.login_shell { s.argv0 = "-bash" }
     s.transfer_lists = !policy.quarantine_dir.is_empty()
     s.peer_text = policy.peer.clone()
     s.local_text = policy.local_address.clone()

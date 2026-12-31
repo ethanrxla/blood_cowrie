@@ -19,6 +19,9 @@ priv struct Session {
     signal: str = ""
     budget: u64 = 256
     nesting: u64 = 0
+    argv0: str = "bash"
+    dash: bool = false
+    login_shell: bool = false
     errexit: bool = false
     positional: Vec<str> = []
     piped: bool = false
@@ -233,7 +236,7 @@ priv fn variable(s: Session, key: str) -> str {
     }
     match key {
         "!" => if s.last_job == 0 { "" } else { "${s.last_job}" },
-        "0" => "bash",
+        "0" => s.argv0.clone(),
         "#" => "${s.positional.len()}",
         "@" | "*" => std.text.join(s.positional, " "),
         "$$" => "${s.shell_pid}",
