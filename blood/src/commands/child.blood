@@ -32,6 +32,7 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     child.nesting += 1
     child.parents.clear()
     child.positional = move args
+    child.fs.caller = s.fs.shell.clone()
     child.shell_pid = s.next_pid
     child.delay_ms = 0
     let out = ""
@@ -50,6 +51,8 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     }
     child.fs.cwd = s.fs.cwd.clone()
     child.fs.previous = s.fs.previous.clone()
+    child.fs.caller = s.fs.caller.clone()
+    child.fs.shell = s.fs.shell.clone()
     s.fs = child.fs.clone()
     s.delay_ms = std.num.min(86400000u64, s.delay_ms + child.delay_ms)
     s.next_pid = child.next_pid

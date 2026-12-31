@@ -101,6 +101,15 @@ def main():
     if args.honeyfs:
         if not args.full or not args.honeyfs.is_dir():
             parser.error("--honeyfs requires --full and a directory")
+        # Hardware profiles replace the seed's sysfs tree, including links
+        # that would otherwise redirect reads into the original machine.
+        if any((args.honeyfs / name).exists() for name in ("proc/cpuinfo", "sys", "hardware")):
+            for group in (dirs, contents, links, metadata):
+                for key in list(group):
+                    if key.startswith("/sys/"):
+                        del group[key]
+            dirs["/sys"] = []
+            metadata["/sys"] = []
         # Sizes, owners and dates follow the added files. Private names lose group and world access.
         homes = {}
         accounts = args.honeyfs / "etc/passwd"

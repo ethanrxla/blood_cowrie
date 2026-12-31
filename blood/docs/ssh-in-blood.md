@@ -93,6 +93,16 @@ unsupported. Unknown fields in some sections are ignored.
   distinct failures before acceptance. Zero disables shared acceptance across
   addresses. Repeated failed pairs do not advance the count. Protect the event
   log separately because it includes the submitted usernames and passwords.
+  The SSH method probe counts toward the connection cap. A sixth distinct
+  attempt can require reconnecting. A damaged or oversized state file moves
+  to a private sibling .damaged (with a numeric suffix if needed) under the
+  lock. The next attempt starts a fresh count with the configured threshold.
+  SSH still rejects usernames over 128 bytes or passwords over 512 bytes.
+  For audit, retain up to 256 username bytes and 768 password bytes, ending
+  on a UTF-8 boundary. username_bytes and password_bytes give original byte
+  counts. username_truncated and password_truncated flag shortened fields.
+  Even all control bytes fit the 8 KiB worker request and the escaped pair
+  takes at most 5 KiB per copy in JSON (also included in the message).
   Run python3 tests/check_random_ssh.py BRIDGE WORKER from blood/ on Linux to
   check the policy on disposable loopback listeners.
 * honeypot.quarantine_dir must be an existing private, non-executable storage

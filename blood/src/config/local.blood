@@ -36,6 +36,10 @@ priv struct LocalPolicy {
     version: str = ""
     username: str = ""
     password: str = ""
+    username_bytes: u64 = 0
+    password_bytes: u64 = 0
+    username_truncated: bool = false
+    password_truncated: bool = false
     realm: str = ""
     input: str = ""
     fingerprint: str = ""

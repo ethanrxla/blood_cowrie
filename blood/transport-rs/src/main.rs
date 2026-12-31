@@ -309,11 +309,19 @@ impl Bridge {
     }
 
     async fn login(&mut self, user: &str, password: &str) -> Result<Auth> {
-        if user.len() > 128 || password.len() > 512 {
-            return Ok(Auth::reject());
+        // Keep the original lengths and send only complete UTF-8 characters.
+        fn prefix(value: &str, limit: usize) -> &str {
+            let mut end = value.len().min(limit);
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            &value[..end]
         }
         let mut proc = self.engine.spawn("--auth")?;
-        let input = serde_json::to_vec(&serde_json::json!({"user":user,"password":password}))?;
+        let input = serde_json::to_vec(&serde_json::json!({
+            "user": prefix(user, 256), "password": prefix(password, 768),
+            "username_bytes": user.len(), "password_bytes": password.len()
+        }))?;
         proc.stdin.take().unwrap().write_all(&input).await?;
         if proc.wait().await?.success() {
             if let Some(tx) = self.ready.take() {

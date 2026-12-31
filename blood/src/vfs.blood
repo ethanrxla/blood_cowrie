@@ -12,6 +12,7 @@ priv struct Vfs {
     installed: Vec<str> = []
     ended: Vec<str> = []
     host: HostProfile = HostProfile {}
+    caller: ProcessView = ProcessView { pid: 28103, parent: 1, comm: "sshd", args: "sshd: session" }
     shell: ProcessView = ProcessView {}
     process: ProcessView = ProcessView {}
     modes: Vec<VFile> = []

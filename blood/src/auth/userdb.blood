@@ -61,6 +61,15 @@ test "userdb priority denial wildcard and duplicate replacement" {
     assert !userdb_accept("other:x:*", a)
 }
 
+// Keep transport metadata out of the persisted Attempt digest.
+@derive(std.Json)
+priv struct Submission {
+    user: str
+    password: str
+    username_bytes: u64 = 0
+    password_bytes: u64 = 0
+}
+
 // One bounded request per subprocess. EOF terminates the JSON object.
 priv fn authenticate(policy: LocalPolicy) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let db = if policy.random_auth { "" } else { std.sys.Fs.read_text(policy.userdb) ?? return 2 }
@@ -70,13 +79,17 @@ priv fn authenticate(policy: LocalPolicy) -> u8 needs { std.sys.Stdio, std.sys.F
         buf.clear()
         let n = std.sys.Stdio.read_in(mut buf) ?? return 2
         if n == 0 { break }
-        if input.len() + n > 4096 { return 2 }
+        if input.len() + n > 8192 { return 2 }
         for i in 0..n { input.push(buf.view_of()[i]) }
     }
     let text = input.to_str() ?? return 2
-    let .Ok(a) = try std.json.decode<Attempt>(text) else { return 2 }
-    let accepted = check_login(policy, db, a)
-    record_login(policy, a, accepted)
+    let .Ok(request) = try std.json.decode<Submission>(text) else { return 2 }
+    let a = Attempt { user: request.user.clone(), password: request.password.clone() }
+    let audit = policy.clone()
+    audit.username_bytes = std.num.max(request.username_bytes, a.user.len())
+    audit.password_bytes = std.num.max(request.password_bytes, a.password.len())
+    let accepted = audit.username_bytes <= 128 && audit.password_bytes <= 512 && check_login(policy, db, a)
+    record_login(audit, a, accepted)
     if accepted { 0 } else { 1 }
 }
 
