@@ -63,23 +63,52 @@ priv fn netstat_display(s: Session, w: Vec<str>) -> Reply {
         text.push("192.0.2.0       0.0.0.0         255.255.255.0   U         0 0          0 eth0\n")
         return Reply { text }
     }
+    let ss = w[0] == "ss"
     let all = flags.contains("a")
     let listening = flags.contains("l")
     let numeric = flags.contains("n")
-    let text = "Active Internet connections (w/o servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State\n"
-    if listening || all { text.push("tcp        0      0 *:ssh                   *:*                     LISTEN\n") }
-    if !listening || all {
-        let local = if numeric { "${s.local_text}:22" } else { "${s.fs.host.name}:ssh" }
-        let peer = if s.peer_text.is_empty() { "192.0.2.10" } else { s.peer_text.clone() }
-        text.push("tcp        0    308 ")
-        std.text.push_pad_end(mut text, local, 24, std.text.Char(32))
-        std.text.push_pad_end(mut text, "$peer:${s.peer_port}", 24, std.text.Char(32))
-        text.push("ESTABLISHED\n")
+    let tcp = flags.contains("t")
+    let unix = flags.contains("x")
+    let any = !tcp && !unix && !flags.contains("u")
+    let service = if numeric { "22" } else { "ssh" }
+    let text = ""
+    if ss && !flags.contains("H") { text.push("Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\n") }
+    if tcp || any {
+        if !ss {
+            let label = if all { "servers and established" } else if listening { "only servers" } else { "w/o servers" }
+            text.push("Active Internet connections ($label)\nProto Recv-Q Send-Q Local Address           Foreign Address         State\n")
+        }
+        if listening || all {
+            for family in ["tcp", "tcp6"] {
+                if (family == "tcp" && flags.contains("6")) || (family == "tcp6" && flags.contains("4")) { continue }
+                let addr = if family == "tcp" { "0.0.0.0" } else { "[::]" }
+                if ss { text.push("tcp   LISTEN 0      128    $addr:$service       $addr:*\n") }
+                else { text.push("$family       0      0 $addr:$service            $addr:*               LISTEN\n") }
+            }
+        }
+        if (!listening || all) && !flags.contains("6") {
+            let local = if numeric || ss { "${s.local_text}:$service" } else { "${s.fs.host.name}:ssh" }
+            let peer = if s.peer_text.is_empty() { "192.0.2.10" } else { s.peer_text.clone() }
+            if ss { text.push("tcp   ESTAB  0      308    $local       $peer:${s.peer_port}\n") }
+            else {
+                text.push("tcp        0    308 ")
+                std.text.push_pad_end(mut text, local, 24, std.text.Char(32))
+                std.text.push_pad_end(mut text, "$peer:${s.peer_port}", 24, std.text.Char(32))
+                text.push("ESTABLISHED\n")
+            }
+        }
     }
-    if listening || all { text.push("tcp6       0      0 [::]:ssh                [::]:*                  LISTEN\n") }
-    text.push("Active UNIX domain sockets (only servers)\nProto RefCnt Flags       Type       State         I-Node   Path\n")
-    let key = if listening { "listen" } else if all { "all" } else { "normal" }
-    text.push(image_command("netstat $key") ?? "")
+    if (unix || any) && !flags.contains("4") && !flags.contains("6") {
+        if !ss { text.push("Active UNIX domain sockets\nProto RefCnt Flags       Type       State         I-Node   Path\n") }
+        if listening || all {
+            if ss { text.push("u_str LISTEN 0      4096   /run/systemd/private 1123 * 0\n") }
+            else { text.push("unix  2      [ ACC ]     STREAM     LISTENING     1123     /run/systemd/private\n") }
+        }
+        if !listening || all {
+            if ss { text.push("u_str ESTAB  0      0      /run/systemd/journal/stdout 1154 * 1155\n") }
+            else { text.push("unix  3      [ ]         STREAM     CONNECTED     1154     /run/systemd/journal/stdout\n") }
+        }
+    }
     Reply { text }
 }
 
@@ -146,4 +175,13 @@ test "simulated network commands share session state without host capabilities" 
     assert private_input(s.prompt)
     let _ = dispatch(mut s, "fixture")
     assert s.fs.host.name == "node" && s.delay_ms == 2000 && s.prompt.step.is_empty()
+}
+
+test "SSH socket views share the guest port and systemd sockets" {
+    let s = Session { peer_text: "192.0.2.7", peer_port: "41000" }
+    for cmd in ["ss -an", "netstat -an"] {
+        let assert .Some(r) = dispatch(mut s, cmd)
+        assert r.text.contains("192.0.2.7:41000") && r.text.contains("192.0.2.20:22")
+        assert r.text.contains("/run/systemd/private") && !r.text.contains("upstart")
+    }
 }
