@@ -110,7 +110,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     }
     if cmd == "type" && n == 2 && !words[1].starts_with("-") {
         let name = words[1]
-        let found = command_paths(s.fs, ["command", "-v", name])
+        let found = command_paths(s.fs, ["command", "-v", name.clone()])
         if found.status != 0 {
             let label = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
             return .Some(error_reply("$label: type: $name: not found", 1))
