@@ -1,0 +1,16 @@
+priv fn cloud_answer(s: Session, cmd: str) -> Option<Reply> {
+    if cmd == "crontab -l" && s.user.name != "root" { return .None }
+    if cmd.contains(" ") {
+        if image_command("cloud $cmd") is .Some(text) { return .Some(Reply { text }) }
+    }
+    .None
+}
+
+priv fn site_cache(s: Session, line: str) -> Option<Reply> {
+    let cmd = std.text.trim(line)
+    if cmd == "hostname -I" || cmd == "hostname -i" || cmd == "hostname -d" ||
+        cmd == "uname -p" || cmd == "uname -i" || cmd == "uname --processor" || cmd == "uname --hardware-platform" {
+        return cloud_answer(s, cmd)
+    }
+    .None
+}
