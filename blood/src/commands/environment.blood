@@ -3,7 +3,7 @@ namespace cowrie
 
 // Only characters from unquoted expansions delimit fields. Literal text
 // adjoining a substitution belongs to its first or last field.
-priv fn split_expansion(word: str, values: Vec<str>, mut words: Vec<str>) -> bool {
+priv fn split_expansion(word: str, values: Vec<str>, tokens: Vec<str>, args: Vec<str>, mut words: Vec<str>) -> bool {
     let field = ""
     let keep = false
     let i: u64 = 0
@@ -16,6 +16,18 @@ priv fn split_expansion(word: str, values: Vec<str>, mut words: Vec<str>) -> boo
         let index = word.byte(i+1).to_u64()-1
         i += 2
         if index >= values.len() { return false }
+        if quoted && (tokens[index] == r"$@" || tokens[index] == r"${@}") {
+            for j in 0..args.len() {
+                if j > 0 {
+                    if words.len() >= 128 { return false }
+                    words.push(field.clone())
+                    field = ""
+                }
+                field.push(args[j])
+                keep = true
+            }
+            continue
+        }
         if quoted { field.push(values[index]); keep = true; continue }
         for c in values[index].chars() {
             if c == 32 || c == 9 || c == 10 {

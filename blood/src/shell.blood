@@ -19,6 +19,7 @@ priv struct Session {
     signal: str = ""
     budget: u64 = 256
     nesting: u64 = 0
+    errexit: bool = false
     positional: Vec<str> = []
     piped: bool = false
     now_ns: i64 = 0
@@ -430,8 +431,8 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
                 if st.globs.contains(index) {
                     if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
-                } else if !values.is_empty() && w.contains("\x01") && !w.contains("=") {
-                    if !split_expansion(w, values, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                } else if !values.is_empty() && (w.contains("\x01") || w.contains("\x02")) && !w.contains("=") {
+                    if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(error_reply("expansion limit", 2)) }
                 } else { words.push(move value) }
                 if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
             }
@@ -539,6 +540,8 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 return .Some(Reply { text: out, status: r.status })
             }
             if !session.signal.is_empty() { return .Some(Reply { text: out, status: r.status }) }
+            if session.errexit && !session.interactive && !invert && r.status != 0 &&
+                (st.after == ";" || st.after.is_empty()) && depth == 0 { r.stop = true }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }
         piped = st.after == "|"

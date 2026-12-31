@@ -109,6 +109,10 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
                     let item = expanded(head.words[i], values) ?? return error_reply("expansion limit", 2)
                     if head.globs.contains(i) {
                         if !expand_glob(s.fs, item, mut entries) { return error_reply("expansion limit", 2) }
+                    } else if head.words[i].contains("\x02") || head.words[i].contains("\x01") {
+                        if !split_expansion(head.words[i], values, head.substitutions, s.positional, mut entries) {
+                            return error_reply("expansion limit", 2)
+                        }
                     } else { entries.push(item.clone()) }
                 }
             }

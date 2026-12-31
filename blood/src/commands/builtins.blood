@@ -102,11 +102,36 @@ priv fn command_paths(fs: Vfs, w: Vec<str>) -> Reply {
     Reply { text: out, status }
 }
 
+priv fn set_parameters(mut s: Session, w: Vec<str>) -> Reply {
+    if w.len() == 1 { return environment(s, w) }
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        if arg == "--" { i += 1; break }
+        if arg.len() < 2 || (!arg.starts_with("-") && !arg.starts_with("+")) { break }
+        if arg == "-e" || arg == "+e" { s.errexit = arg == "-e" }
+        else if arg == "-o" || arg == "+o" { i += 1 }
+        i += 1
+        if i >= w.len() { return Reply {} }
+    }
+    s.positional = w.slice(i, w.len())
+    Reply {}
+}
+
+test "set replaces or clears arguments and preserves quoted fields" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "set -- 'two words' '' end; set -e; set +e; set -- \"$$@\"; echo \"$$#:$$1:$$2:$$3\"; shift; echo \"$$#:$$1\"; set --; echo $$#")
+    assert a.text == "3:two words::end\n2:\n0\n"
+    let assert .Some(b) = dispatch(mut s, r"set red blue; (set green; echo $1); echo $# $@")
+    assert b.text == "green\n2 red blue\n"
+}
+
 priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply> {
     let cmd = w[0]
     match cmd {
         "[" | "test" => .Some(condition(s.fs, w))
-        "env" | "printenv" | "set" => .Some(environment(s, w))
+        "set" => .Some(set_parameters(mut s, w))
+        "env" | "printenv" => .Some(environment(s, w))
         "unset" => {
             for i in 1..w.len() { s.vars.retain(|v| v.path != w[i]) }
             .Some(Reply {})
