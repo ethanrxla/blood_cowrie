@@ -1,0 +1,2 @@
+#!/bin/sh
+pg_dump -U orders_app orders | gzip > /var/backups/orders.sql.gz
