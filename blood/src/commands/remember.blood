@@ -4,6 +4,8 @@ namespace cowrie
 // Files a visitor leaves on the simulated disk are still there when the same
 // address connects again. Saved as data next to the login state, never executed.
 priv const REMEMBER_BYTES: u64 = 262144
+// Leave room to write on the next visit. A fuller disk keeps the previous save.
+priv const REMEMBER_ITEMS: u64 = 64
 
 @derive(std.Json)
 priv struct KeptFile { path: str, data: str, size: u64 = 0 }
@@ -19,13 +21,14 @@ priv fn keep_disk(fs: Vfs) -> str {
     for dir in fs.dirs { if !seed.dirs.contains(dir) { kept.dirs.push(dir.clone()) } }
     for path in fs.removed { kept.removed.push(path.clone()) }
     if kept.files.is_empty() && kept.modes.is_empty() && kept.dirs.is_empty() && kept.removed.is_empty() { return "" }
+    if kept.files.len()+kept.dirs.len() > REMEMBER_ITEMS || kept.modes.len() > REMEMBER_ITEMS || kept.removed.len() > REMEMBER_ITEMS { return "" }
     let text = std.json.encode(kept)
     if text.len() > REMEMBER_BYTES { "" } else { text }
 }
 
 priv fn restore_disk(mut fs: Vfs, text: str) -> bool {
     let .Ok(kept) = try std.json.decode<Kept>(text) else { return false }
-    if kept.files.len()+kept.dirs.len() > VFS_LIMIT || kept.modes.len() > VFS_LIMIT || kept.removed.len() > 1024 { return false }
+    if kept.files.len()+kept.dirs.len() > REMEMBER_ITEMS || kept.modes.len() > REMEMBER_ITEMS || kept.removed.len() > REMEMBER_ITEMS { return false }
     for dir in kept.dirs { if vfs_path("/", dir) == dir && !fs.dirs.contains(dir) { fs.dirs.push(dir.clone()) } }
     for f in kept.files {
         if vfs_path("/", f.path) != f.path || f.data.len() > VFS_BYTES { continue }
