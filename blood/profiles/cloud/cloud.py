@@ -5,6 +5,7 @@ import sys
 import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import random
 
 HERE = Path(__file__).resolve().parent
 IP = "192.0.2.20"
@@ -29,6 +30,36 @@ PACKAGES = {
 PACKAGES.update(inventory.VERSIONS)
 
 
+# Idle kernel threads of a one-CPU virtual machine. They use no memory.
+KERNEL = ("pool_workqueue_release kworker/R-rcu_gp kworker/R-sync_wq kworker/R-slub_flushwq kworker/R-netns "
+          "kworker/0:0H-events_highpri kworker/R-mm_percpu_wq rcu_tasks_kthread rcu_tasks_rude_kthread "
+          "rcu_tasks_trace_kthread ksoftirqd/0 rcu_preempt rcu_exp_par_gp_kthread_worker/0 rcu_exp_gp_kthread_worker "
+          "migration/0 idle_inject/0 cpuhp/0 kdevtmpfs kworker/R-inet_frag_wq kauditd khungtaskd oom_reaper "
+          "kworker/R-writeback kcompactd0 ksmd khugepaged kworker/R-kintegrityd kworker/R-kblockd kworker/R-blkcg_punt_bio "
+          "irq/9-acpi kworker/R-tpm_dev_wq kworker/R-edac-poller kworker/R-devfreq_wq kswapd0 kworker/R-kthrotld "
+          "kworker/R-acpi_thermal_pm hwrng kworker/R-mld kworker/R-ipv6_addrconf kworker/R-kstrp scsi_eh_0 "
+          "kworker/R-scsi_tmf_0 jbd2/vda1-8 kworker/R-ext4-rsv-conversion").split()
+
+
+def failed_logins(boot, host):
+    """Invented background noise, as on any server with SSH open. Documentation addresses only."""
+    pick = random.Random(1)
+    names = ("admin", "test", "user", "oracle", "ubuntu", "git", "ftpuser", "guest", "pi", "hadoop")
+    lines, at = [], boot+timedelta(minutes=6)
+    while len(lines) < 190:
+        at += timedelta(seconds=pick.randint(600, 9000))
+        if at > boot+timedelta(days=8):
+            break
+        ip = f"{pick.choice(('203.0.113', '198.51.100'))}.{pick.randint(2, 250)}"
+        pid, port, name = pick.randint(2100, 27900), pick.randint(32800, 60900), pick.choice(names)
+        tag = f"{at:%Y-%m-%dT%H:%M:%S}+00:00 {host} sshd-session[{pid}]:"
+        if pick.random() < .5:
+            lines.append(f"{tag} Failed password for root from {ip} port {port} ssh2")
+        else:
+            lines += [f"{tag} Invalid user {name} from {ip} port {port}", f"{tag} Failed password for invalid user {name} from {ip} port {port} ssh2"]
+    return "\n".join(lines)
+
+
 def processes(start, ram_kib, app="orders"):
     rows = [
         (1, 0, "root", "/sbin/init"), (2, 0, "root", "[kthreadd]"),
@@ -45,12 +76,13 @@ def processes(start, ram_kib, app="orders"):
         (532, 1, "root", "nginx: master process /usr/sbin/nginx"),
         (533, 532, "www-data", "nginx: worker process"),
     ]
+    rows[2:2] = [(3+i, 2, "root", f"[{name}]") for i, name in enumerate(KERNEL)]
     result = []
     for pid, parent, user, cmd in rows:
-        rss = 0 if pid == 2 else 5242880
+        rss = 0 if pid == 2 or parent == 2 else 5242880
         result.append(dict(PID=pid, PPID=parent, USER=user, COMMAND=cmd.replace("orders", app),
-                           START=start, STAT="S" if parent else "Ss", RSS=rss,
-                           VSZ=0 if pid == 2 else 67108864, MEM=100 * rss / (1024 * ram_kib)))
+                           START=start, STAT=("I" if "kworker/" in cmd or "rcu_" in cmd else "S") if parent else "Ss", RSS=rss,
+                           VSZ=67108864 if rss else 0, MEM=100 * rss / (1024 * ram_kib)))
     return result
 
 
@@ -407,6 +439,8 @@ def stage(root, site=HERE):
             data[path.relative_to(HERE/"bait").as_posix()] = path.read_text()
     if home:
         home.files(data, boot, host, site)
+    else:
+        data["var/log/auth.log"] += failed_logins(boot, host)
     ram_kib = int(data["proc/meminfo"].split()[1])
     for name, value in data.items():
         if home:
