@@ -1,4 +1,7 @@
 """Hardware and household service overrides for the shared Debian image."""
+import base64
+import gzip
+
 CPU = "Intel(R) Celeron(R) CPU J3455 @ 1.50GHz"
 MODEL = "NUC6CAYH"
 VENDOR = "Intel Corporation"
@@ -35,6 +38,7 @@ def files(data, boot, host, site):
         if path.is_file() and not path.is_symlink() and not path.name.startswith(".env"):
             data[path.relative_to(site / "bait").as_posix()] = path.read_text()
     data.update({
+        "var/backups/recipes.sql.gz": "@DAY@",
         "etc/machine-id": "b235f2de9e744e37ac6adc1f7af4b122",
         "etc/network/interfaces.d/lan": "auto eth0\niface eth0 inet dhcp",
         "proc/cmdline": "root=/dev/sda1 ro quiet net.ifnames=0",
@@ -78,7 +82,20 @@ flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge cmov pat mmx fxsr 
 bogomips	: 2995.20""" for i in range(4))
 
 
-def prepare(dirs, metadata, links, contents):
+def prepare(dirs, metadata, links, contents, commands):
+    # The image is text only. Store the archive separately for binary pipelines.
+    path = "/var/backups/recipes.sql.gz"
+    sql = b"-- PostgreSQL database dump\nCREATE TABLE public.recipes (id integer, title text);\n"
+    raw = gzip.compress(sql, mtime=0)
+    commands["gzip "+path] = base64.b64encode(raw).decode()
+    contents[path] = commands["gzip "+path]
+    for i, row in enumerate(metadata["/var/backups"]):
+        fields = row.split("\t")
+        if fields[0] == "recipes.sql.gz":
+            fields[4] = str(len(raw))
+            metadata["/var/backups"][i] = "\t".join(fields)
+
+
     # Decode only the build-time escape used for PCI addresses.
     for group in (dirs, metadata, links, contents):
         for key in list(group):
@@ -102,7 +119,7 @@ tmpfs           3.9G     0  3.9G   0% /dev/shm"""
     for key in list(table):
         if key.split()[0] == "df":
             text = disk if key in ("df", "df -k") else human
-            table[key] = ("\n".join(text.splitlines()[::3]) if key.endswith(" /") else text) + "\n"
+            table[key] = text + "\n"
             continue
         if key.startswith(("cloud-", "systemd-detect-virt")):
             del table[key]

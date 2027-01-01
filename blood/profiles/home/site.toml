@@ -31,7 +31,7 @@ arch = "linux-x64-lsb"
 kernel_version = "6.12.48+deb13-amd64"
 kernel_build_string = "#1 SMP PREEMPT_DYNAMIC Debian 6.12.48-1 (2025-09-20)"
 [ssh]
-ssh_version = "SSH-2.0-OpenSSH_10.0p1 Debian-7+deb13u4"
+ssh_version = "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
 host_key = ""
 enabled = false
 address = "127.0.0.1"

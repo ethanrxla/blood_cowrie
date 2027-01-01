@@ -119,6 +119,60 @@ def check(proc):
         run("df -h", "/dev/vda1", "30G")
         run("lsblk", "vda1", "30G")
         run("cat /etc/fstab /proc/mounts", "/dev/vda1")
+    run("ssh -V", "OpenSSH_10.0p2 Debian-7+deb13u4")
+    run("dpkg -s openssh-client", "1:10.0p1-7+deb13u4")
+    address = next(line.split()[0] for line in run("cat /etc/hosts").splitlines() if host in line.split()[1:])
+    assert run("hostname -i") == address == "127.0.1.1"
+    assert run("getent hosts "+host).split() == [address, host]
+    assert run("hostname -I") == ip
+    for flags in ("", " -k", " -h"):
+        table = run("df"+flags).splitlines()
+        for path, mount in (("/", "/"), ("/etc/hosts", "/"), ("/dev/null", "/dev"), ("/dev/shm", "/dev/shm")):
+            row = next(line for line in table if line.split()[-1] == mount)
+            assert run("df"+flags+" "+path).splitlines() == [table[0], row]
+    assert exchange(proc, "df /nonexistent-aw")[1]["status"] == 1
+
+    nodes = {"null": (1, 3), "zero": (1, 5), "full": (1, 7),
+             "random": (1, 8), "urandom": (1, 9), "tty": (5, 0)}
+    for part in ("", "1"):
+        nodes[disk+part] = (8 if home else 252, int(part or 0))
+    listing = run("ls -l /dev")
+    found = {k: run("find /dev -type "+k).splitlines() for k in "bcf"}
+    for name, (major, minor) in nodes.items():
+        path = "/dev/"+name
+        block = name.startswith(disk)
+        kind, mode, group, bits = ("block", "brw-rw----", "disk", "660") if block else ("character", "crw-rw-rw-", "root", "666")
+        if block:
+            run("lsblk", f"{major}:{minor}")
+        prefix = f"{mode} 1 root {group} {major}, {minor} "
+        assert any(line.startswith(prefix) and line.endswith(" "+name) for line in listing.splitlines()), name
+        run("ls -l "+path, prefix)
+        run("stat "+path, kind+" special file", "Size: 0", "0"+bits+"/"+mode, f"Device type: {major},{minor}")
+        assert run("stat -c '%F %a %U %G %t:%T %Hr:%Lr' "+path) == f"{kind} special file {bits} root {group} {major:x}:{minor:x} {major}:{minor}"
+        run("file "+path, f"{kind} special ({major}/{minor})")
+        for k in "bcf":
+            expected = k == kind[0]
+            assert (path in found[k]) == expected, (path, k, found)
+            assert exchange(proc, f"test -{k} {path}")[1]["status"] == int(not expected), (path, k)
+    assert not run("echo discarded > /dev/null; cat /dev/null")
+    run("test -c /dev/null")
+    ram = int(run("cat /proc/meminfo").split()[1])
+    for cmd, header, rss, percent in (("ps aux", "USER", 5, 3), ("top -bn1", "PID", 5, 9)):
+        lines = run(cmd).splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip().startswith(header))
+        rows = [line.split() for line in lines[start+1:] if line.strip()]
+        assert len(rows) >= 17
+        for row in rows:
+            assert row[percent] == f"{100*int(row[rss])/ram:.1f}", row
+    if home:
+        import base64
+        import gzip
+        backup = "/var/backups/recipes.sql.gz"
+        run("file "+backup, "gzip compressed data")
+        raw = base64.b64decode(run("cat "+backup+" | base64"))
+        assert len(raw) == int(run("stat -c %s "+backup))
+        assert b"CREATE TABLE public.recipes" in gzip.decompress(raw)
+
     run("ip addr", "eth0", run("hostname -I")+"/24")
     run("cat /sys/class/net/eth0/address", "02:00:00:00:00:14")
     run("netstat -lnt", ":80 ", ":8000 ", ":5432 ")

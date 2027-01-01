@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert port > 1024 and port not in (2222, 22022, 11434)
             with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
                 sock.sendall(b"PROXY TCP4 10.0.0.37 10.0.0.89 48519 2322\r\n")
-                assert sock.makefile("rb").readline().startswith(b"SSH-2.0-OpenSSH_10.0p1 Debian-")
+                assert sock.makefile("rb").readline().startswith(b"SSH-2.0-OpenSSH_10.0p2 Debian-")
             log = directory / "events"
             for _ in range(100):
                 if log.exists() and "cowrie.session.closed" in log.read_text():

@@ -49,7 +49,7 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
         if flag == "-name" { pattern = w[i].clone() }
         else if flag == "-type" {
             kind = w[i].clone()
-            if kind != "f" && kind != "d" { return error_reply("find: unknown argument to -type. Use 'f' or 'd'", 1) }
+            if kind != "f" && kind != "d" && kind != "b" && kind != "c" { return error_reply("find: unknown argument to -type. Use 'f', 'd', 'b' or 'c'", 1) }
         } else { depth = std.num.parse_u64(w[i]) ?? return error_reply("find: maxdepth must be an integer", 1) }
         i += 1
     }
@@ -64,7 +64,7 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
         let item = pending.pop() ?? return error_reply("find: traversal failed", 1)
         visited += 1
         let directory = is_dir(fs, item.path)
-        if (kind.is_empty() || (kind == "d") == directory) && filename_matches(vfs_name(item.label), pattern) {
+        if (kind.is_empty() || kind == node_kind(fs, item.path)) && filename_matches(vfs_name(item.label), pattern) {
             if out.len() + item.label.len() + 1 > OUTPUT_LIMIT { return error_reply("output limit", 1) }
             out.push("${item.label}\n")
         }

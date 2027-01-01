@@ -4,6 +4,7 @@ from inventory import PATHS, TOOLS
 
 # Common invocation and a required fragment of its result.
 CASES = {
+    "file": ("/dev/null", "character special"),
     "vi": ("--version", "VIM"), "vim": ("--version", "VIM"), "nano": ("--version", "nano"),
     "bash": ("--version", "5.2"), "perl": ("-v", "v5.40"), "hostname": ("-I", "192.0.2.20"),
     "nproc": ("--all", "1"), "uname": ("-m", "x86_64"),

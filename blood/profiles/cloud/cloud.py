@@ -12,7 +12,7 @@ MODEL = "DO-Regular"
 MACHINE = "64c9a035b5984effae48f16c756bcfa7"
 CRON = "15 2 * * * /usr/local/bin/archive-orders >> /var/log/archive.log 2>&1"
 PACKAGES = {
-    "apt": "3.0.3", "base-files": "13.8", "bash": "5.2.37-2",
+    "file": "1:5.46-5", "apt": "3.0.3", "base-files": "13.8", "bash": "5.2.37-2",
     "cloud-init": "25.1.4-1", "coreutils": "9.7-3", "cron": "3.0pl1-197",
     "curl": "8.14.1-2", "dpkg": "1.22.21", "git": "2.47.3-0+deb13u1",
     "iproute2": "6.15.0-1", "linux-image-6.12.48+deb13-amd64": "6.12.48-1",
@@ -29,7 +29,7 @@ PACKAGES = {
 PACKAGES.update(inventory.VERSIONS)
 
 
-def processes(start, app="orders"):
+def processes(start, ram_kib, app="orders"):
     rows = [
         (1, 0, "root", "/sbin/init"), (2, 0, "root", "[kthreadd]"),
         (184, 1, "root", "/usr/lib/systemd/systemd-journald"),
@@ -45,10 +45,13 @@ def processes(start, app="orders"):
         (532, 1, "root", "nginx: master process /usr/sbin/nginx"),
         (533, 532, "www-data", "nginx: worker process"),
     ]
-    return [dict(PID=pid, PPID=parent, USER=user, COMMAND=cmd.replace("orders", app), START=start,
-                 STAT="S" if parent else "Ss", RSS=0 if pid == 2 else 5242880,
-                 VSZ=0 if pid == 2 else 67108864, MEM=0 if pid == 2 else 0.5)
-            for pid, parent, user, cmd in rows]
+    result = []
+    for pid, parent, user, cmd in rows:
+        rss = 0 if pid == 2 else 5242880
+        result.append(dict(PID=pid, PPID=parent, USER=user, COMMAND=cmd.replace("orders", app),
+                           START=start, STAT="S" if parent else "Ss", RSS=rss,
+                           VSZ=0 if pid == 2 else 67108864, MEM=100 * rss / (1024 * ram_kib)))
+    return result
 
 
 def files(boot, host):
@@ -173,7 +176,7 @@ Operating System: Debian GNU/Linux 13 (trixie)
  Hardware Vendor: DigitalOcean
   Hardware Model: Droplet""")
     add("hostnamectl --static|hostnamectl hostname", host)
-    add("hostname -I|hostname -i", IP)
+    add("hostname -I", IP)
     add("hostname -d|dnsdomainname", "")
     add("domainname", "(none)")
     add("systemd-detect-virt|systemd-detect-virt --vm", "kvm")
@@ -204,7 +207,6 @@ Virtualization type:                  full""")
     add("free -h|free --human", "               total        used        free      shared  buff/cache   available\nMem:           980Mi       425Mi       124Mi        12Mi       482Mi       555Mi\nSwap:             0B          0B          0B")
     add("df|df -k", disk)
     add("df -h|df -H|df --human-readable", human)
-    add("df -h /", "\n".join(human.splitlines()[::3]))
     add("lsblk|lsblk -a", "NAME   MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS\nvda    252:0    0  30G  0 disk\n└─vda1 252:1    0  30G  0 part /")
     add("lsblk -f", "NAME   FSTYPE FSVER LABEL UUID                                 FSAVAIL FSUSE% MOUNTPOINTS\nvda\n└─vda1 ext4   1.0         85015118-b76a-49dc-8ceb-ee1b43e971ad     22G    22% /")
     add("mount", "/dev/vda1 on / type ext4 (rw,relatime)\nproc on /proc type proc (rw,nosuid,nodev,noexec)")
@@ -298,7 +300,7 @@ Virtualization type:                  full""")
 
 def finish(commands, dirs, metadata, links, contents, boot, host, release, home=None):
     if home:
-        home.prepare(dirs, metadata, links, contents)
+        home.prepare(dirs, metadata, links, contents, commands)
     inventory.prune(dirs, metadata, links, contents)
     modules = (line.split() for line in contents["/proc/modules"].splitlines())
     commands["lsmod"] = "Module                  Size  Used by\n" + "".join(
@@ -358,6 +360,20 @@ def finish(commands, dirs, metadata, links, contents, boot, host, release, home=
     table = answers(host, release, boot, "recipes" if home else "orders")
     if home:
         home.answers(table, host, release)
+    # Only virtual nodes. Use the same major/minor pairs as the final lsblk view.
+    devices = {"null": (1, 3), "zero": (1, 5), "full": (1, 7),
+               "random": (1, 8), "urandom": (1, 9), "tty": (5, 0)}
+    for line in table["lsblk"].splitlines()[1:]:
+        name, numbers = line.split()[:2]
+        devices[name.lstrip("└─")] = tuple(map(int, numbers.split(":")))
+    for name, (major, minor) in devices.items():
+        block = name.startswith(("sda", "vda"))
+        mode, group, gid, bits = ("brw-rw----", "disk", 6, "660") if block else ("crw-rw-rw-", "root", 0, "666")
+        path = "/dev/" + name
+        contents[path] = ""
+        if name not in dirs["/dev"]:
+            dirs["/dev"].append(name)
+        commands["device "+path] = f"{mode} {group} {gid} {bits} {major} {minor} {major:x} {minor:x}"
     for key, text in table.items():
         commands["cloud "+key if " " in key else key] = text
         if key.endswith((" --version", " --help")):
@@ -391,6 +407,7 @@ def stage(root, site=HERE):
             data[path.relative_to(HERE/"bait").as_posix()] = path.read_text()
     if home:
         home.files(data, boot, host, site)
+    ram_kib = int(data["proc/meminfo"].split()[1])
     for name, value in data.items():
         if home:
             # PCI addresses cannot be host filenames on Windows.
@@ -407,7 +424,7 @@ def stage(root, site=HERE):
     app = "recipes" if home else "orders"
     replace(image, '    processes = json.loads((DATA / "cmdoutput.json").read_bytes())["command"]["ps"]',
             f'    import cloud\n    boot = cloud.datetime.fromisoformat("{boot.isoformat()}")\n'
-            + setup + f'    processes = cloud.processes(boot.strftime("%b%d"), "{app}")')
+            + setup + f'    processes = cloud.processes(boot.strftime("%b%d"), {ram_kib}, "{app}")')
     anchor = '    for name, data in (("image_dir",'
     replace(image, anchor, f'    cloud.finish(commands, dirs, metadata, links, contents, boot, "{host}", "{release}", {"mini" if home else "None"})\n'+anchor)
     profile = root/"src/profile.blood"
@@ -429,6 +446,14 @@ def stage(root, site=HERE):
     }}
     s.login_text = std.time.format_civil(std.time.utc(std.time.Timestamp {{ ns: s.login_ns }}), "%a %b %e %H:%M")
     let seconds = s.fs.host.uptime + s.fs.host.elapsed''')
+    # The three session rows are appended by the engine after the image rows.
+    for vsz, rss in ((14904, 8960), (8168, 4864), (10512, 4096)):
+        columns = f"{vsz:7} {rss:5}"
+        replace(clock, "0.1" + columns, f"{100*rss/ram_kib:.1f}" + columns)
+    top = root/"src/commands/top.blood"
+    percentages = ", ".join(f'"{100*rss/ram_kib:.1f}"' for rss in (8960, 4864, 5248))
+    replace(top, "    let mem = [", f"    let percent = [{percentages}]\n    let mem = [")
+    replace(top, "$state   0.0   0.1", "$state   0.0   ${percent[i]}")
     integrate(root, home)
     if home:
         home.integrate(root, replace, site)

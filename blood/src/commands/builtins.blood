@@ -21,7 +21,7 @@ priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
             "-x" => (is_dir(fs, p) || file_data(fs, p).is_some()) && metadata(fs, p).mode.contains("x"),
             "-w" => vfs_writable(fs, p) && (is_dir(fs, p) || file_data(fs, p).is_some()),
             "-d" => is_dir(fs, p),
-            "-f" => file_data(fs, p).is_some(),
+            "-f" | "-b" | "-c" => file_data(fs, p).is_some() && node_kind(fs, p) == w[i][1..],
             "-s" => !(file_data(fs, p) ?? "").is_empty(),
             "-e" | "-r" => is_dir(fs, p) || file_data(fs, p).is_some(),
             "-L" | "-h" => image_link(p).is_some(),

@@ -113,11 +113,132 @@ priv fn cloud_systemctl(w: Vec<str>) -> Reply {
     error_reply("Unknown command verb '$verb'.", 1)
 }
 
+priv fn hosts_lookup(fs: Vfs, key: str, address_only: bool) -> Reply {
+    let data = file_data(fs, "/etc/hosts") ?? return Reply { status: 2 }
+    for line in data.lines() {
+        let words = std.text.split_whitespace(line.split("#")[0])
+        if words.len() < 2 || !words.contains(key) { continue }
+        if address_only { return Reply { text: "${words[0]}\n" } }
+        return Reply { text: "$line\n" }
+    }
+    Reply { status: 2 }
+}
+
+priv fn disk_usage(fs: Vfs, w: Vec<str>) -> Reply {
+    let human = false
+    let paths: Vec<str> = []
+    for i in 1..w.len() {
+        let a = w[i]
+        if a == "-h" || a == "-H" || a == "--human-readable" { human = true }
+        else if a != "-k" && a != "--" {
+            if a.starts_with("-") { return error_reply("df: invalid option '$a'", 1) }
+            paths.push(a.clone())
+        }
+    }
+    let table = image_command(if human { "cloud df -h" } else { "df" }) ?? return Reply { status: 1 }
+    if paths.is_empty() { return Reply { text: table } }
+    let lines = table.lines()
+    let text = "${lines[0]}\n"
+    for label in paths {
+        let path = vfs_path(fs.cwd, label)
+        if !is_dir(fs, path) && file_data(fs, path).is_none() {
+            return error_reply("df: $label: No such file or directory", 1)
+        }
+        let best = ""
+        let length: u64 = 0
+        for i in 1..lines.len() {
+            let fields = std.text.split_whitespace(lines[i])
+            let mount = fields[fields.len()-1]
+            if fields[0] == path { best = lines[i].clone(); break }
+            if mount.len() > length && (mount == "/" || path == mount || path.starts_with("$mount/")) {
+                best = lines[i].clone()
+                length = mount.len()
+            }
+        }
+        text.push("$best\n")
+    }
+    Reply { text }
+}
+
+priv fn inspect_nodes(fs: Vfs, w: Vec<str>) -> Reply {
+    let cmd = w[0]
+    let brief = cmd == "file" && w.len() > 1 && w[1] == "-b"
+    let format = ""
+    let i: u64 = if brief { 2 } else { 1 }
+    if cmd == "stat" && w.len() > 2 && (w[1] == "-c" || w[1] == "--format") {
+        format = w[2].clone()
+        i = 3
+    }
+    if i >= w.len() { return error_reply("$cmd: missing operand", 1) }
+    let text = ""
+    while i < w.len() {
+        let label = w[i]
+        i += 1
+        let path = vfs_path(fs.cwd, label)
+        let directory = is_dir(fs, path)
+        let data = file_data(fs, path) ?? ""
+        if !directory && file_data(fs, path).is_none() { return error_reply("$cmd: cannot statx '$label': No such file or directory", 1) }
+        let m = metadata(fs, path)
+        let kind = if directory { "directory" } else { "regular file" }
+        let desc = if directory { "directory" } else if data.is_empty() { "empty" } else { "ASCII text" }
+        let size = if directory { "4096" } else { "${data.len()}" }
+        let bits = if directory { "755" } else { "644" }
+        let gid = "0"
+        let major = "0"
+        let minor = "0"
+        let hex_major = "0"
+        let hex_minor = "0"
+        let extra = ""
+        let blocks = "8"
+        if device_info(path) is .Some(f) {
+            let name = if f[0].starts_with("b") { "block" } else { "character" }
+            kind = "$name special file"
+            desc = "$name special (${f[4]}/${f[5]})"
+            size = "0"
+            blocks = "0"
+            gid = f[2].clone()
+            bits = f[3].clone()
+            major = f[4].clone()
+            minor = f[5].clone()
+            hex_major = f[6].clone()
+            hex_minor = f[7].clone()
+            extra = "Device type: $major,$minor\n"
+        } else if path.ends_with(".gz") && image_command("gzip $path") == .Some(data.clone()) {
+            desc = "gzip compressed data"
+            size = m.size.clone()
+        }
+        if cmd == "file" {
+            if !brief { text.push("$label: ") }
+            text.push("$desc\n")
+        } else if !format.is_empty() {
+            let keys = ["%F", "%s", "%a", "%A", "%u", "%U", "%g", "%G", "%t", "%T", "%Hr", "%Lr", "%n"]
+            let values = [kind.clone(), size.clone(), bits.clone(), m.mode.clone(), "0", m.owner.clone(), gid.clone(), m.group.clone(), hex_major.clone(), hex_minor.clone(), major.clone(), minor.clone(), label.clone()]
+            let row = format.clone()
+            for j in 0..keys.len() { row = std.text.replace(row, keys[j], values[j]) }
+            text.push("$row\n")
+        } else {
+            text.push("  File: $label\n  Size: $size\tBlocks: $blocks\tIO Block: 4096   $kind\n${extra}Access: (0$bits/${m.mode})  Uid: (    0/    ${m.owner})   Gid: (    $gid/    ${m.group})\n")
+        }
+        if text.len() > OUTPUT_LIMIT { return error_reply("$cmd: output limit", 1) }
+    }
+    Reply { text }
+}
+
 priv fn cloud_program(s: Session, w: Vec<str>, input: str) -> Option<Reply> {
     let cmd = w[0]
     let n = w.len()
     let arg = if n > 1 { w[1].clone() } else { "" }
     if cmd == "crontab" && s.user.name != "root" { return .None }
+    if (cmd == "cat" || cmd == "base64" || cmd == "wc") && n >= 2 && w[n-1].ends_with(".gz") {
+        let path = vfs_path(s.fs.cwd, w[n-1])
+        if image_command("gzip $path") is .Some(encoded) {
+            if file_data(s.fs, path) == .Some(encoded.clone()) {
+                let raw = std.enc.base64_decode_vec(std.bytes.of_str(encoded).view_of(), .Standard) ?? return .None
+                return .Some(byte_filter(w.slice(0, n-1), raw))
+            }
+        }
+    }
+    if cmd == "hostname" && arg == "-i" { return .Some(hosts_lookup(s.fs, s.fs.host.name, true)) }
     if image_command("path $cmd").is_none() { return .None }
     let key = std.text.join(w, " ")
     if n > 1 {
@@ -187,6 +308,8 @@ priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
     let cmd = w[0]
     let n = w.len()
     let last = w[n-1]
+    if cmd == "df" { return disk_usage(s.fs, w) }
+    if cmd == "file" || cmd == "stat" { return inspect_nodes(s.fs, w) }
     if cmd == "lspci" {
         let slot = ""
         let mode = ""
@@ -252,21 +375,12 @@ priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
         if arg != "passwd" && arg != "group" && arg != "hosts" && arg != "services" { return error_reply("Unknown database: $arg", 1) }
         let data = file_data(s.fs, "/etc/$arg") ?? return error_reply("Unknown database: $arg", 1)
         if n == 2 { return Reply { text: data } }
+        if arg == "hosts" { return hosts_lookup(s.fs, last, false) }
         for line in data.lines() {
             let fields = line.split(":")
             if line.starts_with("$last:") || fields.len() > 2 && fields[2] == last { return Reply { text: "$line\n" } }
         }
         return Reply { status: 2 }
-    }
-    if cmd == "stat" {
-        if n == 1 { return error_reply("stat: missing operand", 1) }
-        let path = vfs_path(s.fs.cwd, last)
-        let data = file_data(s.fs, path) ?? return error_reply("stat: cannot statx '$last': No such file or directory", 1)
-        if arg == "-c" && n >= 4 {
-            if w[2] == "%s" { return Reply { text: "${data.len()}\n" } }
-            if w[2] == "%n" { return Reply { text: "$last\n" } }
-        }
-        return Reply { text: "  File: $last\n  Size: ${data.len()}\tBlocks: 8\tIO Block: 4096   regular file\nAccess: (0644/-rw-r--r--)  Uid: (    0/    root)   Gid: (    0/    root)\n" }
     }
     if cmd == "sysctl" && n > 1 {
         let path = std.text.join(last.split("."), "/")
@@ -345,8 +459,7 @@ priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
     }
     if cmd == "systemd-analyze" && arg == "time" || cmd == "loginctl" && arg == "list-sessions" ||
         cmd == "timedatectl" && arg == "status" || cmd == "blkid" && arg == "/dev/vda1" ||
-        cmd == "dmesg" && (arg == "-T" || arg == "-k") || cmd == "lsblk" && arg == "-l" ||
-        cmd == "df" && arg == "-k" {
+        cmd == "dmesg" && (arg == "-T" || arg == "-k") || cmd == "lsblk" && arg == "-l" {
         return Reply { text: image_command(cmd) ?? "" }
     }
     if cmd == "systemd-detect-virt" && arg == "-q" { return Reply {} }
