@@ -44,7 +44,7 @@ KERNEL = ("pool_workqueue_release kworker/R-rcu_gp kworker/R-sync_wq kworker/R-s
 def failed_logins(boot, host):
     """Invented background noise, as on any server with SSH open. Documentation addresses only."""
     pick = random.Random(1)
-    names = ("admin", "test", "user", "oracle", "ubuntu", "git", "ftpuser", "guest", "pi", "hadoop")
+    names = ("admin", "test", "user", "oracle", "debian", "git", "ftpuser", "guest", "support", "hadoop")
     lines, at = [], boot+timedelta(minutes=6)
     while len(lines) < 190:
         at += timedelta(seconds=pick.randint(600, 9000))

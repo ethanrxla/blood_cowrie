@@ -176,7 +176,10 @@ def main():
         return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
     def comm(row):
-        return row["COMMAND"].split()[0].rsplit("/", 1)[-1].strip("[]")
+        command = row["COMMAND"]
+        if command.startswith("[") and command.endswith("]"):
+            return command[1:-1]  # Kernel thread names may contain slashes.
+        return command.split()[0].rsplit("/", 1)[-1].strip("[]")
 
     commands["ps -e"] = "".join(
         f"{r['PID']:7} {r.get('TTY', '?'):<8} {process_time(r)} {comm(r)}\n" for r in processes)
