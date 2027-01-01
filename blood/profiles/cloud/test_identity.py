@@ -18,7 +18,7 @@ out = Path(sys.argv[1]).resolve()
 config = tomllib.loads((out/"site.toml").read_text())
 assert config["llm"]["backend"] == "disabled"
 assert not any(config[k]["enabled"] for k in ("ssh", "telnet", "discord"))
-assert config["ssh"]["ssh_version"] == "SSH-2.0-OpenSSH_10.0p1 Debian-7+deb13u4"
+assert config["ssh"]["ssh_version"] == "SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4"
 kernel = "6.12.48+deb13-amd64"
 env = dict(os.environ, COWRIE_SHELL_MODE="shell", COWRIE_PTY="1", COWRIE_BRIDGE_ID="12345", COWRIE_SHELL_USER="root",
            COWRIE_PEER="198.51.100.27", COWRIE_LOCAL_IP="127.0.0.1",
