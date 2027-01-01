@@ -50,6 +50,12 @@ priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
     let p = proc_view(fs, parts[2]) ?? return .None
     let name = vfs_name(path)
     if name == "comm" { return .Some("${p.comm}\n") }
+    if name == "cgroup" {
+        if p.pid == 1 { return .Some("0::/init.scope\n") }
+        if p.parent == 2 || p.pid == 2 { return .Some("0::/\n") }
+        if p.pid >= 1000 { return .Some("0::/user.slice/user-${p.uid}.slice/session-${fs.shell.pid % 400 + 3}.scope\n") }
+        return .Some("0::/system.slice/${p.comm}.service\n")
+    }
     if name == "cmdline" { return .Some("${p.args}\x00") }
     let state = if p.pid == fs.process.pid && p.pid != 1 { "R" } else { "S" }
     if name == "stat" {

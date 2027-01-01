@@ -7,27 +7,47 @@ priv fn filename_matches(name: str, pattern: str) -> bool {
     prefix_length(name, pattern, true) == .Some(name.len())
 }
 
+priv const WORD_LIMIT: u64 = 1024
+
+// Each part between slashes can hold a pattern, as in /proc/[0-9]*/stat.
 priv fn expand_glob(fs: Vfs, value: str, mut words: Vec<str>) -> bool {
-    let prefix = ""
-    let pattern = value.clone()
-    let dir = fs.cwd.clone()
-    let slash: Option<u64> = try std.text.rfind(value, "/")
-    if slash is .Some(pos) {
-        prefix = value[..pos+1].clone()
-        pattern = value[pos+1..].clone()
-        dir = vfs_path(fs.cwd, prefix)
-    }
-    let before = words.len()
-    if is_dir(fs, dir) {
-        let names = vfs_listing(fs, dir, pattern.starts_with("."))
-        if names.status != 0 { return false }
-        for name in names.text.lines() {
-            if name == "." || name == ".." || !filename_matches(name, pattern) { continue }
-            if words.len() >= 128 { return false }
-            words.push("$prefix$name")
+    let found: Vec<str> = [if value.starts_with("/") { "/" } else { "" }]
+    let parts = value.split("/")
+    let first = true
+    let last: u64 = 0
+    for k in 0..parts.len() { if !parts[k].is_empty() { last = k } }
+    for k in 0..parts.len() {
+        let pattern = parts[k].clone()
+        if pattern.is_empty() { continue }
+        let wild = pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
+        let next: Vec<str> = []
+        for base in found {
+            let join = if first { base.clone() } else { "$base/" }
+            if !wild {
+                let path = vfs_path(fs.cwd, "$join$pattern")
+                if is_dir(fs, path) || (k == last && file_data(fs, path).is_some()) { next.push("$join$pattern") }
+                continue
+            }
+            let dir = if join.is_empty() { fs.cwd.clone() } else { vfs_path(fs.cwd, join) }
+            if !is_dir(fs, dir) { continue }
+            let names = vfs_listing(fs, dir, pattern.starts_with("."))
+            if names.status != 0 { return false }
+            for name in names.text.lines() {
+                if name == "." || name == ".." || !filename_matches(name, pattern) { continue }
+                if k < last && !is_dir(fs, vfs_path(dir, name)) { continue }
+                if next.len() >= WORD_LIMIT { return false }
+                next.push("$join$name")
+            }
         }
+        found = move next
+        first = false
     }
-    if before == words.len() { words.push(value.clone()) }
+    if found.is_empty() || first { words.push(value.clone()); return true }
+    let tail = if value.ends_with("/") { "/" } else { "" }
+    for item in found {
+        if words.len() >= WORD_LIMIT { return false }
+        words.push("$item$tail")
+    }
     true
 }
 
@@ -95,4 +115,10 @@ test "bounded find and sed stay in the simulated tree" {
     assert q.text == "a/data\n"
     let assert .Some(a) = dispatch(mut s, "echo -n abba | sed 's/b/X/g'")
     assert a.text == "aXXa"
+}
+
+test "patterns may appear in any part of a path" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "mkdir -p g/a1/x g/a2 g/b; touch g/a1/f g/a2/f g/b/f; echo g/a*/f; echo g/[ab]?/; echo g/*/x; echo g/z*/f; ls -d /proc/[0-9]* | wc -l | grep -c '^0'")
+    assert a.text == "g/a1/f g/a2/f\ng/a1/ g/a2/\ng/a1/x\ng/z*/f\n0\n"
 }

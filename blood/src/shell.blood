@@ -524,7 +524,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 } else if !values.is_empty() && (w.contains("\x01") || w.contains("\x02")) && !w.contains("=") {
                     if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(Reply { status: 2 }) }
                 } else { words.push(move value) }
-                if words.len() > 128 { return .Some(Reply { status: 2 }) }
+                if words.len() > WORD_LIMIT { return .Some(Reply { status: 2 }) }
             }
             if !piped { invert = false }
             while st.literal_head && !words.is_empty() && words[0] == "!" {
