@@ -208,7 +208,7 @@ priv fn vfs_listing(fs: Vfs, dir: str, hidden: bool) -> Reply {
         }
     }
     if vfs_parent(dir) == "/proc" && proc_view(fs, vfs_name(dir)).is_some() {
-        for name in ["cmdline", "comm", "stat", "status"] { names.push(name.clone()) }
+        for name in ["cgroup", "cmdline", "comm", "stat", "status"] { names.push(name.clone()) }
     }
     if dir == "/proc/sys/kernel" {
         for name in ["hostname", "osrelease", "ostype", "version"] { names.push(name.clone()) }

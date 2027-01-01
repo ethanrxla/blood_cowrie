@@ -214,6 +214,8 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         let limit = policy.idle_seconds * 1000
         if !Pause.wait(std.num.min(s.delay_ms, limit)) || s.delay_ms > limit { return false }
     }
+    // Before the reply goes out: a quick visitor is gone as soon as it arrives.
+    if !invalid { remember_visitor(mut s, policy) }
     let stop = false
     if result is .Some(reply) {
         if verifying && reply.status == 0 && reply.text.starts_with("passwd: password updated") {
@@ -262,6 +264,8 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfer
     if policy.protocol == "ssh" {
         s.terminal = policy.command != "exec"
         begin_shell(mut s, policy.username, policy)
+        recall_visitor(mut s, policy)
+        s.remembered = keep_disk(s.fs)
         let ready = std.json.encode(shell_prompt(s))
         std.sys.Stdio.write_out("$ready\n") ?? return 1
     } else { start_processes(mut s, std.time.wall_ns().to_u64()); site_init(mut s) }
@@ -309,6 +313,8 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfer
                 if policy.protocol == "ssh" && policy.command == "exec" {
                     s = Session { terminal: false }
                     begin_shell(mut s, policy.username, policy)
+                    recall_visitor(mut s, policy)
+                    s.remembered = keep_disk(s.fs)
                 }
                 line.clear()
                 overflow = false

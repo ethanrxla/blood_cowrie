@@ -19,7 +19,7 @@ priv fn split_expansion(word: str, values: Vec<str>, tokens: Vec<str>, args: Vec
         if quoted && (tokens[index] == r"$@" || tokens[index] == r"${@}") {
             for j in 0..args.len() {
                 if j > 0 {
-                    if words.len() >= 128 { return false }
+                    if words.len() >= WORD_LIMIT { return false }
                     words.push(field.clone())
                     field = ""
                 }
@@ -32,7 +32,7 @@ priv fn split_expansion(word: str, values: Vec<str>, tokens: Vec<str>, args: Vec
         for c in values[index].chars() {
             if c == 32 || c == 9 || c == 10 {
                 if keep {
-                    if words.len() >= 128 { return false }
+                    if words.len() >= WORD_LIMIT { return false }
                     words.push(field.clone())
                     field = ""
                     keep = false
@@ -44,7 +44,7 @@ priv fn split_expansion(word: str, values: Vec<str>, tokens: Vec<str>, args: Vec
         }
     }
     if keep { words.push(move field) }
-    words.len() <= 128
+    words.len() <= WORD_LIMIT
 }
 
 priv fn scoped_command(mut s: Session, w: Vec<str>, input: str, start: u64) -> Reply {

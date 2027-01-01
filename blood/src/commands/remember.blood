@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Files a visitor leaves on the simulated disk are still there when the same
+// address connects again. Saved as data next to the login state, never executed.
+priv const REMEMBER_BYTES: u64 = 262144
+// Leave room to write on the next visit. A fuller disk keeps the previous save.
+priv const REMEMBER_ITEMS: u64 = 64
+
+@derive(std.Json)
+priv struct KeptFile { path: str, data: str, size: u64 = 0 }
+
+@derive(std.Json)
+priv struct Kept { files: Vec<KeptFile> = [], modes: Vec<KeptFile> = [], dirs: Vec<str> = [], removed: Vec<str> = [] }
+
+priv fn keep_disk(fs: Vfs) -> str {
+    let kept = Kept {}
+    for f in fs.files { if f.changed { kept.files.push(KeptFile { path: f.path.clone(), data: f.data.clone(), size: f.size }) } }
+    for m in fs.modes { kept.modes.push(KeptFile { path: m.path.clone(), data: m.data.clone() }) }
+    let seed = Vfs {}
+    for dir in fs.dirs { if !seed.dirs.contains(dir) { kept.dirs.push(dir.clone()) } }
+    for path in fs.removed { kept.removed.push(path.clone()) }
+    if kept.files.is_empty() && kept.modes.is_empty() && kept.dirs.is_empty() && kept.removed.is_empty() { return "" }
+    if kept.files.len()+kept.dirs.len() > REMEMBER_ITEMS || kept.modes.len() > REMEMBER_ITEMS || kept.removed.len() > REMEMBER_ITEMS { return "" }
+    let text = std.json.encode(kept)
+    if text.len() > REMEMBER_BYTES { "" } else { text }
+}
+
+priv fn restore_disk(mut fs: Vfs, text: str) -> bool {
+    let .Ok(kept) = try std.json.decode<Kept>(text) else { return false }
+    if kept.files.len()+kept.dirs.len() > REMEMBER_ITEMS || kept.modes.len() > REMEMBER_ITEMS || kept.removed.len() > REMEMBER_ITEMS { return false }
+    for dir in kept.dirs { if vfs_path("/", dir) == dir && !fs.dirs.contains(dir) { fs.dirs.push(dir.clone()) } }
+    for f in kept.files {
+        if vfs_path("/", f.path) != f.path || f.data.len() > VFS_BYTES { continue }
+        fs.files.retain(|old| old.path != f.path)
+        fs.files.push(VFile { path: f.path.clone(), data: f.data.clone(), size: f.size, changed: true })
+    }
+    for m in kept.modes { fs.modes.push(VFile { path: m.path.clone(), data: m.data.clone() }) }
+    for path in kept.removed { fs.removed.push(path.clone()) }
+    true
+}
+
+priv fn visitor_dir(policy: LocalPolicy) -> str {
+    if policy.protocol != "ssh" || policy.state_file.is_empty() || policy.peer.is_empty() { return "" }
+    for c in policy.peer.chars() { if !((c >= 48 && c <= 57) || c == 46) { return "" } }
+    "${vfs_parent(policy.state_file)}/visitors"
+}
+
+priv fn recall_visitor(mut s: Session, policy: LocalPolicy) needs { std.sys.Fs } {
+    let dir = visitor_dir(policy)
+    if dir.is_empty() { return }
+    let path = "$dir/${policy.peer}.json"
+    let info = std.sys.Fs.stat(path) ?? return
+    if info.len > REMEMBER_BYTES { return }
+    let text = std.sys.Fs.read_text(path) ?? return
+    let _ = restore_disk(mut s.fs, text)
+}
+
+// A missing folder or a full disk only means the visitor is forgotten.
+priv fn remember_visitor(mut s: Session, policy: LocalPolicy) needs { std.sys.Fs } {
+    let dir = visitor_dir(policy)
+    if dir.is_empty() { return }
+    let text = keep_disk(s.fs)
+    if text == s.remembered || text.is_empty() { return }
+    s.remembered = text.clone()
+    if !has_room(dir, text.len(), policy.storage_bytes / 4) { return }
+    let data = std.bytes.Bytes.new()
+    data.push_str_range(text, 0, text.len())
+    std.sys.Fs.write_atomic("$dir/${policy.peer}.json", data.view_of()) ?? return
+}
+
+test "a returning visitor finds the files, folders and deletions left behind" {
+    let s = Session {}
+    let assert .Some(_) = dispatch(mut s, "mkdir -p /tmp/a/b; echo one > /tmp/.mark; echo 'echo hi' > /tmp/a/x.sh; chmod +x /tmp/a/x.sh; rm /etc/os-release")
+    let text = keep_disk(s.fs)
+    let again = Session {}
+    assert keep_disk(again.fs).is_empty() && !restore_disk(mut again.fs, "{bad")
+    assert restore_disk(mut again.fs, text) && keep_disk(again.fs) == text
+    let assert .Some(r) = dispatch(mut again, "cat /tmp/.mark; /tmp/a/x.sh; ls -d /tmp/a/b")
+    assert r.text == "one\nhi\n/tmp/a/b\n"
+}
+
+test "arithmetic runs substitutions and time moves with delays" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, "S=$$(date +%s); top -bn2 -d 3 >/dev/null 2>&1; echo $$(( $$(date +%s) - S )); echo $$(( $$(echo 4) * $${#S} > 2 )); sleep 2; echo $$(( $$(date +%s) - $$S ))")
+    assert r.text == "3\n1\n5\n"
+    let assert .Some(f) = dispatch(mut s, "x=$$(echo kept > note; echo y); cat note; echo $$x")
+    assert f.text == "kept\ny\n"
+}
