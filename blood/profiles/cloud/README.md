@@ -56,4 +56,6 @@ without comments. An unconfigured bridge generates only an Ed25519 key.
 The shell simulates common arguments. It never runs the guest's Python,
 starts services or installs packages on the host. Python support here is
 limited to printing literal strings and integers. The guest NIC uses
-192.0.2.20 even behind a relay. Transport logs retain the actual endpoints.
+192.0.2.20 even behind a relay. On a public server, set GUEST_ADDRESS to the
+address visitors connect to when building, so the guest reports the same one.
+Do not commit that address. The identity test expects the default. Transport logs retain the actual endpoints.
