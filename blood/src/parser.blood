@@ -30,6 +30,7 @@ priv struct Stage {
     error_append: bool = false
     merge_error: bool = false
     merge_before: bool = false
+    to_error: bool = false
     after: str = ""
 }
 
@@ -119,6 +120,21 @@ priv fn parse_words(line: str, depth: u64, case_pattern: bool) -> Option<Vec<Sta
         let pattern = case_pattern || (part.words.len() >= 2 && (part.words[0] == "[[" || part.words[1] == "[[") &&
             (part.words[part.words.len()-1] == "==" || part.words[part.words.len()-1] == "=" || part.words[part.words.len()-1] == "!="))
         if c == 10 && quote == 0 && !started && part.words.is_empty() && dest == 0 { i += 1; continue }
+        let digit: u64 = if c == 49 { 1 } else { 0 }
+        if !end && !started && quote == 0 && dest == 0 && (c == 49 || c == 62) && i+digit+2 < line.len() && line.byte(i+digit) == 62 &&
+            line.byte(i+digit+1) == 38 && (line.byte(i+digit+2) == 49 || line.byte(i+digit+2) == 50) &&
+            (i+digit+3 == line.len() || word_break(line.byte(i+digit+3))) {
+            if line.byte(i+digit+2) == 50 { part.to_error = true }
+            i += digit+3
+            continue
+        }
+        if !end && quote == 0 && dest == 0 && (c == 38 || c == 124) && i+1 < line.len() && line.byte(i+1) == c && !part.words.is_empty() &&
+            part.words[0] == "[[" && !(started && word.to_str() == "]]") && part.words[part.words.len()-1] != "]]" {
+            if started { part.words.push(word.to_str() ?? return .None); word.clear(); started = false }
+            part.words.push(line[i..i+2].clone())
+            i += 2
+            continue
+        }
         if !end && !started && quote == 0 && dest == 0 && (c == 49 || c == 50) &&
             i + 1 < line.len() && line.byte(i+1) == 62 {
             i += 1

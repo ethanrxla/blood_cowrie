@@ -369,6 +369,12 @@ priv fn brace_expand(source: str) -> str {
     line
 }
 
+test "double brackets join tests and output can move to the error stream" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "[[ 1 == 1 && a != b ]] && echo one; [[ 1 == 2 || a == a* ]] && echo two; echo gone >&2 2>/dev/null; echo lost >&2 | wc -l; echo x 1>&2")
+    assert a.text == "one\ntwo\ngone\nlost\n0\nx\n"
+}
+
 test "helpers run, hash, count and expand like their originals" {
     let s = Session {}
     let assert .Some(a) = dispatch(mut s, "echo abc | md5sum; echo 'a b' | xargs -n1 echo; printf 'x\\ny\\n' | xargs -I{} echo '<{}>'; echo abc | rev; seq 3 | paste -sd,; timeout 2 echo t")

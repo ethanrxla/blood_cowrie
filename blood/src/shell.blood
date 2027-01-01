@@ -587,6 +587,11 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 r.diagnostic = r.text.clone()
                 r.text = ""
             }
+            if st.to_error {
+                r.text.push(r.diagnostic)
+                r.diagnostic = r.text.clone()
+                r.text = ""
+            }
             if st.merge_error && (!st.merge_before || st.redirect.is_empty()) {
                 r.text.push(r.diagnostic)
                 r.diagnostic = ""
