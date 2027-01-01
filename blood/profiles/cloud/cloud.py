@@ -29,7 +29,7 @@ PACKAGES = {
 PACKAGES.update(inventory.VERSIONS)
 
 
-def processes(start):
+def processes(start, app="orders"):
     rows = [
         (1, 0, "root", "/sbin/init"), (2, 0, "root", "[kthreadd]"),
         (184, 1, "root", "/usr/lib/systemd/systemd-journald"),
@@ -45,7 +45,7 @@ def processes(start):
         (532, 1, "root", "nginx: master process /usr/sbin/nginx"),
         (533, 532, "www-data", "nginx: worker process"),
     ]
-    return [dict(PID=pid, PPID=parent, USER=user, COMMAND=cmd, START=start,
+    return [dict(PID=pid, PPID=parent, USER=user, COMMAND=cmd.replace("orders", app), START=start,
                  STAT="S" if parent else "Ss", RSS=0 if pid == 2 else 5242880,
                  VSZ=0 if pid == 2 else 67108864, MEM=0 if pid == 2 else 0.5)
             for pid, parent, user, cmd in rows]
@@ -136,7 +136,7 @@ Hugepagesize:       2048 kB""",
     return data
 
 
-def answers(host, kernel, boot):
+def answers(host, kernel, boot, app="orders"):
     packages = "".join(f"ii  {p:<36} {v:<24} amd64  {p}\n" for p,v in PACKAGES.items())
     addr = f"""1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 state UNKNOWN
     link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
@@ -218,7 +218,7 @@ Virtualization type:                  full""")
     add("dpkg --print-architecture", "amd64")
     add("cloud-init status", "status: done")
     add("cloud-id", "digitalocean")
-    add("uptime -s", boot.strftime("%F %T"))
+    add("uptime -s", boot.strftime("%Y-%m-%d %H:%M:%S"))
     add("lsb_release -a", "Distributor ID:\tDebian\nDescription:\tDebian GNU/Linux 13 (trixie)\nRelease:\t13\nCodename:\ttrixie")
     for flag, row in zip("idrc", table["lsb_release -a"].splitlines()):
         add("lsb_release -"+flag, row)
@@ -244,7 +244,7 @@ Virtualization type:                  full""")
     units = {
         "cron": ("running", "cron"),
         "nginx": ("running", "nginx"),
-        "orders": ("running", "orders"),
+        app: ("running", app),
         "postgresql": ("exited", "PostgreSQL RDBMS"),
         "postgresql@17-main": ("running", "PostgreSQL Cluster 17-main"),
         "ssh": ("running", "OpenBSD Secure Shell server"),
@@ -254,7 +254,7 @@ Virtualization type:                  full""")
     for unit, (state, desc) in units.items():
         for verb, result in {
             "is-active": "active",
-            "status": f"● {unit}.service - {desc}\n     Loaded: loaded (enabled)\n     Active: active ({state}) since {boot:%a %F %T} UTC",
+            "status": f"● {unit}.service - {desc}\n     Loaded: loaded (enabled)\n     Active: active ({state}) since {boot:%a %Y-%m-%d %H:%M:%S} UTC",
             "show": f"Id={unit}.service\nDescription={desc}\nLoadState=loaded\nActiveState=active\nSubState={state}",
         }.items():
             add(f"systemctl {verb} {unit}|systemctl {verb} {unit}.service", result)
@@ -267,7 +267,7 @@ Virtualization type:                  full""")
             if driver:
                 add(f"driver {slot}", f"\tKernel driver in use: {driver}")
         add("lspci" + (" -"+mode if mode else ""), "\n".join(rows))
-    add("journalctl", "\n".join(f"{boot:%b %d %T} {host} systemd[1]: Started {unit}.service."
+    add("journalctl", "\n".join(f"{boot:%b %d %H:%M:%S} {host} systemd[1]: Started {unit}.service."
                                 for unit in units))
     add("systemd-analyze", "Startup finished in 2.113s (kernel) + 7.007s (userspace) = 9.120s")
     add("loginctl", "SESSION UID USER SEAT TTY\n      1   0 root -    pts/0")
@@ -296,7 +296,9 @@ Virtualization type:                  full""")
     return table
 
 
-def finish(commands, dirs, metadata, links, contents, boot, host, release):
+def finish(commands, dirs, metadata, links, contents, boot, host, release, home=None):
+    if home:
+        home.prepare(dirs, metadata, links, contents)
     inventory.prune(dirs, metadata, links, contents)
     modules = (line.split() for line in contents["/proc/modules"].splitlines())
     commands["lsmod"] = "Module                  Size  Used by\n" + "".join(
@@ -335,19 +337,28 @@ def finish(commands, dirs, metadata, links, contents, boot, host, release):
         links.pop(path, None)
     for directory in ("/usr/bin", "/usr/sbin", "/usr/local/bin"):
         metadata[directory] = [r.replace("\t-rw-r--r--\t", "\t-rwxr-xr-x\t") for r in metadata[directory]]
+    obsolete = ("/sys/block/vdb", "/sys/class/block/vdb", "/proc/969/")
+    stale_names = ("vdb", "sdb", "hd", "sr0", "eth1", "ens", "enp")
+    if home:
+        stale_names += ("vda",)
+    else:
+        obsolete += ("/sys/devices/system/cpu/cpu1", "/sys/devices/system/cpu/cpu2")
+        stale_names += ("cpu1", "cpu2", "sda")
     for group in (dirs, links, metadata, contents):
         for key in list(group):
-            if key.startswith(("/sys/devices/system/cpu/cpu1", "/sys/devices/system/cpu/cpu2",
-                               "/sys/block/vdb", "/sys/class/block/vdb", "/proc/969/")):
+            if key.startswith(obsolete):
                 del group[key]
     for directory, items in dirs.items():
         if directory in ("/dev", "/sys/block", "/sys/class/block", "/sys/class/net", "/proc", "/sys/devices/system/cpu"):
             def stale(name):
-                return (name.startswith(("cpu1", "cpu2", "vdb", "sda", "sdb", "hd", "sr0", "eth1", "ens", "enp"))
+                return (name.startswith(stale_names)
                         or directory == "/proc" and name.isdigit())
             items[:] = [n for n in items if not stale(n)]
             metadata[directory] = [r for r in metadata.get(directory, []) if not stale(r.split("\t")[0])]
-    for key, text in answers(host, release, boot).items():
+    table = answers(host, release, boot, "recipes" if home else "orders")
+    if home:
+        home.answers(table, host, release)
+    for key, text in table.items():
         commands["cloud "+key if " " in key else key] = text
         if key.endswith((" --version", " --help")):
             commands[key] = text
@@ -360,8 +371,13 @@ def replace(path, anchor, value):
     path.write_text(text.replace(anchor, value))
 
 
-def stage(root):
-    config = tomllib.loads((HERE/"site.toml").read_text())
+def stage(root, site=HERE):
+    home = None
+    if site != HERE:
+        sys.path.insert(0, str(site))
+        import mini as home
+        home.configure(inventory, PACKAGES)
+    config = tomllib.loads((site/"site.toml").read_text())
     host = config["honeypot"]["hostname"]
     release = config["shell"]["kernel_version"]
     boot = (datetime.now(timezone.utc)-timedelta(days=8, hours=3)).replace(microsecond=0)
@@ -373,24 +389,31 @@ def stage(root):
     for path in (HERE/"bait").rglob("*"):
         if path.is_file() and not path.is_symlink() and not path.name.startswith(".env") and "__pycache__" not in path.parts:
             data[path.relative_to(HERE/"bait").as_posix()] = path.read_text()
+    if home:
+        home.files(data, boot, host, site)
     for name, value in data.items():
+        if home:
+            # PCI addresses cannot be host filenames on Windows.
+            name = name.replace(":", "@colon@")
         path = fs/name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(value.replace("@BOOT@", boot.strftime("%FT%T+00:00"))
-                        .replace("@DAY@", (boot+timedelta(days=7)).strftime("%d/%b/%Y")).rstrip()+"\n")
+        path.write_text(value.replace("@BOOT@", boot.strftime("%Y-%m-%dT%H:%M:%S+00:00"))
+                        .replace("@DAY@", (boot+timedelta(days=7)).strftime("%d/%b/%Y")).rstrip()+"\n", newline="\n")
         stamp = boot + (timedelta(days=7) if "@DAY@" in value else timedelta())
         os.utime(path, (stamp.timestamp(), stamp.timestamp()))
     # Use the engine's process generator for ps, top, pgrep and /proc/PID.
     image = root/"tools/image.py"
+    setup = "    import mini\n    mini.configure(cloud.inventory, cloud.PACKAGES)\n" if home else ""
+    app = "recipes" if home else "orders"
     replace(image, '    processes = json.loads((DATA / "cmdoutput.json").read_bytes())["command"]["ps"]',
             f'    import cloud\n    boot = cloud.datetime.fromisoformat("{boot.isoformat()}")\n'
-            '    processes = cloud.processes(boot.strftime("%b%d"))')
+            + setup + f'    processes = cloud.processes(boot.strftime("%b%d"), "{app}")')
     anchor = '    for name, data in (("image_dir",'
-    replace(image, anchor, f'    cloud.finish(commands, dirs, metadata, links, contents, boot, "{host}", "{release}")\n'+anchor)
+    replace(image, anchor, f'    cloud.finish(commands, dirs, metadata, links, contents, boot, "{host}", "{release}", {"mini" if home else "None"})\n'+anchor)
     profile = root/"src/profile.blood"
     replace(profile, "priv fn site_init(mut s: Session) { }", f'''priv fn site_init(mut s: Session) {{
     s.fs.host = HostProfile {{ name: "{host}", release: "{release}", build: "{config['shell']['kernel_build_string']}" }}
-    s.boot_text = "{boot:%a %b %e %T %Y}"
+    s.boot_text = "{boot:%a %b} {boot.day:2} {boot:%H:%M:%S %Y}"
     s.vars.push(VFile {{ path: "LANG", data: "C.UTF-8" }})
     s.vars.push(VFile {{ path: "TERM", data: "xterm-256color" }})
 }}''')
@@ -406,13 +429,15 @@ def stage(root):
     }}
     s.login_text = std.time.format_civil(std.time.utc(std.time.Timestamp {{ ns: s.login_ns }}), "%a %b %e %H:%M")
     let seconds = s.fs.host.uptime + s.fs.host.elapsed''')
-    integrate(root)
+    integrate(root, home)
+    if home:
+        home.integrate(root, replace, site)
     packages = root/"src/commands/packages.blood"
     replace(packages, "_i386.deb", "_amd64.deb")
 
 
 
-def integrate(root):
+def integrate(root, home):
     src = root/"src"
     cmds = src/"commands"
     replace(src/"shell.blood", '    if cmd == "type" && n == 2', '''    if cmd == "php" { return .None }
@@ -442,8 +467,9 @@ def integrate(root):
         return .Some(text)
     }''')
     replace(cmds/"host.blood", '${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00', '$seconds.00 $idle.00')
-    # The simulated NIC always has the profile address, even behind a local relay.
-    replace(src/"main.blood", 's.local_text = policy.local_address.clone()', f's.local_text = "{IP}"')
+    # Only the droplet has a fixed address behind a relay.
+    if not home:
+        replace(src/"main.blood", 's.local_text = policy.local_address.clone()', f's.local_text = "{IP}"')
     replace(src/"config/local.blood", '    site: SiteSettings', '    public_keys: str = ""\n    site: SiteSettings')
     replace(src/"main.blood", '            policy.session = id.clone()', '''            policy.public_keys = std.sys.Env.var("COWRIE_PUBLIC_KEYS") ?? ""
             policy.session = id.clone()''')
@@ -452,4 +478,4 @@ def integrate(root):
     cloud_tcp(mut s)''')
 
 if __name__ == "__main__":
-    stage(Path(sys.argv[1]))
+    stage(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else HERE)
