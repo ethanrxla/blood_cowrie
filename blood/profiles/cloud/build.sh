@@ -10,6 +10,11 @@ trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/blood"
 cp -r "$root"/{tools,src,package.blood,package.lock} "$stage/blood/"
 ln -s "$root/../src" "$stage/src"
+if [[ -n ${GUEST_ADDRESS:-} ]]; then
+  cp -r "$here" "$stage/profile"
+  here="$stage/profile"
+  python3 "$here/address.py" "$here" "$stage/blood" "$GUEST_ADDRESS"
+fi
 cp "$here/cloud.py" "$here/inventory.py" "$stage/blood/tools/"
 python3 "$here/cloud.py" "$stage/blood"
 cd "$stage/blood"
