@@ -36,12 +36,17 @@ priv struct LocalPolicy {
     version: str = ""
     username: str = ""
     password: str = ""
+    username_bytes: u64 = 0
+    password_bytes: u64 = 0
+    username_truncated: bool = false
+    password_truncated: bool = false
     realm: str = ""
     input: str = ""
     fingerprint: str = ""
     option_name: str = ""
     option_byte: u8 = 0
     command: str = ""
+    ssh_pty: bool = false
     width: u32 = 0
     height: u32 = 0
     arch: str = ""

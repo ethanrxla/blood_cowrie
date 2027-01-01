@@ -6,23 +6,33 @@ namespace cowrie
 priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     if s.nesting >= 4 || s.parents.len() >= 8 { return error_reply("bash: nesting limit", 2) }
     let script = ""
+    let name = w[0].clone()
     let args: Vec<str> = []
     if w.len() > 1 && w[1] == "-c" {
-        if w.len() > 2 { script = std.text.join(w.slice(2, w.len()), " ") }
+        if w.len() < 3 { return error_reply("$name: -c: option requires an argument", 2) }
+        script = w[2].clone()
+        if w.len() > 3 { name = w[3].clone(); args = w.slice(4, w.len()) }
     } else if s.piped || !input.is_empty() { script = input.clone() }
     else if w.len() > 1 && !w[1].starts_with("-") {
         let path = vfs_path(s.fs.cwd, w[1])
         if is_dir(s.fs, path) { return error_reply("${w[0]}: ${w[1]}: Is a directory", 126) }
         script = file_data(s.fs, path) ?? return error_reply("${w[0]}: ${w[1]}: No such file or directory", 127)
+        name = w[1].clone()
         args = w.slice(2, w.len())
     } else {
         s.parents.push(Login { user: s.user.clone(), cwd: s.fs.cwd.clone(), previous: s.fs.previous.clone(), vars: s.vars.clone() })
         return Reply {}
     }
     let child = s.clone()
+    child.argv0 = name
+    child.dash = w[0] == "sh"
+    child.login_shell = false
+    child.interactive = false
+    child.errexit = false
     child.nesting += 1
     child.parents.clear()
     child.positional = move args
+    child.fs.caller = s.fs.shell.clone()
     child.shell_pid = s.next_pid
     child.delay_ms = 0
     let out = ""
@@ -33,7 +43,7 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     for row in rows {
         if child.budget == 0 { return error_reply("bash: command limit", 2) }
         child.budget -= 1
-        let reply = execute(mut child, row, 0) ?? error_reply("command not found", 127)
+        let reply = execute(mut child, row, 0) ?? missing_command(child, first_word(row))
         if out.len() + reply.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
         out.push(reply.text)
         code = reply.status
@@ -41,11 +51,19 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     }
     child.fs.cwd = s.fs.cwd.clone()
     child.fs.previous = s.fs.previous.clone()
+    child.fs.caller = s.fs.caller.clone()
+    child.fs.shell = s.fs.shell.clone()
     s.fs = child.fs.clone()
     s.delay_ms = std.num.min(86400000u64, s.delay_ms + child.delay_ms)
     s.next_pid = child.next_pid
     s.budget = child.budget
     Reply { text: out, status: code }
+}
+
+test "dash and bash separate command strings from arguments" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"sh -c 'echo $0 $# $1 $2' demo red blue; bash -c 'echo $0 $#'; echo $#")
+    assert r.text == "demo 2 red blue\nbash 0\n0\n"
 }
 
 test "nested scripts isolate variables, share virtual writes and bound recursion" {

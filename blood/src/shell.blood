@@ -19,6 +19,10 @@ priv struct Session {
     signal: str = ""
     budget: u64 = 256
     nesting: u64 = 0
+    argv0: str = "bash"
+    dash: bool = false
+    login_shell: bool = false
+    errexit: bool = false
     positional: Vec<str> = []
     piped: bool = false
     now_ns: i64 = 0
@@ -61,6 +65,28 @@ priv fn error_reply(msg: str, status: u8) -> Reply {
     Reply { text: "$msg\n", status }
 }
 
+priv fn missing_command(s: Session, name: str) -> Reply {
+    if name.contains("/") {
+        let dir = is_dir(s.fs, vfs_path(s.fs.cwd, name))
+        if s.dash {
+            if dir { return error_reply("${s.argv0}: 1: $name: Permission denied", 126) }
+            return error_reply("${s.argv0}: 1: $name: not found", 127)
+        }
+        let label = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
+        if dir { return error_reply("$label: $name: Is a directory", 126) }
+        return error_reply("$label: $name: No such file or directory", 127)
+    }
+    if s.dash { return error_reply("${s.argv0}: 1: $name: not found", 127) }
+    let prefix = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
+    error_reply("$prefix: $name: command not found", 127)
+}
+
+test "paths distinguish missing files and directories" {
+    let s = Session {}
+    let assert .Some(r) = dispatch(mut s, r"./absent; echo $?; /etc; echo $?")
+    assert r.text == "bash: line 1: ./absent: No such file or directory\n127\nbash: line 1: /etc: Is a directory\n126\n"
+}
+
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
     if s.budget == 0 { return .Some(error_reply("bash: command limit", 2)) }
     s.budget -= 1
@@ -81,6 +107,16 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             args[0] = name
             return builtin(mut s, args, input)
         }
+    }
+    if cmd == "type" && n == 2 && !words[1].starts_with("-") {
+        let name = words[1]
+        let found = command_paths(s.fs, ["command", "-v", name.clone()])
+        if found.status != 0 {
+            let label = if s.login_shell { s.argv0.clone() } else { "${s.argv0}: line 1" }
+            return .Some(error_reply("$label: type: $name: not found", 1))
+        }
+        if found.text == "$name\n" && !name.contains("/") { return .Some(Reply { text: "$name is a shell builtin\n" }) }
+        return .Some(Reply { text: "$name is ${found.text}" })
     }
     if n == 2 && (words[1] == "--help" || words[1] == "--version") {
         if image_command("$cmd ${words[1]}") is .Some(text) { return .Some(Reply { text }) }
@@ -232,11 +268,11 @@ priv fn variable(s: Session, key: str) -> str {
     }
     match key {
         "!" => if s.last_job == 0 { "" } else { "${s.last_job}" },
-        "0" => "bash",
+        "0" => s.argv0.clone(),
         "#" => "${s.positional.len()}",
         "@" | "*" => std.text.join(s.positional, " "),
         "$$" => "${s.shell_pid}",
-        "PPID" => "${s.shell_pid - 1}",
+        "PPID" => "${s.fs.caller.pid}",
         "?" => "${s.status}",
         "HOME" => s.user.home.clone(),
         "USER" | "LOGNAME" => s.user.name.clone(),
@@ -373,7 +409,7 @@ priv fn resume_list(mut s: Session, result: Reply) -> Reply {
     s.join_op = ""
     s.status = result.status
     if result.stop || tail.is_empty() { return result.clone() }
-    let next = run_list(mut s, tail, 0, "", run) ?? error_reply("${tail[0].words[0]}: command not found", 127)
+    let next = run_list(mut s, tail, 0, "", run) ?? missing_command(s, tail[0].words[0])
     if result.text.len() + next.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
     let text = result.text.clone()
     text.push(next.text)
@@ -412,7 +448,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                     let child = session.clone()
                     child.capture = true
                     let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
-                        return .Some(error_reply("command not found", 127))
+                        return .Some(missing_command(child, first_word(token[a..token.len()-1])))
                     }
                     session.budget = child.budget
                     session.fs.ended = child.fs.ended.clone()
@@ -430,8 +466,8 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
                 if st.globs.contains(index) {
                     if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
-                } else if !values.is_empty() && w.contains("\x01") && !w.contains("=") {
-                    if !split_expansion(w, values, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                } else if !values.is_empty() && (w.contains("\x01") || w.contains("\x02")) && !w.contains("=") {
+                    if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(error_reply("expansion limit", 2)) }
                 } else { words.push(move value) }
                 if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
             }
@@ -444,9 +480,9 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
             let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
             let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
-            session.fs.process = ProcessView { comm: "bash", pid: session.shell_pid, parent: session.shell_pid-1, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
+            session.fs.process = ProcessView { comm: if session.dash { "sh" } else { "bash" }, pid: session.shell_pid, parent: session.fs.caller.pid, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             session.fs.shell = session.fs.process.clone()
-            session.fs.shell.args = "-bash"
+            session.fs.shell.args = if session.dash { "sh" } else { "-bash" }
             let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
@@ -479,8 +515,8 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                     if session.lookup_failures.len() < 64 {
                         session.lookup_failures.push(std.text.join(words, " "))
                     }
-                    if stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
-                    error_reply("${words[0]}: command not found", 127)
+                    if !words[0].contains("/") && depth == 0 && session.nesting == 0 && !session.capture && stages.len() == 1 && !st.body_ready && !st.here && st.redirect.is_empty() && st.source.is_empty() && st.error_path.is_empty() && !st.merge_error && st.substitutions.is_empty() { return .None }
+                    missing_command(session, words[0])
                 },
             } }
             session.piped = false
@@ -497,6 +533,10 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             }
             pipe = ""
             binary.clear()
+            if words[0] == "cd" && r.text.starts_with("bash: cd:") {
+                let label = if session.dash { "${session.argv0}: 1" } else if session.login_shell { session.argv0.clone() } else { "${session.argv0}: line 1" }
+                r.text = "$label${r.text[4..]}"
+            }
             if r.status != 0 && r.diagnostic.is_empty() && words[0] != "grep" {
                 r.diagnostic = r.text.clone()
                 r.text = ""
@@ -539,6 +579,8 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 return .Some(Reply { text: out, status: r.status })
             }
             if !session.signal.is_empty() { return .Some(Reply { text: out, status: r.status }) }
+            if session.errexit && !session.interactive && !invert && r.status != 0 &&
+                (st.after == ";" || st.after.is_empty()) && depth == 0 { r.stop = true }
             if r.stop { return .Some(Reply { text: out, stop: true, status: r.status }) }
         }
         piped = st.after == "|"
@@ -555,7 +597,7 @@ test "local dispatch has no network, process or filesystem capabilities" {
     assert r.text == "ok\n2\n" && r.status == 0
     assert dispatch(mut s, "unknown").is_none()
     let assert .Some(b) = dispatch(mut s, "echo before; unknown; echo after")
-    assert b.text == "before\nunknown: command not found\nafter\n"
+    assert b.text == "before\nbash: line 1: unknown: command not found\nafter\n"
     let assert .Some(e) = dispatch(mut s, "exit; echo after")
     assert e.stop && e.text.is_empty()
 }

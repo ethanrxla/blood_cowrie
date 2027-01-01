@@ -25,6 +25,20 @@ priv fn random_attempt(mut state: RandomState, pair: str) -> bool {
     false
 }
 
+priv fn load_book(path: str) -> Option<AuthBook> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? return .None
+    let .Ok(saved) = try std.json.decode<AuthBook>(raw) else { return .None }
+    if saved.peers.len() > 1024 || saved.cache.len() > 1024 { return .None }
+    if saved.peers.is_empty() {
+        let .Ok(old) = try std.json.decode<RandomState>(raw) else { return .None }
+        saved.peers.push(PeerAuth { peer: "127.0.0.1", state: old.clone() })
+    }
+    for row in saved.peers {
+        if row.state.required == 0 || row.state.required > 100 || row.state.failed.len() >= row.state.required { return .None }
+    }
+    .Some(saved.clone())
+}
+
 priv fn random_login(policy: LocalPolicy, a: Attempt) -> bool
     needs { std.sys.Fs, std.sys.Random } {
     let path = policy.state_file
@@ -35,14 +49,17 @@ priv fn random_login(policy: LocalPolicy, a: Attempt) -> bool
     let book = AuthBook {}
     let present = std.sys.Fs.exists(path) ?? return false
     if present {
-        let raw = std.sys.Fs.read_text(path) ?? return false
-        if raw.len() > 8388608 { return false }
-        let .Ok(saved) = try std.json.decode<AuthBook>(raw) else { return false }
-        book = saved.clone()
-        if book.peers.is_empty() {
-            let .Ok(old) = try std.json.decode<RandomState>(raw) else { return false }
-            if old.required == 0 { return false }
-            book.peers.push(PeerAuth { peer: "127.0.0.1", state: old.clone() })
+        let info = std.sys.Fs.stat(path) ?? return false
+        let saved: Option<AuthBook> = if info.len > 8388608 { .None } else { load_book(path) }
+        if saved.is_some() { book = saved ?? return false }
+        else {
+            let backup = "$path.damaged"
+            let index = 0u64
+            while (std.sys.Fs.exists(backup) ?? return false) {
+                index += 1
+                backup = "$path.damaged.$index"
+            }
+            std.sys.Fs.rename(path, backup) ?? return false
         }
     }
     if policy.maximum < policy.minimum { return false }

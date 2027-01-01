@@ -40,9 +40,12 @@ priv fn shell_prompt(s: Session) -> str {
     text
 }
 
-priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) {
+priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) needs { std.sys.Clock } {
+    start_processes(mut s, std.time.wall_ns().to_u64())
     site_init(mut s)
     s.interactive = s.terminal
+    s.login_shell = s.terminal
+    if s.login_shell { s.argv0 = "-bash" }
     s.transfer_lists = !policy.quarantine_dir.is_empty()
     s.peer_text = policy.peer.clone()
     s.local_text = policy.local_address.clone()
@@ -50,6 +53,12 @@ priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) {
     if !policy.kernel.is_empty() { s.fs.host.release = policy.kernel.clone() }
     if !policy.kernel_build.is_empty() { s.fs.host.build = policy.kernel_build.clone() }
     s.peer_port = "${policy.peer_port}"
+    if policy.protocol == "ssh" {
+        // Only the simulated service port belongs in the guest environment.
+        s.vars.push(VFile { path: "SSH_CLIENT", data: "${s.peer_text} ${s.peer_port} 22" })
+        s.vars.push(VFile { path: "SSH_CONNECTION", data: "${s.peer_text} ${s.peer_port} ${s.local_text} 22" })
+        if policy.ssh_pty { s.vars.push(VFile { path: "SSH_TTY", data: "/dev/pts/0" }) }
+    }
     if lookup_user(s, login) is .Some(user) { s.user = user.clone() }
     else if !login.is_empty() && !login.contains("/") && login != "." && login != ".." {
         s.user = Identity { name: login.clone(), home: "/home/$login" }
@@ -157,7 +166,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         if site_sync(policy.site, line, s) is .Some(answer) { result = .Some(Reply { text: answer.clone() }) }
         else {
             tier = "FALLBACK"
-            result = .Some(error_reply("command not found", 127))
+            result = .Some(missing_command(s, first_word(line)))
         }
     } else if command && !config.model.is_empty() && plain_line(line) && site_model(first_word(line)) {
         // Left to the model below.
@@ -219,10 +228,9 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         if !emit(mut out, safe_text(reply.text)) { return false }
     } else if config.model.is_empty() || !program_installed(s.fs, line) {
         tier = "FALLBACK"
-        s.status = 127
-        let words = std.text.trim(line).split(" ")
-        let head = if words.is_empty() { "" } else { safe_text(words[0]) }
-        if !emit(mut out, "bash: $head: command not found\n") { return false }
+        let failure = missing_command(s, first_word(line))
+        s.status = failure.status
+        if !emit(mut out, safe_text(failure.text)) { return false }
     } else {
         tier = "EDGE_INFER"
         out.source = "ollama"
@@ -256,7 +264,7 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfer
         begin_shell(mut s, policy.username, policy)
         let ready = std.json.encode(shell_prompt(s))
         std.sys.Stdio.write_out("$ready\n") ?? return 1
-    } else { site_init(mut s) }
+    } else { start_processes(mut s, std.time.wall_ns().to_u64()); site_init(mut s) }
     let buf = std.bytes.Bytes.with_capacity(8192)
     let line: Vec<u8> = []
     let overflow = false
@@ -327,6 +335,7 @@ pub fn main() -> u8 {
             policy.protocol = "ssh"
             policy.username = std.sys.Env.var("COWRIE_SHELL_USER") ?? "guest"
             policy.command = std.sys.Env.var("COWRIE_SHELL_MODE") ?? ""
+            policy.ssh_pty = (std.sys.Env.var("COWRIE_PTY") ?? if policy.command == "shell" { "1" } else { "0" }) == "1"
             if args.len() == 1 && args[0] == "--frames" { policy.tty_dir = "" }
             let peer = std.sys.Env.var("COWRIE_PEER") ?? return 2
             let address = std.sys.SocketAddr.parse_ip(peer, 0) ?? return 2

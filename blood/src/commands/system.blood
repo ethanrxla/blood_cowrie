@@ -133,7 +133,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             .Some(Reply { text: image_command("ethtool --$key") ?? "" })
         }
         "netstat" if arg == "-V" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-V" { "netstat --version" } else { "netstat --help" }) ?? "" })
-        "netstat" => .Some(netstat_display(s, w))
+        "netstat" | "ss" => .Some(netstat_display(s, w))
         "python" | "perl" => {
             if arg == "-h" { return .Some(Reply { text: image_command("$cmd --help") ?? "" }) }
             if n == 1 || arg.starts_with("-") || file_data(s.fs, vfs_path(s.fs.cwd, arg)).is_some() { return .Some(Reply {}) }

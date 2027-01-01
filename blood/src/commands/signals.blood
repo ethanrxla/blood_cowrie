@@ -18,7 +18,7 @@ priv fn task_rows(s: Session) -> Vec<TaskRow> {
         rows.push(TaskRow { pid: f[0].clone(), user: f[1].clone(), name: f[2].clone(), command: f[3].clone(),
             protected: f[0] == "1" || f[3].starts_with("[") })
     }
-    rows.push(TaskRow { pid: "${s.shell_pid-1}", user: "root", name: "sshd", command: "sshd: ${s.user.name}@pts/0", protected: true })
+    rows.push(TaskRow { pid: "${s.fs.caller.pid}", user: "root", name: s.fs.caller.comm.clone(), command: s.fs.caller.args.clone(), protected: true })
     rows.push(TaskRow { pid: "${s.shell_pid}", user: s.user.name.clone(), name: "bash", command: "-bash", protected: true })
     rows
 }

@@ -89,7 +89,7 @@ priv fn document_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
                 return Reply { text: "> " }
             }
         }
-        let r = run_stages(mut s, p.stages, 0) ?? error_reply("command not found", 127)
+        let r = run_stages(mut s, p.stages, 0) ?? missing_command(s, first_word(p.command))
         s.pending = .None
         return r
     }

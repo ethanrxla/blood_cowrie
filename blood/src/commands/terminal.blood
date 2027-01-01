@@ -32,7 +32,7 @@ priv fn terminal_answer(mut s: Session, p: Dialogue, line: str) -> Reply {
     s.piped = true
     let reply = builtin(mut s, p.args, data)
     s.piped = false
-    let r = reply ?? return error_reply("command not found", 127)
+    let r = reply ?? return missing_command(s, p.command)
     if !p.destination.is_empty() && !r.text.is_empty() {
         if !vfs_redirect(mut s.fs, p.destination, r.text, true) { return error_reply("cannot write", 1) }
         r.text = ""

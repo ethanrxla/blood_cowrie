@@ -124,6 +124,16 @@ with tempfile.TemporaryDirectory() as folder:
             assert b"yes" in shell.stdout, shell
             assert typed(log)[-len(script) - 1:] == [*script, "exit"], typed(log)
             assert wait_for(lambda: closed() == 3, 4)
+            for count, tty in enumerate(("-T", "-tt"), 4):
+                result = subprocess.run(ssh(port, tty, "guest@127.0.0.1",
+                                            'echo "$SSH_CONNECTION|$SSH_CLIENT|$SSH_TTY"'),
+                                        env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=12)
+                connection, client, device = result.stdout.strip().split(b"|")
+                peer, source, local, service = connection.split()
+                assert peer == local == b"127.0.0.1" and service == b"22" and source.isdigit()
+                assert client.split() == [peer, source, service]
+                assert device == (b"/dev/pts/0" if tty == "-tt" else b"")
+                assert wait_for(lambda: closed() == count, 4)
         finally:
             server.kill()
             server.wait()

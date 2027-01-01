@@ -3,7 +3,7 @@ namespace cowrie
 
 // Only characters from unquoted expansions delimit fields. Literal text
 // adjoining a substitution belongs to its first or last field.
-priv fn split_expansion(word: str, values: Vec<str>, mut words: Vec<str>) -> bool {
+priv fn split_expansion(word: str, values: Vec<str>, tokens: Vec<str>, args: Vec<str>, mut words: Vec<str>) -> bool {
     let field = ""
     let keep = false
     let i: u64 = 0
@@ -16,6 +16,18 @@ priv fn split_expansion(word: str, values: Vec<str>, mut words: Vec<str>) -> boo
         let index = word.byte(i+1).to_u64()-1
         i += 2
         if index >= values.len() { return false }
+        if quoted && (tokens[index] == r"$@" || tokens[index] == r"${@}") {
+            for j in 0..args.len() {
+                if j > 0 {
+                    if words.len() >= 128 { return false }
+                    words.push(field.clone())
+                    field = ""
+                }
+                field.push(args[j])
+                keep = true
+            }
+            continue
+        }
         if quoted { field.push(values[index]); keep = true; continue }
         for c in values[index].chars() {
             if c == 32 || c == 9 || c == 10 {
@@ -54,7 +66,7 @@ priv fn scoped_command(mut s: Session, w: Vec<str>, input: str, start: u64) -> R
     let assigned = assign_vars(mut s, w.slice(first, i), 0)
     if assigned.status != 0 { s.vars = move original; return assigned }
     let r = if i == w.len() { environment(s, ["env"]) }
-        else { builtin(mut s, w.slice(i, w.len()), input) ?? error_reply("${w[i]}: command not found", 127) }
+        else { builtin(mut s, w.slice(i, w.len()), input) ?? missing_command(s, w[i]) }
     s.vars = move original
     r
 }

@@ -22,7 +22,7 @@ priv fn background(mut s: Session, stages: Vec<Stage>, depth: u64) -> Reply {
         child.parents.clear()
         child.shared = .Some("")
         child.terminal = false
-        let r = run_stages(mut child, job, depth+1) ?? error_reply("${job[0].words[0]}: command not found", 127)
+        let r = run_stages(mut child, job, depth+1) ?? missing_command(child, job[0].words[0])
         child.fs.cwd = s.fs.cwd.clone()
         child.fs.previous = s.fs.previous.clone()
         s.fs = child.fs.clone()

@@ -12,6 +12,7 @@ priv struct Vfs {
     installed: Vec<str> = []
     ended: Vec<str> = []
     host: HostProfile = HostProfile {}
+    caller: ProcessView = ProcessView { pid: 28103, parent: 1, comm: "sshd", args: "sshd: session" }
     shell: ProcessView = ProcessView {}
     process: ProcessView = ProcessView {}
     modes: Vec<VFile> = []
@@ -255,7 +256,12 @@ priv fn vfs_lines(input: str, count: u64, first: bool) -> str {
 
 priv fn vfs_append_read(mut dst: str, text: str, count: u64, cmd: str) -> bool {
     if text.len() > VFS_OUTPUT { return false }
-    if cmd == "cat" {
+    if cmd == "head-bytes" {
+        let end = std.num.min(count, text.len())
+        while end > 0 && end < text.len() && text.byte(end) >= 128 && text.byte(end) < 192 { end -= 1 }
+        if dst.len() + end > VFS_OUTPUT { return false }
+        dst.push(text[..end])
+    } else if cmd == "cat" {
         if dst.len() + text.len() > VFS_OUTPUT { return false }
         dst.push(text)
     } else {
@@ -271,7 +277,8 @@ priv fn vfs_read(fs: Vfs, words: Vec<str>, stdin: str) -> Reply {
     let start: u64 = 1
     let count: u64 = 10
     if cmd != "cat" && words.len() > 1 && words[1].starts_with("-") && words[1] != "-" {
-        if words[1] == "-n" && words.len() > 2 {
+        if (words[1] == "-n" || (cmd == "head" && words[1] == "-c")) && words.len() > 2 {
+            if words[1] == "-c" { cmd = "head-bytes" }
             count = std.num.parse_u64(words[2]) ?? return vfs_error(cmd, "", "Invalid count")
             start = 3
         } else {
