@@ -39,6 +39,8 @@ CASES = {
 
 def programs(exchange, run):
     assert CASES.keys() == PATHS.keys(), CASES.keys() ^ PATHS.keys()
+    check_owners(exchange)
+    check_services(run)
     errors = []
     for package, tools in TOOLS.items():
         run("dpkg -s "+package, "Package: "+package, "install ok installed")
@@ -78,6 +80,20 @@ def devices(exchange, run):
             text = run(tool+" "+flags, "[::]:22", "0.0.0.0:22", "0.0.0.0:80", "127.0.0.1:5432", "127.0.0.1:8000")
             assert "unix" not in text.lower() and "ssh" not in text and "49380" not in text
         assert "[::]" not in run(tool+" -4lnt")
+    for command in ("ip -6 route", "ip -6 addr", "ip -6 addr show eth0", "netstat -6 -rn",
+                    "netstat -rn6", "netstat -6", "netstat -6 -ant"):
+        text = run(command)
+        assert not re.search(r"\d+\.\d+\.\d+\.\d+|inet |unix", text), (command, text)
+    run("ip -6 addr", "inet6 ::1/128")
+    run("netstat -6 -rn", "IPv6", "::1/128")
+    run("netstat -6 -ant", "[::]:22")
+    run("ls /sys/class/net", "eth0", "lo")
+    assert run("cat /sys/class/net/lo/address") == "00:00:00:00:00:00"
+    sockets = run("cat /proc/net/unix", "/run/systemd/private", "/run/systemd/journal/stdout")
+    for row in run("ss -xa", "LISTEN", "ESTAB").splitlines():
+        if row.startswith("u_str"):
+            path, inode = row.split()[4:6]
+            assert f" {inode} {path}" in sockets
     run("ip route", "192.0.2.1", "192.0.2.20")
     run("cat /proc/net/route", "010200C0", "eth0")
     run("cat /proc/net/arp", "192.0.2.1", "eth0")
@@ -91,6 +107,13 @@ def devices(exchange, run):
     assert run("uname -m") == "x86_64"
     pci = run("lspci", "Virtio network", "Virtio block")
     assert pci.count("VGA") == 1 and "NVIDIA" not in pci
+    detailed = run("lspci -nnk", "Kernel driver in use: virtio-pci", "1234:1111")
+    for row in pci.splitlines():
+        slot = row.split()[0]
+        assert run("lspci -s "+slot) == row
+        assert run("lspci -nnk -s "+slot) in detailed
+    assert run("lspci -s 00:02.0 -nnk", "VGA", "bochs-drm").count("controller") == 1
+    assert not run("lspci -s 00:1f.0")
     slots = {"0000:"+row.split()[0] for row in pci.splitlines()}
     proc = {int(r.split()[0], 16): r.split()[1] for r in run("cat /proc/bus/pci/devices").splitlines()}
     assert len(slots) == len(proc)
@@ -105,3 +128,41 @@ def devices(exchange, run):
     assert 0 < idle < up
     assert abs(int(run("cat /proc/stat").split()[4])/100-idle) < 3
     print("Network, PCI and idle time checks passed")
+
+
+def check_services(run):
+    units = run("systemctl list-units --type=service", "postgresql@17-main.service").splitlines()
+    running = []
+    for row in units:
+        name, loaded, active, state, description = row.split(maxsplit=4)
+        if state == "running":
+            running.append(row)
+        assert run("systemctl is-active "+name) == active
+        run("systemctl status "+name, name, description, f"{active} ({state})")
+        props = dict(line.split("=", 1) for line in run("systemctl show "+name).splitlines())
+        assert (props["Id"], props["LoadState"], props["ActiveState"], props["SubState"]) == (
+            name, loaded, active, state)
+    assert run("systemctl --state=running list-units --type=service").splitlines() == running
+    assert run("systemctl list-units --state=running").splitlines() == running
+
+
+def check_owners(exchange):
+    # Architecture aliases such as i386 are program names, not machine identity.
+    def run(cmd, *tokens):
+        text, end = exchange(cmd)
+        assert end["status"] == 0 and all(t in text for t in tokens), (cmd, text, end)
+        return text.strip()
+
+    names = set(run("ls /usr/bin", "ls", "cat").split()) | set(run("ls /usr/sbin").split()) | PATHS.keys()
+    installed = {row.split()[1] for row in run("dpkg -l").splitlines() if row.startswith("ii ")}
+    files = {}
+    for name in sorted(names):
+        path = run("which "+name)
+        owner, found = run("dpkg -S "+path).split(": ", 1)
+        assert found == path and owner in installed, (name, owner, found)
+        if owner not in files:
+            run("dpkg -l "+owner, "ii  "+owner+" ")
+            files[owner] = run("dpkg -L "+owner).splitlines()
+        assert path in files[owner], (name, owner, path)
+    assert "/usr/bin/ls" in files["coreutils"]
+    print(f"Checked {len(names)} program paths across {len(files)} packages")

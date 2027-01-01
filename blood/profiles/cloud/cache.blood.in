@@ -16,6 +16,11 @@ priv fn cloud_packages(w: Vec<str>) -> Reply {
         let owner = image_command("owner $path") ?? return error_reply("dpkg-query: no path found matching pattern $path", 1)
         return Reply { text: "$owner: $path\n" }
     }
+    if w.len() == 3 && (w[1] == "-L" || w[1] == "--listfiles") {
+        let package = w[2].split(":")[0]
+        let text = image_command("files $package") ?? return error_reply("dpkg-query: package '$package' is not installed", 1)
+        return Reply { text }
+    }
     let list = cmd == "dpkg"
     let status = false
     let patterns: Vec<str> = []
@@ -76,18 +81,24 @@ priv fn cloud_python(w: Vec<str>) -> Reply {
 }
 
 priv fn cloud_systemctl(w: Vec<str>) -> Reply {
+    let running = false
     let args: Vec<str> = []
     for i in 1..w.len() {
         let a = w[i]
+        if a == "--state=running" { running = true; continue }
         if a == "--no-pager" || a == "--full" || a == "-l" || a == "--all" || a == "--type=service" { continue }
         if a.starts_with("-") { return error_reply("systemctl: unrecognized option '$a'", 1) }
         args.push(a.clone())
     }
     if args.is_empty() || args[0] == "list-units" {
-        return Reply { text: image_command("cloud systemctl list-units --type=service") ?? "" }
+        let text = ""
+        for row in (image_command("cloud systemctl list-units --type=service") ?? "").lines() {
+            if !running || row.contains(" active running ") { text.push("$row\n") }
+        }
+        return Reply { text }
     }
     let verb = args[0]
-    if verb == "status" || verb == "is-active" || verb == "is-enabled" {
+    if verb == "show" || verb == "status" || verb == "is-active" || verb == "is-enabled" {
         if args.len() == 1 { return Reply { text: "● web-01\n    State: running\n" } }
         let text = ""
         for i in 1..args.len() {
@@ -176,6 +187,36 @@ priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
     let cmd = w[0]
     let n = w.len()
     let last = w[n-1]
+    if cmd == "lspci" {
+        let slot = ""
+        let mode = ""
+        let drivers = false
+        let i: u64 = 1
+        while i < n {
+            let a = w[i]
+            if a == "-s" && i + 1 < n { i += 1; slot = w[i].clone() }
+            else if a.starts_with("-s") && a.len() > 2 { slot = a[2..].clone() }
+            else if a.starts_with("-") {
+                for c in a[1..].chars() {
+                    let flag = ""
+                    std.text.push_scalar(mut flag, c)
+                    if flag == "n" { mode.push("n") }
+                    else if flag == "k" { drivers = true }
+                    else if flag != "v" { return error_reply("lspci: invalid option '$a'", 1) }
+                }
+            } else { return error_reply("Usage: lspci [options]", 1) }
+            i += 1
+        }
+        let rows = if mode.is_empty() { image_command("lspci") } else { image_command("cloud lspci -$mode") }
+        let text = ""
+        for row in (rows ?? "").lines() {
+            let addr = row.split(" ")[0]
+            if !slot.is_empty() && slot != addr && slot != "0000:$addr" && slot != addr.split(".")[0] { continue }
+            text.push("$row\n")
+            if drivers { text.push(image_command("cloud driver $addr") ?? "") }
+        }
+        return Reply { text }
+    }
     if cmd == "ifconfig" && (arg == "eth0" || arg == "lo") {
         let text = ""
         let show = false
@@ -236,9 +277,18 @@ priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
     if cmd == "ip" {
         if n == 1 { return error_reply("Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }", 1) }
         let route = w.contains("route") || w.contains("r")
+        // Only loopback has IPv6. Its local route is outside the main table.
+        if route && w.contains("-6") { return Reply {} }
         if route { return Reply { text: image_command("cloud ip route") ?? "" } }
         if w.contains("a") || w.contains("addr") || w.contains("address") || w.contains("link") || w.contains("l") {
             let text = ""
+            if w.contains("-6") {
+                if last == "eth0" { return Reply {} }
+                for line in (image_command("cloud ip addr") ?? "").lines() {
+                    if line.starts_with("1: lo:") || line.contains("inet6 ") { text.push("$line\n") }
+                }
+                return Reply { text }
+            }
             let rows = image_command(if last == "eth0" { "cloud ip addr show eth0" } else { "cloud ip addr" }) ?? ""
             for line in rows.lines() {
                 if w.contains("-4") && line.contains("inet6") { continue }
@@ -296,7 +346,7 @@ priv fn cloud_tool(s: Session, w: Vec<str>, arg: str, input: str) -> Reply {
     if cmd == "systemd-analyze" && arg == "time" || cmd == "loginctl" && arg == "list-sessions" ||
         cmd == "timedatectl" && arg == "status" || cmd == "blkid" && arg == "/dev/vda1" ||
         cmd == "dmesg" && (arg == "-T" || arg == "-k") || cmd == "lsblk" && arg == "-l" ||
-        cmd == "lspci" && (arg == "-v" || arg == "-k") || cmd == "df" && arg == "-k" {
+        cmd == "df" && arg == "-k" {
         return Reply { text: image_command(cmd) ?? "" }
     }
     if cmd == "systemd-detect-virt" && arg == "-q" { return Reply {} }

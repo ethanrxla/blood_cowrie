@@ -241,15 +241,34 @@ Virtualization type:                  full""")
     add("nano --version", " GNU nano, version 8.4")
     add("rsync --version", "rsync  version 3.4.1  protocol version 32")
     add("dmesg", f"[    0.000000] Linux version {kernel}\n[    0.000000] DMI: DigitalOcean Droplet\n[    0.000000] Hypervisor detected: KVM\n[    0.432104] virtio_blk virtio0: [vda] 62914560 512-byte logical blocks (32.2 GB/30.0 GiB)\n[    0.441321]  vda: vda1")
-    add("systemctl list-units --type=service", "cron.service loaded active running cron\nnginx.service loaded active running nginx\norders.service loaded active running orders\npostgresql@17-main.service loaded active running PostgreSQL Cluster 17-main\nssh.service loaded active running OpenBSD Secure Shell server")
-    for unit in ("cron", "nginx", "orders", "postgresql", "ssh"):
-        add(f"systemctl is-active {unit}|systemctl is-active {unit}.service", "active")
-        add(f"systemctl status {unit}|systemctl status {unit}.service", f"● {unit}.service\n     Loaded: loaded (enabled)\n     Active: active (running) since {boot:%a %F %T} UTC")
-    add("lspci", "\n".join(f"{slot} {desc}" for slot, _, _, _, desc, _ in inventory.PCI))
-    add("lspci -n", "\n".join(f"{slot} {kind}: {v}:{d}" for slot, kind, v, d, _, _ in inventory.PCI))
-    add("lspci -nn", "\n".join(f"{slot} {desc} [{v}:{d}]" for slot, _, v, d, desc, _ in inventory.PCI))
+    units = {
+        "cron": ("running", "cron"),
+        "nginx": ("running", "nginx"),
+        "orders": ("running", "orders"),
+        "postgresql": ("exited", "PostgreSQL RDBMS"),
+        "postgresql@17-main": ("running", "PostgreSQL Cluster 17-main"),
+        "ssh": ("running", "OpenBSD Secure Shell server"),
+    }
+    add("systemctl list-units --type=service", "\n".join(
+        f"{unit}.service loaded active {state} {desc}" for unit, (state, desc) in units.items()))
+    for unit, (state, desc) in units.items():
+        for verb, result in {
+            "is-active": "active",
+            "status": f"● {unit}.service - {desc}\n     Loaded: loaded (enabled)\n     Active: active ({state}) since {boot:%a %F %T} UTC",
+            "show": f"Id={unit}.service\nDescription={desc}\nLoadState=loaded\nActiveState=active\nSubState={state}",
+        }.items():
+            add(f"systemctl {verb} {unit}|systemctl {verb} {unit}.service", result)
+    for mode in ("", "n", "nn"):
+        rows = []
+        for slot, kind, vendor, device, desc, driver in inventory.PCI:
+            ids = f"{vendor}:{device}"
+            label = {"": desc, "n": f"{kind}: {ids}", "nn": f"{desc} [{ids}]"}[mode]
+            rows.append(f"{slot} {label}")
+            if driver:
+                add(f"driver {slot}", f"\tKernel driver in use: {driver}")
+        add("lspci" + (" -"+mode if mode else ""), "\n".join(rows))
     add("journalctl", "\n".join(f"{boot:%b %d %T} {host} systemd[1]: Started {unit}.service."
-                                for unit in ("ssh", "nginx", "postgresql", "orders", "cron")))
+                                for unit in units))
     add("systemd-analyze", "Startup finished in 2.113s (kernel) + 7.007s (userspace) = 9.120s")
     add("loginctl", "SESSION UID USER SEAT TTY\n      1   0 root -    pts/0")
     add("timedatectl", "Time zone: Etc/UTC (UTC, +0000)\nSystem clock synchronized: yes\nNTP service: active")
@@ -284,9 +303,27 @@ def finish(commands, dirs, metadata, links, contents, boot, host, release):
         f"{m[0]:<22}{m[1]:>6}  {m[2]}\n" for m in modules)
     for name, path in inventory.PATHS.items():
         commands["path "+name] = path
-    for package, programs in inventory.TOOLS.items():
-        for name in programs.split():
-            commands["owner "+inventory.PATHS[name]] = package
+    # Index both directions from the same installed paths. Keep discovery
+    # independent of dispatch so seed commands still use the engine.
+    owners = {}
+    for directory, tools in (("/usr/bin", inventory.SEED_TOOLS),
+                             ("/usr/sbin", inventory.SEED_SBIN), ("", inventory.TOOLS)):
+        for package, programs in tools.items():
+            for name in programs.split():
+                path = directory+"/"+name if directory else inventory.PATHS[name]
+                if path in owners or package not in PACKAGES:
+                    raise ValueError(f"Invalid package mapping: {package} {path}")
+                owners[path] = package
+    files = {package: ["/."] for package in PACKAGES}
+    for directory in ("/usr/bin", "/usr/sbin"):
+        for name in sorted(dirs[directory]):
+            path = directory+"/"+name
+            package = owners[path]
+            commands["installed "+name] = path
+            commands["owner "+path] = package
+            files[package].append(path)
+    for package, paths in files.items():
+        commands["files "+package] = "\n".join(paths) + "\n"
     for key in list(commands):
         if key.split(" ")[0] == "php":
             del commands[key]
@@ -382,9 +419,10 @@ def integrate(root):
     if cloud_program(s, words, input) is .Some(reply) { return .Some(reply) }
     if cmd == "type" && n == 2''')
     replace(cmds/"terminal.blood", '        "php" => w.len() == 1,', '')
-    replace(cmds/"builtins.blood", '        else if name.contains("/") {', r'''        else if image_command("path $name") is .Some(path) { out.push("$path\n") }
+    replace(cmds/"builtins.blood", '        else if name.contains("/") {', r'''        else if image_command("installed $name") is .Some(path) { out.push("$path\n") }
         else if name.contains("/") {''')
     replace(cmds/"builtins.blood", 'path == "/usr/bin/$leaf"', 'path == "/usr/bin/$leaf" || path == "/usr/sbin/$leaf"')
+    replace(cmds/"displays.blood", 'if w.contains("-6")', 'if flags.contains("6")')
     replace(cmds/"displays.blood", '            for family in ["tcp", "tcp6"] {', r'''            if !flags.contains("6") {
                 for endpoint in ["0.0.0.0:80", "127.0.0.1:8000", "127.0.0.1:5432"] {
                     if ss { text.push("tcp   LISTEN 0      128    $endpoint       0.0.0.0:*\n") }
