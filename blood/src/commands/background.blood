@@ -30,7 +30,7 @@ priv fn background(mut s: Session, stages: Vec<Stage>, depth: u64) -> Reply {
         s.next_pid = child.next_pid
         s.status = 0
         out.status = 0
-        if out.text.len() + r.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if out.text.len() + r.text.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
         out.text.push(r.text)
         first = i+1
         start = first

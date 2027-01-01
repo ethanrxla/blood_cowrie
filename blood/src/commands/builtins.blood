@@ -3,7 +3,10 @@ namespace cowrie
 
 priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
     let n = w.len()
-    if w[0] == "[" {
+    if w[0] == "[[" {
+        if n < 2 || w[n-1] != "]]" { return error_reply("bash: syntax error in conditional expression", 2) }
+        n -= 1
+    } else if w[0] == "[" {
         if n < 2 || w[n-1] != "]" { return error_reply("bash: [: missing ']'", 2) }
         n -= 1
     }
@@ -31,7 +34,9 @@ priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
         let a = w[i]
         let b = w[i+2]
         let op = w[i+1]
-        if op == "=" || op == "==" { ok = a == b }
+        if w[0] == "[[" && (op == "=" || op == "==" || op == "!=") {
+            ok = filename_matches(a, b) != (op == "!=")
+        } else if op == "=" || op == "==" { ok = a == b }
         else if op == "!=" { ok = a != b }
         else {
             let x = std.num.parse_i64(a) ?? return error_reply("bash: ${w[0]}: $a: integer expression expected", 2)
@@ -57,14 +62,14 @@ priv fn environment(s: Session, w: Vec<str>) -> Reply {
         for i in 1..w.len() {
             let value = variable(s, w[i])
             if value.is_empty() { status = 1 } else { out.push("$value\n") }
-            if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
         }
     } else {
         let keys: Vec<str> = ["SHELL", "PWD", "LOGNAME", "HOME", "USER", "PATH"]
         for v in s.vars { if !keys.contains(v.path) { keys.push(v.path.clone()) } }
         for key in keys {
             out.push("$key=${variable(s, key)}\n")
-            if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
         }
     }
     Reply { text: out, status }
@@ -129,7 +134,7 @@ test "set replaces or clears arguments and preserves quoted fields" {
 priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply> {
     let cmd = w[0]
     match cmd {
-        "[" | "test" => .Some(condition(s.fs, w))
+        "[[" | "[" | "test" => .Some(condition(s.fs, w))
         "set" => .Some(set_parameters(mut s, w))
         "env" | "printenv" => .Some(environment(s, w))
         "unset" => {

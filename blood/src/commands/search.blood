@@ -65,7 +65,7 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
         visited += 1
         let directory = is_dir(fs, item.path)
         if (kind.is_empty() || kind == node_kind(fs, item.path)) && filename_matches(vfs_name(item.label), pattern) {
-            if out.len() + item.label.len() + 1 > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len() + item.label.len() + 1 > OUTPUT_LIMIT { return Reply { status: 1 } }
             out.push("${item.label}\n")
         }
         if !directory || item.depth >= depth || image_link(item.path).is_some() { continue }
@@ -77,7 +77,7 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
             j -= 1
             let name = names[j]
             if name == "." || name == ".." || name.is_empty() { continue }
-            if visited + pending.len() >= 4096 { return error_reply("find: traversal limit", 1) }
+            if visited + pending.len() >= 4096 { return Reply { status: 1 } }
             let child = vfs_path(item.path, name)
             if child.is_empty() { continue }
             let label = if item.label.ends_with("/") { "${item.label}$name" } else { "${item.label}/$name" }
@@ -103,7 +103,7 @@ priv fn sed_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         let start: u64 = 0
         while start < line.len() {
             let .Ok(pos) = try std.text.find_from(line, parts[1], start) else { break }
-            if out.len() + pos - start + parts[2].len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len() + pos - start + parts[2].len() > OUTPUT_LIMIT { return Reply { status: 1 } }
             out.push(line[start..pos])
             out.push(parts[2])
             start = pos + parts[1].len()
@@ -111,7 +111,7 @@ priv fn sed_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         }
         out.push(line[start..])
         out.push("\n")
-        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
     }
     if !read.text.ends_with("\n") && !out.is_empty() { out = out[..out.len()-1].clone() }
     Reply { text: out }

@@ -130,6 +130,8 @@ def check(proc):
         for path, mount in (("/", "/"), ("/etc/hosts", "/"), ("/dev/null", "/dev"), ("/dev/shm", "/dev/shm")):
             row = next(line for line in table if line.split()[-1] == mount)
             assert run("df"+flags+" "+path).splitlines() == [table[0], row]
+        for path in ("/proc", "/proc/cpuinfo"):
+            assert run("df"+flags+" "+path).splitlines()[1].split() == ["proc", "0", "0", "0", "-", "/proc"]
     assert exchange(proc, "df /nonexistent-aw")[1]["status"] == 1
 
     nodes = {"null": (1, 3), "zero": (1, 5), "full": (1, 7),

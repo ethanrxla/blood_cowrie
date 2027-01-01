@@ -44,11 +44,11 @@ priv fn compound_at(line: str, start: u64, depth: u64) -> Option<Compound> {
 }
 
 priv fn group_run(mut s: Session, g: Compound, input: str, depth: u64) -> Reply {
-    if depth >= 12 || s.nesting >= 8 || s.budget == 0 { return error_reply("bash: nesting limit", 2) }
+    if depth >= RUN_DEPTH || s.nesting >= SHELL_DEPTH || s.budget == 0 { return Reply { status: 2 } }
     s.budget -= 1
     if !g.name.is_empty() {
         s.functions.retain(|item| item.name != g.name)
-        if s.functions.len() >= 32 { return error_reply("bash: function limit", 2) }
+        if s.functions.len() >= 32 { return Reply { status: 2 } }
         s.functions.push(g.clone())
         return Reply {}
     }

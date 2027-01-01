@@ -94,8 +94,8 @@ priv fn document_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
         return r
     }
     let text = if p.stages[i].literal_doc { raw.clone() }
-        else { document_line(s, raw) ?? return error_reply("here-document expansion limit", 2) }
-    if p.consumed + text.len() + 1 > VFS_BYTES { return error_reply("here-document input limit", 2) }
+        else { document_line(s, raw) ?? return Reply { status: 2 } }
+    if p.consumed + text.len() + 1 > VFS_BYTES { return Reply { status: 2 } }
     p.consumed += text.len()+1
     p.stages[i].body.push("$text\n")
     s.prompt = move p

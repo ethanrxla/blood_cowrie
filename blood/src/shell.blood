@@ -88,7 +88,7 @@ test "paths distinguish missing files and directories" {
 }
 
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
-    if s.budget == 0 { return .Some(error_reply("bash: command limit", 2)) }
+    if s.budget == 0 { return .Some(Reply { status: 2 }) }
     s.budget -= 1
     let cmd = words[0]
     let n = words.len()
@@ -254,7 +254,7 @@ priv fn assign_vars(mut s: Session, words: Vec<str>, start: u64) -> Reply {
         if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
         for j in 0..key.len() { if !name_byte(key.byte(j)) { return error_reply("invalid assignment", 1) } }
         s.vars.retain(|v| v.path != key)
-        if s.vars.len() >= 64 { return error_reply("environment limit", 1) }
+        if s.vars.len() >= 64 { return Reply { status: 1 } }
         s.vars.push(VFile { path: key, data: words[i][pos+1..].clone() })
     }
     Reply {}
@@ -383,7 +383,7 @@ priv fn record_context(mut session: Session, line: str) {
 priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
     let .Some(stages) = parse_line(line) else {
         session.status = 2
-        return .Some(error_reply("syntax error or input limit", 2))
+        return .Some(error_reply("bash: syntax error: unexpected end of file", 2))
     }
     for i in 0..stages.len() {
         if stages[i].document {
@@ -410,15 +410,44 @@ priv fn resume_list(mut s: Session, result: Reply) -> Reply {
     s.status = result.status
     if result.stop || tail.is_empty() { return result.clone() }
     let next = run_list(mut s, tail, 0, "", run) ?? missing_command(s, tail[0].words[0])
-    if result.text.len() + next.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    if result.text.len() + next.text.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
     let text = result.text.clone()
     text.push(next.text)
     s.status = next.status
     Reply { text, status: next.status, stop: next.stop }
 }
 
+priv fn expand_tokens(mut session: Session, tokens: Vec<str>, depth: u64, mut values: Vec<str>) -> Option<Reply> {
+    let size: u64 = 0
+    for token in tokens {
+        let value = ""
+        if token.starts_with(r"$((") {
+            let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
+            value = "$result"
+        } else if token.byte(0) == 96 || token.byte(1) == 40 {
+            if depth >= RUN_DEPTH || session.budget == 0 { return .Some(Reply { status: 2 }) }
+            let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
+            session.budget -= 1
+            let child = session.clone()
+            child.capture = true
+            let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
+                return .Some(missing_command(child, first_word(token[a..token.len()-1])))
+            }
+            session.budget = child.budget
+            session.fs.ended = child.fs.ended.clone()
+            let end = reply.text.len()
+            while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
+            value = reply.text[..end].clone()
+        } else { value = parameter(session, token) }
+        size += value.len()
+        if size > LINE_LIMIT { return .Some(Reply { status: 2 }) }
+        values.push(move value)
+    }
+    .None
+}
+
 priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: str, initial: bool) -> Option<Reply> {
-    if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
+    if depth > RUN_DEPTH { return .Some(Reply { status: 2 }) }
     for index in 0..stages.len() {
         if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
     }
@@ -436,40 +465,17 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
         let st = stages[stage_index]
         if run {
             let values: Vec<str> = []
-            let size: u64 = 0
-            for token in st.substitutions {
-                let value = ""
-                if token.starts_with(r"$((") {
-                    let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
-                    value = "$result"
-                } else if token.byte(0) == 96 || token.byte(1) == 40 {
-                    if depth >= 4 { return .Some(error_reply("nesting limit", 2)) }
-                    let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
-                    let child = session.clone()
-                    child.capture = true
-                    let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
-                        return .Some(missing_command(child, first_word(token[a..token.len()-1])))
-                    }
-                    session.budget = child.budget
-                    session.fs.ended = child.fs.ended.clone()
-                    let end = reply.text.len()
-                    while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
-                    value = reply.text[..end].clone()
-                } else { value = parameter(session, token) }
-                size += value.len()
-                if size > LINE_LIMIT { return .Some(error_reply("expansion limit", 2)) }
-                values.push(move value)
-            }
+            if expand_tokens(mut session, st.substitutions, depth, mut values) is .Some(err) { return .Some(err) }
             let words: Vec<str> = []
             for index in 0..st.words.len() {
                 let w = st.words[index]
-                let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
-                if st.globs.contains(index) {
-                    if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                let value = expanded(w, values) ?? return .Some(Reply { status: 2 })
+                if st.globs.contains(index) && st.words[0] != "[[" {
+                    if !expand_glob(session.fs, value, mut words) { return .Some(Reply { status: 2 }) }
                 } else if !values.is_empty() && (w.contains("\x01") || w.contains("\x02")) && !w.contains("=") {
-                    if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                    if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(Reply { status: 2 }) }
                 } else { words.push(move value) }
-                if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
+                if words.len() > 128 { return .Some(Reply { status: 2 }) }
             }
             if !piped { invert = false }
             while st.literal_head && !words.is_empty() && words[0] == "!" {
@@ -477,9 +483,9 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 words = words.slice(1, words.len())
             }
             if words.is_empty() { words.push(":") }
-            let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
-            let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
-            let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
+            let dest = expanded(st.redirect, values) ?? return .Some(Reply { status: 2 })
+            let err = expanded(st.error_path, values) ?? return .Some(Reply { status: 2 })
+            let source = expanded(st.source, values) ?? return .Some(Reply { status: 2 })
             session.fs.process = ProcessView { comm: if session.dash { "sh" } else { "bash" }, pid: session.shell_pid, parent: session.fs.caller.pid, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             session.fs.shell = session.fs.process.clone()
             session.fs.shell.args = if session.dash { "sh" } else { "-bash" }
@@ -563,12 +569,12 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             else {
                 if out.len() + r.text.len() > OUTPUT_LIMIT {
                     session.status = 1
-                    return .Some(error_reply("output limit", 1))
+                    return .Some(Reply { status: 1 })
                 }
                 out.push(r.text)
             }
             if !session.capture && !r.diagnostic.is_empty() {
-                if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
+                if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(Reply { status: 1 }) }
                 out.push(r.diagnostic)
             }
             if !session.prompt.step.is_empty() {

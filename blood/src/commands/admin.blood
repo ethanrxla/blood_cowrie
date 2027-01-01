@@ -42,7 +42,7 @@ priv fn change_passwords(mut s: Session, data: str) -> Reply {
         if parts.len() != 2 { text.push("chpasswd: line $number: invalid format\n") }
         else if parts[1].is_empty() { text.push("chpasswd: line $number: missing new password\n") }
         else if s.password_targets.len() < 64 { s.password_targets.push(parts[0].clone()) }
-        if text.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+        if text.len() > VFS_OUTPUT { return Reply { status: 1 } }
     }
     Reply { text }
 }

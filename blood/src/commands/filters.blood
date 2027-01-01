@@ -143,7 +143,7 @@ priv fn transform(w: Vec<str>, input: str) -> Reply {
         if squeeze && output == last && output < 256 && repeat[output.to_u64()] { continue }
         std.text.push_scalar(mut out, output)
         last = output
-        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
     }
     Reply { text: out }
 }

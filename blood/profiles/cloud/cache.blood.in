@@ -138,6 +138,15 @@ priv fn disk_usage(fs: Vfs, w: Vec<str>) -> Reply {
     let table = image_command(if human { "cloud df -h" } else { "df" }) ?? return Reply { status: 1 }
     if paths.is_empty() { return Reply { text: table } }
     let lines = table.lines()
+    // Bare df omits procfs. Include its zero-capacity mounts in the same
+    // longest-mount lookup as the visible filesystems for explicit paths.
+    let mounts = file_data(fs, "/proc/mounts") ?? ""
+    for entry in mounts.lines() {
+        let fields = std.text.split_whitespace(entry)
+        if fields.len() >= 3 && fields[2] == "proc" {
+            lines.push("${fields[0]}                   0     0         0    - ${fields[1]}")
+        }
+    }
     let text = "${lines[0]}\n"
     for label in paths {
         let path = vfs_path(fs.cwd, label)

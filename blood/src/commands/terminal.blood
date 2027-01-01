@@ -23,7 +23,7 @@ priv fn terminal_answer(mut s: Session, p: Dialogue, line: str) -> Reply {
     let eof = line == "\x04"
     let stream = p.command == "cat" || p.command == "php"
     if !eof {
-        if p.current.len() + line.len() + 1 > OUTPUT_LIMIT { return error_reply("input limit", 1) }
+        if p.current.len() + line.len() + 1 > OUTPUT_LIMIT { return Reply { status: 1 } }
         s.prompt = p.clone()
         if !stream { s.prompt.current.push("$line\n") }
         if p.command != "cat" { return Reply {} }

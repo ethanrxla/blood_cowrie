@@ -127,7 +127,7 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
                 if flags.contains("c") { std.text.push_u64_pad_start(mut out, count, 7, std.text.Char(32)); out.push(" ") }
             }
         }
-        if out.len() + line.len() + 1 > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if out.len() + line.len() + 1 > OUTPUT_LIMIT { return Reply { status: 1 } }
         out.push("$line\n")
     }
     if cmd == "grep" && flags.contains("c") { out = "$hits\n" }
@@ -207,10 +207,10 @@ priv fn cat_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
                 }
                 std.text.push_scalar(mut out, c)
                 bol = c == 10
-                if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+                if out.len() > VFS_OUTPUT { return Reply { status: 1 } }
             }
         }
-        if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+        if out.len() > VFS_OUTPUT { return Reply { status: 1 } }
     }
     Reply { text: out, status }
 }
@@ -244,7 +244,7 @@ priv fn byte_filter(w: Vec<str>, raw: Vec<u8>) -> Reply {
         (w.len() == 3 && w[1] == "-w" && w[2] == "0")) {
         return wrapped_base64(std.enc.base64_str(raw.view_of(), .Standard), w.len() > 1)
     }
-    error_reply("$cmd: unsupported binary input", 1)
+    Reply { status: 1 }
 }
 
 test "binary data stays inside bounded pipelines" {

@@ -143,7 +143,7 @@ priv fn list_command(fs: Vfs, w: Vec<str>) -> Reply {
                 if image_link(path) is .Some(target) { body.push(" -> $target") }
             } else { body.push(name) }
             body.push("\n")
-            if out.len() + body.len() > VFS_OUTPUT { return error_reply("ls: Output limit exceeded", 1) }
+            if out.len() + body.len() > VFS_OUTPUT { return Reply { status: 1 } }
         }
         if listing && long { out.push("total $blocks\n") }
         out.push(body)
