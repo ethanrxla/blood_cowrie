@@ -33,7 +33,7 @@ priv fn sort_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
                     while end < part.len() && part.byte(end) >= 48 && part.byte(end) <= 57 { end += 1 }
                     digits.push(std.num.parse_u64(part[..end]) ?? 0)
                     while end < part.len() {
-                        if part.byte(end) != 46 && !(part.byte(end) >= 48 && part.byte(end) <= 57) { flags.push(part[end..end+1]) }
+                        if part.byte(end) < 128 && part.byte(end) != 46 && !(part.byte(end) >= 48 && part.byte(end) <= 57) { flags.push(part[end..end+1]) }
                         end += 1
                     }
                 }
@@ -132,7 +132,8 @@ priv fn cut_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
         i += 1
         if !arg.starts_with("-") || arg == "-" { args.push(arg.clone()); continue }
         if arg == "-s" { only = true; continue }
-        let flag = arg[..std.num.min(2, arg.len())].clone()
+        if arg.byte(1) >= 128 { return usage("cut", "invalid option") }
+        let flag = arg[..2].clone()
         if flag != "-d" && flag != "-f" && flag != "-c" && flag != "-b" { return usage("cut", "invalid option -- '${arg[1..]}'") }
         let value = arg[2..].clone()
         if value.is_empty() {
@@ -219,6 +220,7 @@ priv fn edit_program(p: str) -> Option<Vec<Edit>> {
         if e.op == 115 {
             if i >= p.len() { return .None }
             let mark = p.byte(i)
+            if mark >= 128 { return .None }
             i += 1
             for part in 0..2 {
                 let start = i
@@ -338,8 +340,9 @@ priv fn stream_editor(mut s: Session, w: Vec<str>, input: str) -> Reply {
                         pos = m.end
                         if m.end == m.start {
                             if pos >= line.len() { break }
-                            changed.push(line[pos..pos+1])
-                            pos += 1
+                            let after = next_char(line, pos)
+                            changed.push(line[pos..after])
+                            pos = after
                         }
                         if !e.flags.contains("g") || changed.len() > OUTPUT_LIMIT { break }
                     }

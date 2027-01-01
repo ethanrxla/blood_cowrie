@@ -3,7 +3,7 @@ namespace cowrie
 
 // Bounded regular expressions for the simulated text tools. Code uses relative
 // jumps, and a set of states replaces backtracking, so input can't blow up time.
-priv struct Step { op: u8 = 0, a: i64 = 0, b: i64 = 0, set: Vec<u64> = [] }
+priv struct Step { op: u8 = 0, a: i64 = 0, b: i64 = 0, set: Vec<u64> = [], text: str = "" }
 priv struct PatternParse { at: u64 = 0, ok: bool = true, fold: bool = false }
 priv struct Span2 { start: u64, end: u64 }
 priv const PATTERN_STEPS: u64 = 2048
@@ -104,9 +104,21 @@ priv fn pattern_atom(p: str, mut st: PatternParse, depth: u64) -> Vec<Step> {
         if e == 68 || e == 83 || e == 87 { invert_set(mut set) }
         return [Step { op: 99, set }]
     }
+    if c >= 128 {
+        // Compare a whole character, so a match never ends inside one.
+        let start = st.at-1
+        st.at = next_char(p, start)
+        return [Step { op: 99, set, text: p[start..st.at].clone() }]
+    }
     set_bit(mut set, c.to_u64())
     if st.fold { fold_set(mut set) }
     [Step { op: 99, set }]
+}
+
+priv fn next_char(text: str, at: u64) -> u64 {
+    let i = at+1
+    while i < text.len() && text.byte(i) >= 128 && text.byte(i) < 192 { i += 1 }
+    i
 }
 
 priv fn scalar_count(text: str) -> u64 {
@@ -267,19 +279,20 @@ priv fn find_pattern(code: Vec<Step>, h: str, from: u64) -> Option<Span2> {
             if work > PATTERN_WORK { return .None }
             turn += 1
             let c = h.byte(i).to_u64()
+            let after = next_char(h, i)
             let next: Vec<u64> = []
             let hit = false
             for pc in live {
                 work += 1
-                if has_bit(code[pc].set, c) && follow(code, h, i+1, pc+1, mut mark, turn, mut next, mut work) { hit = true }
+                let same = if code[pc].text.is_empty() { has_bit(code[pc].set, c) } else { h[i..after] == code[pc].text }
+                if same && follow(code, h, after, pc+1, mut mark, turn, mut next, mut work) { hit = true }
             }
-            i += 1
+            i = after
             if hit { end = .Some(i) }
             live = move next
         }
         if end is .Some(stop) { return .Some(Span2 { start, end: stop }) }
-        start += 1
-        while start < h.len() && h.byte(start) >= 128 && h.byte(start) < 192 { start += 1 }
+        start = next_char(h, start)
     }
     .None
 }
@@ -327,6 +340,7 @@ priv fn grep_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
                 break
             }
             if c >= 48 && c <= 57 { continue }
+            if c >= 128 { return error_reply("grep: invalid option\nUsage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.", 2) }
             flags.push(arg[j-1..j])
         }
     }
@@ -396,7 +410,7 @@ priv fn grep_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
                 while m is .Some(span) {
                     if span.end > span.start { out.push("$label$number${line[span.start..span.end]}\n") }
                     if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
-                    let next = if span.end > span.start { span.end } else { span.end+1 }
+                    let next = if span.end > span.start { span.end } else { next_char(line, span.end) }
                     if next > line.len() { break }
                     m = find_pattern(codes[code_index], line, next)
                 }
@@ -431,6 +445,12 @@ test "patterns find the leftmost longest match within bounds" {
     let assert .Some(c) = compile_pattern("(x*)*y", false)
     assert find_pattern(c, std.text.repeat("x", 3000), 0).is_none()
     assert extended_pattern("a\\|b+") == "a|b\\+"
+}
+
+test "matches keep characters whole" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "echo 'aé€' | grep -o .; echo é | sed 's/é/e/'; echo 'éa' | sed 's/x*/-/g'; echo è | grep -c é; echo é | awk '{gsub(/z*/,\"-\"); print}'")
+    assert a.text == "a\né\n€\ne\n-é-a-\n0\n-é-\n"
 }
 
 test "grep handles basic and extended patterns, files and counts" {

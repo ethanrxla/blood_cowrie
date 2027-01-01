@@ -86,7 +86,7 @@ priv fn awk_tokens(text: str) -> Option<Vec<AwkToken>> {
         }
         if c >= 127 || c < 32 { return .None }
         i += 1
-        if i < text.len() {
+        if i < text.len() && text.byte(i) < 128 {
             match text[start..i+1] {
                 "==" | "!=" | "<=" | ">=" | "&&" | "||" | "!~" | "+=" | "-=" | "*=" | "/=" | "%=" | "++" | "--" | ">>" => i += 1,
                 _ => {}
@@ -160,7 +160,7 @@ priv fn awk_split(line: str, sep: str) -> Vec<str> {
     let start: u64 = 0
     let from: u64 = 0
     while find_pattern(code, line, from) is .Some(m) {
-        if m.end == m.start { from = m.end+1; if from > line.len() { break }; continue }
+        if m.end == m.start { from = next_char(line, m.end); if from > line.len() { break }; continue }
         out.push(line[start..m.start].clone())
         start = m.end
         from = m.end
@@ -269,8 +269,9 @@ priv fn awk_replace(mut a: Awk, args: Vec<str>, target: str, all: bool) -> u64 {
         pos = m.end
         if m.end == m.start {
             if pos >= text.len() { break }
-            out.push(text[pos..pos+1])
-            pos += 1
+            let after = next_char(text, pos)
+            out.push(text[pos..after])
+            pos = after
         }
         if !all || out.len() > OUTPUT_LIMIT { break }
     }
@@ -573,6 +574,28 @@ priv fn awk_pass(mut a: Awk, mut s: Session, phase: u64) {
     }
 }
 
+// A program made only of BEGIN rules never opens its input.
+priv fn awk_reads(tokens: Vec<AwkToken>) -> bool {
+    let level: u64 = 0
+    for k in 0..tokens.len() {
+        let token = tokens[k]
+        if token.kind == 111 && token.text == "{" {
+            if level == 0 && (k == 0 || tokens[k-1].text != "BEGIN") { return true }
+            level += 1
+        } else if token.kind == 111 && token.text == "}" && level > 0 { level -= 1 }
+        else if level == 0 && token.kind != 59 && token.text != "BEGIN" { return true }
+    }
+    false
+}
+
+priv fn awk_waits(w: Vec<str>) -> bool {
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") { i += if w[i].len() == 2 && w[i] != "--" { 2 } else { 1 } }
+    if i+1 != w.len() { return false }
+    let .Some(tokens) = awk_tokens(w[i]) else { return false }
+    awk_reads(tokens)
+}
+
 priv fn awk_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
     let a = Awk {}
     let i: u64 = 1
@@ -599,16 +622,7 @@ priv fn awk_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
     if i >= w.len() { return error_reply("Usage: mawk [Options] [Program] [file ...]", 2) }
     a.tokens = awk_tokens(w[i]) ?? return error_reply("awk: line 1: syntax error at or near end of line", 2)
     i += 1
-    let reads = false
-    let level: u64 = 0
-    for k in 0..a.tokens.len() {
-        let token = a.tokens[k]
-        if token.kind == 111 && token.text == "{" {
-            if level == 0 && (k == 0 || a.tokens[k-1].text != "BEGIN") { reads = true }
-            level += 1
-        } else if token.kind == 111 && token.text == "}" && level > 0 { level -= 1 }
-        else if level == 0 && token.kind != 59 && token.text != "BEGIN" { reads = true }
-    }
+    let reads = awk_reads(a.tokens)
     awk_pass(mut a, mut s, 0)
     let problem = ""
     if reads && !a.stop && !a.bad {

@@ -41,7 +41,7 @@ priv fn xargs_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
         if arg == "-r" || arg == "--no-run-if-empty" { skip = true; continue }
         if arg == "-0" { sep = "\x00"; continue }
         if arg == "-t" { continue }
-        if arg.len() < 2 { break }
+        if arg.len() < 2 || arg.byte(1) >= 128 { break }
         let flag = arg[..2].clone()
         let value = arg[2..].clone()
         if value.is_empty() && i < w.len() { value = w[i].clone(); i += 1 }
@@ -371,8 +371,8 @@ priv fn brace_expand(source: str) -> str {
 
 test "double brackets join tests and output can move to the error stream" {
     let s = Session {}
-    let assert .Some(a) = dispatch(mut s, "[[ 1 == 1 && a != b ]] && echo one; [[ 1 == 2 || a == a* ]] && echo two; echo gone >&2 2>/dev/null; echo lost >&2 | wc -l; echo x 1>&2")
-    assert a.text == "one\ntwo\ngone\nlost\n0\nx\n"
+    let assert .Some(a) = dispatch(mut s, "[[ 1 == 1 && a != b ]] && echo one; [[ 1 == 2 || a == a* ]] && echo two; echo gone 2>/dev/null >&2; echo lost >&2 | wc -l; echo x 1>&2")
+    assert a.text == "one\ntwo\nlost\n0\nx\n"
 }
 
 test "helpers run, hash, count and expand like their originals" {

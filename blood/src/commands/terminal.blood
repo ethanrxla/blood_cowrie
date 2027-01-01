@@ -7,7 +7,7 @@ priv fn terminal_reader(w: Vec<str>) -> bool {
     match w[0] {
         "php" => w.len() == 1,
         "tee" | "dd" | "chpasswd" => true,
-        "awk" => w.len() == 2,
+        "awk" => awk_waits(w),
         "tr" => w.len() >= 2,
         "base64" | "cat" | "sort" | "uniq" | "wc" => {
             for i in 1..w.len() {
