@@ -87,36 +87,6 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
     Reply { text: out }
 }
 
-priv fn sed_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
-    if w.len() == 1 { return Reply { text: image_command("sed --help") ?? "", status: 1 } }
-    if w[1] == "--version" { return Reply { text: "sed (GNU sed) 4.9\n" } }
-    let parts = w[1].split("/")
-    if parts.len() != 4 || parts[0] != "s" || parts[1].is_empty() || (parts[3] != "" && parts[3] != "g") {
-        return error_reply("sed: invalid expression", 1)
-    }
-    let args: Vec<str> = ["cat"]
-    for j in 2..w.len() { args.push(w[j].clone()) }
-    let read = vfs_read(fs, args, stdin)
-    if read.status != 0 { return read }
-    let out = ""
-    for line in read.text.lines() {
-        let start: u64 = 0
-        while start < line.len() {
-            let .Ok(pos) = try std.text.find_from(line, parts[1], start) else { break }
-            if out.len() + pos - start + parts[2].len() > OUTPUT_LIMIT { return Reply { status: 1 } }
-            out.push(line[start..pos])
-            out.push(parts[2])
-            start = pos + parts[1].len()
-            if parts[3].is_empty() { break }
-        }
-        out.push(line[start..])
-        out.push("\n")
-        if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
-    }
-    if !read.text.ends_with("\n") && !out.is_empty() { out = out[..out.len()-1].clone() }
-    Reply { text: out }
-}
-
 test "bounded find and sed stay in the simulated tree" {
     let s = Session {}
     let assert .Some(r) = dispatch(mut s, "mkdir -p a/b; touch a/b/data.txt a/other; find a -name '*.txt'")

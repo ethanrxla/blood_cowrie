@@ -6,7 +6,7 @@ namespace cowrie
 priv const PARSE_DEPTH: u64 = 8
 priv const RUN_DEPTH: u64 = 32
 priv const SHELL_DEPTH: u64 = 24
-priv const LINE_LIMIT: u64 = 4096
+priv const LINE_LIMIT: u64 = 32768
 priv const OUTPUT_LIMIT: u64 = 65536
 
 priv struct Stage {
@@ -21,6 +21,7 @@ priv struct Stage {
     literal_doc: bool = false
     strip_tabs: bool = false
     body_ready: bool = false
+    inline_doc: bool = false
     body: str = ""
     substitutions: Vec<str> = []
     redirect: str = ""
@@ -234,7 +235,7 @@ priv fn parse_words(line: str, depth: u64, case_pattern: bool) -> Option<Vec<Sta
                         (result.is_empty() || result[result.len() - 1].after == ";" || result[result.len() - 1].after == "&") { break }
                     return .None
                 }
-                if result.len() >= 32 { return .None }
+                if result.len() >= 256 { return .None }
                 if !end {
                     let start = i
                     if (c == '&' || c == '|') && i + 1 < line.len() && line.byte(i + 1) == c { i += 1 }
@@ -243,6 +244,10 @@ priv fn parse_words(line: str, depth: u64, case_pattern: bool) -> Option<Vec<Sta
                 }
                 result.push(move part)
                 part = Stage {}
+                if c == 10 {
+                    i = document_bodies(line, i+1, mut result, mut part) ?? return .None
+                    continue
+                }
             }
         } else {
             if quote == 0 && (c == '<' || c == 96 || c == '(' || c == ')') { return .None }

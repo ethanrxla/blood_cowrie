@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv struct SortLine { key: str, number: f64, text: str }
+
+priv fn sort_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let flags = ""
+    let sep = ""
+    let field: u64 = 0
+    let last: u64 = 0
+    let output = ""
+    let args: Vec<str> = ["cat"]
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { args.push(arg.clone()); continue }
+        if arg.starts_with("--") { continue }
+        if arg.starts_with("-t") || arg.starts_with("-k") || arg.starts_with("-o") {
+            let value = arg[2..].clone()
+            if value.is_empty() {
+                if i >= w.len() { return usage("sort", "option requires an argument -- '${arg[1..]}'") }
+                value = w[i].clone()
+                i += 1
+            }
+            if arg.starts_with("-t") { sep = value }
+            else if arg.starts_with("-o") { output = value }
+            else {
+                let parts = value.split(",")
+                let digits: Vec<u64> = []
+                for part in parts {
+                    let end: u64 = 0
+                    while end < part.len() && part.byte(end) >= 48 && part.byte(end) <= 57 { end += 1 }
+                    digits.push(std.num.parse_u64(part[..end]) ?? 0)
+                    while end < part.len() {
+                        if part.byte(end) != 46 && !(part.byte(end) >= 48 && part.byte(end) <= 57) { flags.push(part[end..end+1]) }
+                        end += 1
+                    }
+                }
+                if digits[0] == 0 { return error_reply("sort: -: invalid field specification '$value'", 2) }
+                if field == 0 { field = digits[0]; last = if digits.len() > 1 { digits[1] } else { 65536 } }
+            }
+        } else { flags.push(arg[1..]) }
+    }
+    let read = vfs_read(s.fs, args, input)
+    if read.status != 0 { return read }
+    let numeric = flags.contains("n") || flags.contains("g") || flags.contains("h")
+    let rows: Vec<SortLine> = []
+    for line in read.text.lines() {
+        let key = line.clone()
+        if field > 0 {
+            let parts = if sep.is_empty() { std.text.split_whitespace(line) } else { line.split(sep) }
+            key = if field > parts.len() { "" } else { std.text.join(parts.slice(field-1, std.num.max(field, std.num.min(last, parts.len()))), if sep.is_empty() { " " } else { sep }) }
+        }
+        if flags.contains("f") { key = std.text.lower(key) }
+        let number: f64 = if numeric { awk_number(key) } else { 0.0 }
+        if flags.contains("h") {
+            if key.ends_with("K") || key.ends_with("k") { number *= 1024.0 }
+            if key.ends_with("M") { number *= 1048576.0 }
+            if key.ends_with("G") { number *= 1073741824.0 }
+        }
+        rows.push(SortLine { key, number, text: line.clone() })
+    }
+    let reverse = flags.contains("r")
+    rows.sort_by { a, b =>
+        let order = if numeric && a.number != b.number { if a.number < b.number { std.Ordering.Less } else { std.Ordering.Greater } }
+            else if !numeric && a.key != b.key { if a.key < b.key { std.Ordering.Less } else { std.Ordering.Greater } }
+            else if a.text == b.text { std.Ordering.Equal }
+            else if a.text < b.text { std.Ordering.Less } else { std.Ordering.Greater }
+        if !reverse { order } else { match order { .Less => std.Ordering.Greater, .Greater => std.Ordering.Less, .Equal => std.Ordering.Equal, } }
+    }
+    let out = ""
+    for k in 0..rows.len() {
+        if flags.contains("u") && k > 0 {
+            if numeric && rows[k].number == rows[k-1].number { continue }
+            if !numeric && rows[k].key == rows[k-1].key { continue }
+        }
+        out.push("${rows[k].text}\n")
+    }
+    if !output.is_empty() {
+        if !vfs_redirect(mut s.fs, output, out, false) { return error_reply("sort: open failed: $output: Permission denied", 2) }
+        return Reply {}
+    }
+    Reply { text: out }
+}
+
+priv fn sequence_command(w: Vec<str>) -> Reply {
+    let sep = "\n"
+    let width = false
+    let nums: Vec<i64> = []
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if arg == "-w" { width = true; continue }
+        if arg == "-s" && i < w.len() { sep = w[i].clone(); i += 1; continue }
+        let value: Option<i64> = try std.num.parse_i64(arg)
+        let .Some(n) = value else { return usage("seq", "invalid floating point argument: '$arg'") }
+        nums.push(n)
+    }
+    if nums.is_empty() { return usage("seq", "missing operand") }
+    if nums.len() > 3 { return usage("seq", "extra operand '${nums[3]}'") }
+    let first: i64 = if nums.len() > 1 { nums[0] } else { 1 }
+    let step: i64 = if nums.len() == 3 { nums[1] } else { 1 }
+    let last = nums[nums.len()-1]
+    if step == 0 { return usage("seq", "invalid Zero increment value: '0'") }
+    if step > 1000000000 || step < -1000000000 || first > 1000000000000 || first < -1000000000000 { return Reply { status: 1 } }
+    let size = "$last".len()
+    let out = ""
+    let x = first
+    while (step > 0 && x <= last) || (step < 0 && x >= last) {
+        if x != first { out.push(sep) }
+        let text = "$x"
+        if width && x >= 0 { while text.len() < size { text = "0$text" } }
+        out.push(text)
+        if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+        x += step
+    }
+    if !out.is_empty() { out.push("\n") }
+    Reply { text: out }
+}
+
+priv fn cut_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let sep = "\t"
+    let list = ""
+    let fields = false
+    let only = false
+    let args: Vec<str> = ["cat"]
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { args.push(arg.clone()); continue }
+        if arg == "-s" { only = true; continue }
+        let flag = arg[..std.num.min(2, arg.len())].clone()
+        if flag != "-d" && flag != "-f" && flag != "-c" && flag != "-b" { return usage("cut", "invalid option -- '${arg[1..]}'") }
+        let value = arg[2..].clone()
+        if value.is_empty() {
+            if i >= w.len() { return usage("cut", "option requires an argument -- '${arg[1..]}'") }
+            value = w[i].clone()
+            i += 1
+        }
+        if flag == "-d" { sep = value } else { list = value; fields = flag == "-f" }
+    }
+    if list.is_empty() { return usage("cut", "you must specify a list of bytes, characters, or fields") }
+    if sep.is_empty() { sep = "\x00" }
+    if scalar_count(sep) != 1 { return usage("cut", "the delimiter must be a single character") }
+    let ranges: Vec<Span2> = []
+    for part in list.split(",") {
+        let ends = std.text.splitn(part, "-", 2)
+        let lo: Option<u64> = if ends[0].is_empty() { .Some(1) } else { try std.num.parse_u64(ends[0]) }
+        let hi: Option<u64> = if ends.len() == 1 { lo } else if ends[1].is_empty() { .Some(1000000) } else { try std.num.parse_u64(ends[1]) }
+        let .Some(a) = lo else { return usage("cut", "invalid field value '$part'") }
+        let .Some(b) = hi else { return usage("cut", "invalid field value '$part'") }
+        if a == 0 { return usage("cut", "fields are numbered from 1") }
+        if b < a { return usage("cut", "invalid decreasing range") }
+        ranges.push(Span2 { start: a, end: b })
+    }
+    let read = vfs_read(fs, args, input)
+    if read.status != 0 { return read }
+    let out = ""
+    for line in read.text.lines() {
+        if fields && !line.contains(sep) { if !only { out.push("$line\n") }; continue }
+        let index: u64 = 0
+        let any = false
+        if fields {
+            for item in line.split(sep) {
+                index += 1
+                let keep = false
+                for r in ranges { if index >= r.start && index <= r.end { keep = true } }
+                if !keep { continue }
+                if any { out.push(sep) }
+                out.push(item)
+                any = true
+            }
+        } else {
+            for c in line.chars() {
+                index += 1
+                for r in ranges { if index >= r.start && index <= r.end { std.text.push_scalar(mut out, c); break } }
+            }
+        }
+        out.push("\n")
+    }
+    Reply { text: out }
+}
+
+priv struct Edit { from: str = "", to: str = "", invert: bool = false, op: u8 = 0, pattern: str = "", with: str = "", flags: str = "", open: bool = false }
+
+priv fn edit_address(p: str, mut i: u64) -> Option<str> {
+    let start = i
+    if i < p.len() && p.byte(i) == 36 { i += 1; return .Some("$$") }
+    while i < p.len() && p.byte(i) >= 48 && p.byte(i) <= 57 { i += 1 }
+    if i > start { return .Some(p[start..i].clone()) }
+    if i < p.len() && p.byte(i) == 47 {
+        let j = i+1
+        while j < p.len() && p.byte(j) != 47 { j += if p.byte(j) == 92 { 2 } else { 1 } }
+        if j >= p.len() { return .None }
+        i = j+1
+        return .Some(p[start..j].clone())
+    }
+    .Some("")
+}
+
+priv fn edit_program(p: str) -> Option<Vec<Edit>> {
+    let out: Vec<Edit> = []
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == 32 || c == 59 || c == 10 || c == 9 { i += 1; continue }
+        if out.len() >= 64 { return .None }
+        let e = Edit {}
+        e.from = edit_address(p, mut i) ?? return .None
+        if i < p.len() && p.byte(i) == 44 { i += 1; e.to = edit_address(p, mut i) ?? return .None }
+        while i < p.len() && p.byte(i) == 32 { i += 1 }
+        if i < p.len() && p.byte(i) == 33 { e.invert = true; i += 1 }
+        if i >= p.len() { return .None }
+        e.op = p.byte(i)
+        i += 1
+        if e.op == 115 {
+            if i >= p.len() { return .None }
+            let mark = p.byte(i)
+            i += 1
+            for part in 0..2 {
+                let start = i
+                while i < p.len() && p.byte(i) != mark { i += if p.byte(i) == 92 { 2 } else { 1 } }
+                if i >= p.len() { return .None }
+                let text = p[start..i].clone()
+                if mark != 47 || text.contains("\\/") {
+                    let bar = p[start-1..start].clone()
+                    text = std.text.replace(text, "\\$bar", bar)
+                }
+                if part == 0 { e.pattern = text } else { e.with = text }
+                i += 1
+            }
+            let start = i
+            while i < p.len() && (name_byte(p.byte(i))) { i += 1 }
+            e.flags = p[start..i].clone()
+        } else if e.op != 112 && e.op != 100 && e.op != 113 { return .None }
+        out.push(e)
+    }
+    .Some(out)
+}
+
+priv fn edit_matches(address: str, line: str, number: u64, last: u64, extended: bool) -> bool {
+    if address == "$$" { return number == last }
+    if address.starts_with("/") {
+        let p = if extended { address[1..].clone() } else { extended_pattern(address[1..].clone()) }
+        let .Some(code) = compile_pattern(p, false) else { return false }
+        return find_pattern(code, line, 0).is_some()
+    }
+    (std.num.parse_u64(address) ?? 0) == number
+}
+
+priv fn edit_replacement(with: str, hit: str) -> str {
+    let out = ""
+    let slash = false
+    for c in with.chars() {
+        if slash {
+            slash = false
+            if c == 110 { out.push("\n") } else if c == 116 { out.push("\t") } else { std.text.push_scalar(mut out, c) }
+        } else if c == 92 { slash = true }
+        else if c == 38 { out.push(hit) }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+priv fn stream_editor(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    if w.len() == 1 { return Reply { text: image_command("sed --help") ?? "", status: 1 } }
+    if w[1] == "--version" { return Reply { text: "sed (GNU sed) 4.9\n" } }
+    let quiet = false
+    let extended = false
+    let in_place = false
+    let script: Option<str> = .None
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if arg == "-e" && i < w.len() {
+            let text = script ?? ""
+            script = .Some("$text\n${w[i]}")
+            i += 1
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            if arg.starts_with("-i") { in_place = true; continue }
+            for c in arg[1..].chars() {
+                if c == 110 { quiet = true } else if c == 69 || c == 114 { extended = true }
+                else if c == 105 { in_place = true }
+                else { return error_reply("sed: invalid option -- '${arg[1..]}'", 1) }
+            }
+        } else if script.is_none() { script = .Some(arg.clone()) }
+        else { files.push(arg.clone()) }
+    }
+    let program = script ?? ""
+    let edits = edit_program(program) ?? return error_reply("sed: -e expression #1, char ${program.len()}: unterminated or unknown command", 1)
+    let codes: Vec<Vec<Step>> = []
+    for e in edits {
+        // Groups can't be copied back. Say nothing instead of printing a wrong line.
+        for d in 49..58 { if e.with.contains("\\${d-48}") { return Reply { status: 1 } } }
+        let p = if extended { e.pattern.clone() } else { extended_pattern(e.pattern) }
+        codes.push(compile_pattern(p, e.flags.contains("i") || e.flags.contains("I")) ?? return error_reply("sed: -e expression #1, char ${program.len()}: Invalid preceding regular expression", 1))
+    }
+    if files.is_empty() { files.push("-"); in_place = false }
+    let out = ""
+    for file in files {
+        let read = vfs_read(s.fs, ["cat", file.clone()], input)
+        if read.status != 0 { return Reply { text: out, diagnostic: "sed: can't read $file: No such file or directory\n", status: 2 } }
+        let lines = read.text.lines()
+        let text = ""
+        let quit = false
+        for n in 0..lines.len() {
+            if quit { break }
+            let line = lines[n].clone()
+            let drop = false
+            for k in 0..edits.len() {
+                let e = edits[k].clone()
+                let run = true
+                if !e.to.is_empty() {
+                    if !edits[k].open && edit_matches(e.from, line, n+1, lines.len(), extended) {
+                        edits[k].open = true
+                        let end: Option<u64> = try std.num.parse_u64(e.to)
+                        if end is .Some(stop) { if stop <= n+1 { edits[k].open = false } }
+                    } else if edits[k].open { if edit_matches(e.to, line, n+1, lines.len(), extended) { edits[k].open = false } }
+                    else { run = false }
+                } else if !e.from.is_empty() { run = edit_matches(e.from, line, n+1, lines.len(), extended) }
+                if run == e.invert { continue }
+                if e.op == 100 { drop = true; break }
+                if e.op == 112 { text.push("$line\n") }
+                if e.op == 113 { quit = true; break }
+                if e.op == 115 {
+                    let changed = ""
+                    let pos: u64 = 0
+                    let hits: u64 = 0
+                    while find_pattern(codes[k], line, pos) is .Some(m) {
+                        hits += 1
+                        changed.push(line[pos..m.start])
+                        changed.push(edit_replacement(e.with, line[m.start..m.end]))
+                        pos = m.end
+                        if m.end == m.start {
+                            if pos >= line.len() { break }
+                            changed.push(line[pos..pos+1])
+                            pos += 1
+                        }
+                        if !e.flags.contains("g") || changed.len() > OUTPUT_LIMIT { break }
+                    }
+                    if hits > 0 {
+                        changed.push(line[pos..])
+                        line = changed
+                        if e.flags.contains("p") { text.push("$line\n") }
+                    }
+                }
+            }
+            if !drop && !quiet { text.push("$line\n") }
+            if text.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+        }
+        if !read.text.ends_with("\n") && !text.is_empty() { text = text[..text.len()-1].clone() }
+        if in_place {
+            if !vfs_redirect(mut s.fs, file, text, false) { return error_reply("sed: couldn't open temporary file: Permission denied", 4) }
+        } else { out.push(text) }
+        if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+    }
+    Reply { text: out }
+}
+
+test "sort, seq, cut and sed cover common one-line uses" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "printf '10 b\\n9 a\\n9 a\\n' | sort -n | uniq -c | sort -rn | awk '{print $$1,$$2}'; seq 1 3; seq -s , 2 2 6; echo a:b:c | cut -d: -f1,3; echo abcdef | cut -c2-4")
+    assert a.text == "2 9\n1 10\n1\n2\n3\n2,4,6\na:c\nbcd\n"
+    let assert .Some(b) = dispatch(mut s, "seq 5 | sed -n '2,3p'; seq 3 | sed '/2/d'; echo /usr/bin | sed 's#/#:#g'; echo foo123 | sed -E 's/[0-9]+$$/<&>/'; seq 9 | sed -n '$$p'")
+    assert b.text == "2\n3\n1\n3\n:usr:bin\nfoo<123>\n9\n"
+}

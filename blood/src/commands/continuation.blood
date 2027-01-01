@@ -72,6 +72,50 @@ priv fn document_line(s: Session, line: str) -> Option<str> {
     .Some(out)
 }
 
+priv fn document_text(s: Session, st: Stage) -> str {
+    if st.literal_doc || !st.inline_doc { return st.body.clone() }
+    let out = ""
+    for line in st.body.lines() { out.push("${document_line(s, line) ?? line}\n") }
+    out
+}
+
+// Take the body of every pending here-document from the lines after this one.
+priv fn document_bodies(line: str, start: u64, mut stages: Vec<Stage>, mut part: Stage) -> Option<u64> {
+    let i = start
+    for k in 0..stages.len()+1 {
+        let last = k == stages.len()
+        let waiting = if last { part.document } else { stages[k].document }
+        if !waiting { continue }
+        let st = if last { part.clone() } else { stages[k].clone() }
+        let closed = false
+        while i < line.len() {
+            let found: Option<u64> = try std.text.find_from(line, "\n", i)
+            let end = found ?? line.len()
+            let row = line[i..end].clone()
+            i = std.num.min(end+1, line.len())
+            if st.strip_tabs { while row.starts_with("\t") { row = row[1..].clone() } }
+            if row == st.source { closed = true; break }
+            st.body.push("$row\n")
+            if st.body.len() > VFS_BYTES { return .None }
+        }
+        if !closed && st.body.is_empty() { return .Some(start) }
+        st.document = false
+        st.body_ready = true
+        st.inline_doc = true
+        st.source = ""
+        if last { part = st } else { stages[k] = st }
+    }
+    .Some(i)
+}
+
+test "here-documents pasted with their body run at once" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "N=x; cat <<EOF | wc -l\na $$N\nb\nEOF\necho after")
+    assert a.text == "2\nafter\n"
+    let assert .Some(b) = dispatch(mut s, "cat > f <<'EOF'\n$$N\nEOF\ncat f; cat <<END\n$$N\nEND")
+    assert b.text == "$$N\nx\n"
+}
+
 priv fn document_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
     let p = prompt.clone()
     let i = p.retries

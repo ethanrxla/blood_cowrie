@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// A bounded interpreter for the one-line programs visitors type. Each record
+// walks the token list once. Loops, pipes and files are not available.
+priv struct AwkToken { kind: u8, text: str }
+priv struct Awk {
+    tokens: Vec<AwkToken> = []
+    at: u64 = 0
+    fields: Vec<str> = []
+    line: str = ""
+    nr: u64 = 0
+    vars: Vec<VFile> = []
+    out: str = ""
+    sep: str = " "
+    stop: bool = false
+    next: bool = false
+    bad: bool = false
+    printing: bool = false
+    status: u8 = 0
+}
+
+priv fn awk_string(text: str, start: u64, close: u8, mut end: u64) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i = start
+    while i < text.len() && text.byte(i) != close {
+        let c = text.byte(i)
+        if c == 92 && i+1 < text.len() {
+            let e = text.byte(i+1)
+            i += 2
+            if close == 47 {
+                if e != 47 { out.push_byte(92) }
+                out.push_byte(e)
+            } else {
+                match e {
+                    110 => out.push_byte(10),
+                    116 => out.push_byte(9),
+                    114 => out.push_byte(13),
+                    34 | 92 | 47 => out.push_byte(e),
+                    _ => { out.push_byte(92); out.push_byte(e) }
+                }
+            }
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    if i >= text.len() { return .None }
+    end = i+1
+    let value: Option<str> = try out.to_str()
+    value
+}
+
+priv fn awk_tokens(text: str) -> Option<Vec<AwkToken>> {
+    let out: Vec<AwkToken> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if out.len() >= 1024 { return .None }
+        let c = text.byte(i)
+        if c == 32 || c == 9 || c == 13 { i += 1; continue }
+        if c == 92 && i+1 < text.len() && text.byte(i+1) == 10 { i += 2; continue }
+        if c == 35 { while i < text.len() && text.byte(i) != 10 { i += 1 }; continue }
+        if c == 10 || c == 59 { out.push(AwkToken { kind: 59, text: ";" }); i += 1; continue }
+        let start = i
+        if c == 34 {
+            let value = awk_string(text, i+1, 34, mut i) ?? return .None
+            out.push(AwkToken { kind: 115, text: value })
+            continue
+        }
+        let value_before = !out.is_empty() && (out[out.len()-1].kind == 110 || out[out.len()-1].kind == 115 || out[out.len()-1].kind == 105 ||
+            out[out.len()-1].text == ")" || out[out.len()-1].text == "]")
+        if c == 47 && !value_before {
+            let value = awk_string(text, i+1, 47, mut i) ?? return .None
+            out.push(AwkToken { kind: 114, text: value })
+            continue
+        }
+        if (c >= 48 && c <= 57) || (c == 46 && i+1 < text.len() && text.byte(i+1) >= 48 && text.byte(i+1) <= 57) {
+            while i < text.len() && ((text.byte(i) >= 48 && text.byte(i) <= 57) || text.byte(i) == 46) { i += 1 }
+            out.push(AwkToken { kind: 110, text: text[start..i].clone() })
+            continue
+        }
+        if name_byte(c) {
+            while i < text.len() && name_byte(text.byte(i)) { i += 1 }
+            out.push(AwkToken { kind: 105, text: text[start..i].clone() })
+            continue
+        }
+        if c >= 127 || c < 32 { return .None }
+        i += 1
+        if i < text.len() {
+            match text[start..i+1] {
+                "==" | "!=" | "<=" | ">=" | "&&" | "||" | "!~" | "+=" | "-=" | "*=" | "/=" | "%=" | "++" | "--" | ">>" => i += 1,
+                _ => {}
+            }
+        }
+        out.push(AwkToken { kind: 111, text: text[start..i].clone() })
+    }
+    .Some(out)
+}
+
+priv fn awk_number(text: str) -> f64 {
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) { i += 1 }
+    let start = i
+    if i < text.len() && (text.byte(i) == 45 || text.byte(i) == 43) { i += 1 }
+    let digits: u64 = 0
+    let dot = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if c >= 48 && c <= 57 { digits += 1 } else if c == 46 && !dot { dot = true } else { break }
+        i += 1
+    }
+    if digits == 0 || digits > 300 { return 0.0 }
+    if text.byte(start) == 43 { start += 1 }
+    let value: Option<f64> = try std.num.parse_f64(text[start..i])
+    value ?? 0.0
+}
+
+priv fn awk_numeric(text: str) -> bool {
+    let t = std.text.trim(text)
+    if t.is_empty() { return false }
+    let value: Option<f64> = try std.num.parse_f64(t)
+    value.is_some() && !name_byte(t.byte(t.len()-1)) == false && t.byte(t.len()-1) <= 57
+}
+
+priv fn awk_text(x: f64) -> str {
+    let n = if x < 0.0 { -x } else { x }
+    if n < 1000000000000000.0 {
+        let whole = std.text.fmt_f64_fixed_ties_even(x, 0)
+        if awk_number(whole) == x { return if whole == "-0" { "0" } else { whole } }
+    }
+    if n >= 1000000.0 || n < 0.0001 {
+        let out = ""
+        std.text.push_f64_shortest_compact(mut out, x)
+        return out
+    }
+    let places: u64 = 5
+    let size = n
+    while size >= 10.0 && places > 0 { size /= 10.0; places -= 1 }
+    while size < 1.0 && places < 10 { size *= 10.0; places += 1 }
+    let out = std.text.fmt_f64_fixed_ties_even(x, places)
+    let end = out.len()
+    while end > 0 && out.byte(end-1) == 48 { end -= 1 }
+    if end > 0 && out.byte(end-1) == 46 { end -= 1 }
+    out[..end].clone()
+}
+
+priv fn awk_true(text: str) -> bool {
+    if awk_numeric(text) { return awk_number(text) != 0.0 }
+    !text.is_empty()
+}
+
+priv fn awk_bool(value: bool) -> str { if value { "1" } else { "0" } }
+
+priv fn awk_split(line: str, sep: str) -> Vec<str> {
+    if line.is_empty() { return [] }
+    if sep == " " { return std.text.split_whitespace(line) }
+    if sep.len() == 1 && sep != "\\" { return line.split(sep) }
+    let .Some(code) = compile_pattern(sep, false) else { return [line.clone()] }
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let from: u64 = 0
+    while find_pattern(code, line, from) is .Some(m) {
+        if m.end == m.start { from = m.end+1; if from > line.len() { break }; continue }
+        out.push(line[start..m.start].clone())
+        start = m.end
+        from = m.end
+    }
+    out.push(line[start..].clone())
+    out
+}
+
+priv fn awk_peek(a: Awk, text: str) -> bool {
+    a.at < a.tokens.len() && (a.tokens[a.at].kind == 111 || a.tokens[a.at].kind == 59) && a.tokens[a.at].text == text
+}
+
+priv fn awk_take(mut a: Awk, text: str) -> bool {
+    if !awk_peek(a, text) { return false }
+    a.at += 1
+    true
+}
+
+priv fn awk_expect(mut a: Awk, text: str) { if !awk_take(mut a, text) { a.bad = true } }
+
+priv fn awk_get(a: Awk, name: str) -> str {
+    for v in a.vars { if v.path == name { return v.data.clone() } }
+    match name {
+        "NR" | "FNR" => "${a.nr}", "NF" => "${a.fields.len()}", "FS" => a.sep.clone(),
+        "OFS" => " ", "ORS" => "\n", "SUBSEP" => "\x1c", _ => "",
+    }
+}
+
+priv fn awk_set(mut a: Awk, name: str, value: str) {
+    if name == "FS" { a.sep = value.clone(); return }
+    for i in 0..a.vars.len() { if a.vars[i].path == name { a.vars[i].data = value.clone(); return } }
+    if a.vars.len() >= 1024 { a.bad = true; return }
+    a.vars.push(VFile { path: name.clone(), data: value.clone() })
+}
+
+priv fn awk_field(a: Awk, index: f64) -> str {
+    if index <= 0.0 { return a.line.clone() }
+    if index > a.fields.len().to_f64() { return "" }
+    a.fields[index.to_u64()-1].clone()
+}
+
+priv fn awk_store(mut a: Awk, target: str, value: str) {
+    if !target.starts_with("$$") { awk_set(mut a, target, value); return }
+    let index = std.num.parse_u64(target[1..]) ?? 0
+    if index == 0 { a.line = value.clone(); a.fields = awk_split(a.line, a.sep); return }
+    if index > 1024 { a.bad = true; return }
+    while a.fields.len() < index { a.fields.push("") }
+    a.fields[index-1] = value.clone()
+    a.line = std.text.join(a.fields, awk_get(a, "OFS"))
+}
+
+priv fn awk_args(mut a: Awk, mut s: Session, on: bool) -> Vec<str> {
+    let args: Vec<str> = []
+    awk_expect(mut a, "(")
+    let old = a.printing
+    a.printing = false
+    while !a.bad && !awk_peek(a, ")") {
+        // A bare regular expression is an argument here, not a test of the record.
+        if a.at+1 < a.tokens.len() && a.tokens[a.at].kind == 114 && (a.tokens[a.at+1].text == "," || a.tokens[a.at+1].text == ")") {
+            args.push(a.tokens[a.at].text.clone())
+            a.at += 1
+        } else { args.push(awk_expr(mut a, mut s, on, 0)) }
+        if !awk_take(mut a, ",") { break }
+    }
+    a.printing = old
+    awk_expect(mut a, ")")
+    args
+}
+
+priv fn awk_printf(mut s: Session, args: Vec<str>) -> str {
+    if args.is_empty() { return "" }
+    let fmt = args[0]
+    let words: Vec<str> = ["printf", "--", std.text.replace(fmt, "\\", "\\\\")]
+    let used: u64 = 1
+    let i: u64 = 0
+    while i < fmt.len() {
+        if fmt.byte(i) != 37 { i += 1; continue }
+        i += 1
+        if i < fmt.len() && fmt.byte(i) == 37 { i += 1; continue }
+        while i < fmt.len() && !((fmt.byte(i) >= 65 && fmt.byte(i) <= 90) || (fmt.byte(i) >= 97 && fmt.byte(i) <= 122)) { i += 1 }
+        if i == fmt.len() { break }
+        let value = if used < args.len() { args[used].clone() } else { "" }
+        used += 1
+        let op = fmt.byte(i)
+        if op != 115 && op != 99 {
+            value = awk_text(awk_number(value))
+            if op != 102 && op != 101 && op != 103 && op != 70 && op != 69 && op != 71 {
+                value = std.text.splitn(value, ".", 2)[0].clone()
+            }
+        }
+        words.push(value)
+    }
+    print_format(mut s, words).text
+}
+
+priv fn awk_replace(mut a: Awk, args: Vec<str>, target: str, all: bool) -> u64 {
+    let .Some(code) = compile_pattern(args[0], false) else { a.bad = true; return 0 }
+    let text = if target.starts_with("$$") { awk_field(a, awk_number(target[1..])) } else { awk_get(a, target) }
+    let out = ""
+    let pos: u64 = 0
+    let count: u64 = 0
+    while find_pattern(code, text, pos) is .Some(m) {
+        out.push(text[pos..m.start])
+        out.push(std.text.replace(args[1], "&", text[m.start..m.end]))
+        count += 1
+        pos = m.end
+        if m.end == m.start {
+            if pos >= text.len() { break }
+            out.push(text[pos..pos+1])
+            pos += 1
+        }
+        if !all || out.len() > OUTPUT_LIMIT { break }
+    }
+    out.push(text[pos..])
+    if count > 0 { awk_store(mut a, target, out) }
+    count
+}
+
+priv fn awk_call(mut a: Awk, mut s: Session, name: str, on: bool) -> str {
+    if name == "length" && !awk_peek(a, "(") { return "${scalar_count(a.line)}" }
+    let first = a.at
+    let args = awk_args(mut a, mut s, on)
+    if a.bad || !on { return "" }
+    let n = args.len()
+    match name {
+        "length" => "${scalar_count(if n == 0 { a.line.clone() } else { args[0].clone() })}",
+        "tolower" if n == 1 => std.text.lower(args[0]),
+        "toupper" if n == 1 => std.text.ascii_upper_str(args[0]),
+        "int" if n == 1 => std.text.splitn(std.text.fmt_f64_fixed_ties_even(awk_number(args[0]), 9), ".", 2)[0].clone(),
+        "sprintf" => awk_printf(mut s, args),
+        "index" if n == 2 => {
+            let pos: Option<u64> = try std.text.find(args[0], args[1])
+            if pos is .Some(p) { "${p+1}" } else { "0" }
+        }
+        "substr" if n == 2 || n == 3 => {
+            let from = awk_number(args[1])
+            let to = if n == 3 { from + awk_number(args[2]) } else { 1000000000.0 }
+            let out = ""
+            let k: f64 = 1.0
+            for c in args[0].chars() {
+                if k >= from && k < to { std.text.push_scalar(mut out, c) }
+                k += 1.0
+            }
+            out
+        }
+        "split" if n >= 2 => {
+            // The array name is the first token after the comma.
+            let j = first
+            while j < a.at && a.tokens[j].text != "," { j += 1 }
+            let array = a.tokens[j+1].text.clone()
+            let parts = awk_split(args[0], if n == 3 { args[2].clone() } else { a.sep.clone() })
+            for k in 0..parts.len() { awk_set(mut a, "$array[${k+1}]", parts[k]) }
+            "${parts.len()}"
+        }
+        "sub" | "gsub" if n == 2 || n == 3 => {
+            let target = "$$0"
+            if n == 3 {
+                let end = a.at-2
+                target = a.tokens[end].text.clone()
+                if a.tokens[end-1].text == "$$" { target = "$$${a.tokens[end].text}" }
+            }
+            "${awk_replace(mut a, args, target, name == "gsub")}"
+        }
+        _ => { a.bad = true; "" }
+    }
+}
+
+priv fn awk_value(mut a: Awk, mut s: Session, on: bool, depth: u64) -> str {
+    if depth > 32 || a.at >= a.tokens.len() { a.bad = true; return "" }
+    let token = a.tokens[a.at].clone()
+    a.at += 1
+    if token.kind == 110 { return awk_text(awk_number(token.text)) }
+    if token.kind == 115 { return token.text }
+    if token.kind == 114 {
+        let code = compile_pattern(token.text, false) ?? { a.bad = true; return "" }
+        return awk_bool(on && find_pattern(code, a.line, 0).is_some())
+    }
+    let target = ""
+    if token.kind == 111 {
+        match token.text {
+            "(" => {
+                let old = a.printing
+                a.printing = false
+                let value = awk_expr(mut a, mut s, on, depth+1)
+                a.printing = old
+                awk_expect(mut a, ")")
+                return value
+            }
+            "!" => return awk_bool(!awk_true(awk_value(mut a, mut s, on, depth+1))),
+            "-" => return awk_text(-awk_number(awk_value(mut a, mut s, on, depth+1))),
+            "+" => return awk_text(awk_number(awk_value(mut a, mut s, on, depth+1))),
+            "++" | "--" => {
+                let name = if a.at < a.tokens.len() { a.tokens[a.at].text.clone() } else { "" }
+                a.at += 1
+                let value = awk_text(awk_number(awk_get(a, name)) + (if token.text == "++" { 1.0 } else { -1.0 }))
+                if on { awk_set(mut a, name, value) }
+                return value
+            }
+            "$$" => {
+                let index = awk_number(awk_value(mut a, mut s, on, depth+1))
+                target = "$$${std.text.fmt_f64_fixed_ties_even(index, 0)}"
+            }
+            _ => { a.bad = true; return "" }
+        }
+    } else if token.kind == 105 {
+        match token.text {
+            "length" | "tolower" | "toupper" | "int" | "sprintf" | "index" | "substr" | "split" | "sub" | "gsub" =>
+                return awk_call(mut a, mut s, token.text, on),
+            "function" | "getline" | "while" | "for" | "do" | "delete" | "system" | "close" => { a.bad = true; return "" }
+            _ => {}
+        }
+        target = token.text.clone()
+        if awk_take(mut a, "[") {
+            target = "${token.text}[${awk_expr(mut a, mut s, on, depth+1)}]"
+            awk_expect(mut a, "]")
+        }
+    } else { a.bad = true; return "" }
+    let value = if target.starts_with("$$") { awk_field(a, awk_number(target[1..])) } else { awk_get(a, target) }
+    if a.at >= a.tokens.len() || a.tokens[a.at].kind != 111 { return value }
+    let op = a.tokens[a.at].text.clone()
+    match op {
+        "++" | "--" => {
+            a.at += 1
+            if on { awk_store(mut a, target, awk_text(awk_number(value) + (if op == "++" { 1.0 } else { -1.0 }))) }
+            if value.is_empty() { "0" } else { value }
+        }
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" => {
+            a.at += 1
+            let right = awk_expr(mut a, mut s, on, depth+1)
+            let result = if op == "=" { right } else { awk_math(mut a, awk_number(value), op[..1], awk_number(right), on) }
+            if on { awk_store(mut a, target, result) }
+            result
+        }
+        _ => value,
+    }
+}
+
+priv fn awk_math(mut a: Awk, x: f64, op: str, y: f64, on: bool) -> str {
+    if !on { return "" }
+    if y == 0.0 && (op == "/" || op == "%") { a.bad = true; return "" }
+    let value = match op {
+        "+" => x+y, "-" => x-y, "*" => x*y, "/" => x/y,
+        "%" => x - awk_number(std.text.splitn(std.text.fmt_f64_fixed_ties_even(x/y, 9), ".", 2)[0]) * y,
+        _ => 0.0,
+    }
+    awk_text(value)
+}
+
+priv fn awk_rank(a: Awk) -> u64 {
+    if a.at >= a.tokens.len() { return 0 }
+    let token = a.tokens[a.at]
+    if token.kind == 110 || token.kind == 115 || token.kind == 114 { return 6 }
+    if token.kind == 105 { return if token.text == "in" || token.text == "else" { 0 } else { 6 } }
+    if token.kind != 111 { return 0 }
+    match token.text {
+        "?" => 1, "||" => 2, "&&" => 3, "~" | "!~" => 4,
+        "<" | "<=" | "==" | "!=" | ">=" => 5,
+        ">" => if a.printing { 0 } else { 5 },
+        "$$" | "(" | "!" => 6,
+        "+" | "-" => 7, "*" | "/" | "%" => 8, _ => 0,
+    }
+}
+
+// Ranks climb from the conditional operator to multiplication. Two values side by side join.
+priv fn awk_expr(mut a: Awk, mut s: Session, on: bool, depth: u64) -> str { awk_climb(mut a, mut s, on, 1, depth) }
+
+priv fn awk_climb(mut a: Awk, mut s: Session, on: bool, min: u64, depth: u64) -> str {
+    let left = awk_value(mut a, mut s, on, depth+1)
+    while !a.bad {
+        let rank = awk_rank(a)
+        if rank < min || rank == 0 { break }
+        if left.len() > OUTPUT_LIMIT { a.bad = true; break }
+        if rank == 6 {
+            left.push(awk_climb(mut a, mut s, on, 7, depth+1))
+            continue
+        }
+        let op = a.tokens[a.at].text.clone()
+        a.at += 1
+        if op == "?" {
+            let yes = awk_true(left)
+            let first = awk_climb(mut a, mut s, on && yes, 1, depth+1)
+            awk_expect(mut a, ":")
+            let second = awk_climb(mut a, mut s, on && !yes, 1, depth+1)
+            left = if yes { first } else { second }
+        } else if op == "||" || op == "&&" {
+            let yes = awk_true(left)
+            let need = if op == "&&" { yes } else { !yes }
+            let right = awk_true(awk_climb(mut a, mut s, on && need, rank+1, depth+1))
+            left = awk_bool(if need { right } else { yes })
+        } else if op == "~" || op == "!~" {
+            let p = ""
+            if a.at < a.tokens.len() && a.tokens[a.at].kind == 114 { p = a.tokens[a.at].text.clone(); a.at += 1 }
+            else { p = awk_climb(mut a, mut s, on, rank+1, depth+1) }
+            let code = compile_pattern(p, false) ?? { a.bad = true; return "" }
+            left = awk_bool(find_pattern(code, left, 0).is_some() == (op == "~"))
+        } else if rank == 5 {
+            let constant = a.at < a.tokens.len() && a.tokens[a.at].kind == 115
+            let right = awk_climb(mut a, mut s, on, 6, depth+1)
+            let zero = (left.is_empty() && awk_numeric(right)) || (right.is_empty() && awk_numeric(left) && !constant)
+            let order: i64 = if !constant && (zero || (awk_numeric(left) && awk_numeric(right))) {
+                let x = awk_number(left)
+                let y = awk_number(right)
+                if x < y { -1 } else if x > y { 1 } else { 0 }
+            } else if left == right { 0 } else if left < right { -1 } else { 1 }
+            left = awk_bool(match op { "<" => order < 0, "<=" => order <= 0, "==" => order == 0, "!=" => order != 0, ">" => order > 0, _ => order >= 0, })
+        } else {
+            let right = awk_climb(mut a, mut s, on, rank+1, depth+1)
+            left = awk_math(mut a, awk_number(left), op, awk_number(right), on)
+        }
+    }
+    left
+}
+
+priv fn awk_ends(a: Awk) -> bool { a.at >= a.tokens.len() || a.tokens[a.at].kind == 59 || awk_peek(a, "}") }
+
+priv fn awk_statement(mut a: Awk, mut s: Session, on: bool, depth: u64) {
+    if depth > 16 { a.bad = true; return }
+    let active = on && !a.stop && !a.next
+    if awk_take(mut a, ";") { return }
+    if awk_take(mut a, "{") {
+        while !a.bad && !awk_peek(a, "}") {
+            if a.at >= a.tokens.len() { a.bad = true; return }
+            awk_statement(mut a, mut s, on, depth+1)
+        }
+        a.at += 1
+        return
+    }
+    let word = if a.at < a.tokens.len() && a.tokens[a.at].kind == 105 { a.tokens[a.at].text.clone() } else { "" }
+    if word == "if" {
+        a.at += 1
+        awk_expect(mut a, "(")
+        let yes = awk_true(awk_expr(mut a, mut s, active, 0))
+        awk_expect(mut a, ")")
+        if a.bad { return }
+        awk_statement(mut a, mut s, active && yes, depth+1)
+        let back = a.at
+        while awk_take(mut a, ";") {}
+        if a.at < a.tokens.len() && a.tokens[a.at].kind == 105 && a.tokens[a.at].text == "else" {
+            a.at += 1
+            awk_statement(mut a, mut s, active && !yes, depth+1)
+        } else { a.at = back }
+        return
+    }
+    if word == "print" || word == "printf" {
+        a.at += 1
+        let args: Vec<str> = []
+        a.printing = true
+        // print (a, b) puts the list in parentheses.
+        let close = a.at
+        if awk_peek(a, "(") {
+            let level: u64 = 0
+            while close < a.tokens.len() {
+                if a.tokens[close].kind == 111 && a.tokens[close].text == "(" { level += 1 }
+                if a.tokens[close].kind == 111 && a.tokens[close].text == ")" { level -= 1; if level == 0 { break } }
+                close += 1
+            }
+        }
+        if close > a.at && (close+1 >= a.tokens.len() || a.tokens[close+1].kind == 59 || a.tokens[close+1].text == "}") {
+            args = awk_args(mut a, mut s, active)
+        } else {
+            while !a.bad && !awk_ends(a) {
+                args.push(awk_expr(mut a, mut s, active, 0))
+                if !awk_take(mut a, ",") { break }
+            }
+        }
+        a.printing = false
+        if !awk_ends(a) { a.bad = true }
+        if a.bad || !active { return }
+        if word == "printf" { a.out.push(awk_printf(mut s, args)) }
+        else {
+            a.out.push(if args.is_empty() { a.line.clone() } else { std.text.join(args, awk_get(a, "OFS")) })
+            a.out.push(awk_get(a, "ORS"))
+        }
+        if a.out.len() > OUTPUT_LIMIT { a.stop = true }
+        return
+    }
+    if word == "next" { a.at += 1; if active { a.next = true }; return }
+    if word == "exit" {
+        a.at += 1
+        let code = if awk_ends(a) { "0" } else { awk_expr(mut a, mut s, active, 0) }
+        if active { a.stop = true; a.status = (awk_number(code).to_i64() & 255).to_u8() }
+        return
+    }
+    let _ = awk_expr(mut a, mut s, active, 0)
+    if !awk_ends(a) { a.bad = true }
+}
+
+// Phase 0 is BEGIN, 1 is a record and 2 is END.
+priv fn awk_pass(mut a: Awk, mut s: Session, phase: u64) {
+    a.at = 0
+    a.next = false
+    while !a.bad && a.at < a.tokens.len() {
+        if awk_take(mut a, ";") { continue }
+        let on = phase == 1
+        let edge = false
+        let token = a.tokens[a.at]
+        if token.kind == 105 && (token.text == "BEGIN" || token.text == "END") {
+            on = phase == (if token.text == "BEGIN" { 0u64 } else { 2u64 })
+            edge = true
+            a.at += 1
+        } else if !awk_peek(a, "{") {
+            let live = on && !a.stop && !a.next
+            on = awk_true(awk_expr(mut a, mut s, live, 0)) && live
+        }
+        if awk_peek(a, "{") { awk_statement(mut a, mut s, on, 0) }
+        else if edge || !awk_ends(a) { a.bad = true }
+        else if on { a.out.push("${a.line}\n") }
+    }
+}
+
+priv fn awk_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let a = Awk {}
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") && w[i].len() > 1 {
+        let arg = w[i]
+        i += 1
+        if arg == "--" { break }
+        if arg.starts_with("-F") || arg.starts_with("-v") {
+            let value = arg[2..].clone()
+            if value.is_empty() {
+                if i >= w.len() { return error_reply("mawk: option requires an argument -- ${arg[1..2]}", 2) }
+                value = w[i].clone()
+                i += 1
+            }
+            if arg.starts_with("-F") { a.sep = if value == "\\t" || value == "t" { "\t" } else { value } }
+            else {
+                let parts = std.text.splitn(value, "=", 2)
+                if parts.len() != 2 { return error_reply("mawk: improper assignment: -v $value", 2) }
+                awk_set(mut a, parts[0], parts[1])
+            }
+        } else if arg == "-W" && i < w.len() { i += 1 }
+        else { return error_reply("mawk: not an option: $arg", 2) }
+    }
+    if i >= w.len() { return error_reply("Usage: mawk [Options] [Program] [file ...]", 2) }
+    a.tokens = awk_tokens(w[i]) ?? return error_reply("mawk: line 1: syntax error at or near end of line", 2)
+    i += 1
+    let reads = false
+    let level: u64 = 0
+    for k in 0..a.tokens.len() {
+        let token = a.tokens[k]
+        if token.kind == 111 && token.text == "{" {
+            if level == 0 && (k == 0 || a.tokens[k-1].text != "BEGIN") { reads = true }
+            level += 1
+        } else if token.kind == 111 && token.text == "}" && level > 0 { level -= 1 }
+        else if level == 0 && token.kind != 59 && token.text != "BEGIN" { reads = true }
+    }
+    awk_pass(mut a, mut s, 0)
+    let problem = ""
+    if reads && !a.stop && !a.bad {
+        let text = input.clone()
+        if i < w.len() {
+            text = ""
+            while i < w.len() {
+                let name = w[i]
+                i += 1
+                if name.contains("=") && !name.contains("/") {
+                    let parts = std.text.splitn(name, "=", 2)
+                    awk_set(mut a, parts[0], parts[1])
+                    continue
+                }
+                let read = vfs_read(s.fs, ["cat", name.clone()], input)
+                if read.status != 0 { problem.push("mawk: cannot open $name (No such file or directory)\n"); continue }
+                text.push(read.text)
+            }
+        }
+        let work: u64 = 0
+        for line in text.lines() {
+            a.nr += 1
+            work += a.tokens.len()+1
+            if work > 2000000 { break }
+            a.line = line.clone()
+            a.fields = awk_split(a.line, a.sep)
+            awk_pass(mut a, mut s, 1)
+            if a.stop || a.bad { break }
+        }
+        let code = a.status
+        if !a.bad && a.out.len() <= OUTPUT_LIMIT { a.stop = false; awk_pass(mut a, mut s, 2) }
+        if a.status == 0 { a.status = code }
+    }
+    if a.bad {
+        let near = if a.at > 0 && a.at <= a.tokens.len() { a.tokens[a.at-1].text.clone() } else { "}" }
+        return Reply { diagnostic: "mawk: line 1: syntax error at or near $near\n", status: 2 }
+    }
+    if a.out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+    if !problem.is_empty() { a.status = 2 }
+    Reply { text: a.out, diagnostic: problem, status: a.status }
+}
+
+test "awk prints fields with and without spaces, formats and totals" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "echo 'x86_64 b' | awk '{printf $$1}'; echo; echo 'a b c' | awk '{print $$1,$$NF; print $$2\"-\"$$3}'; echo a:b | awk -F: '{print$$2}'")
+    assert a.text == "x86_64\na c\nb-c\nb\n"
+    let assert .Some(b) = dispatch(mut s, "printf '1 x\\n2 y\\n3 x\\n' | awk '$$2==\"x\"{n+=$$1} END{print n, NR}'; printf 'a\\nb\\nc\\n' | awk 'NR==2'; echo 2048 | awk '{printf \"%.1f %d\\n\", $$1/1000, $$1/1000}'")
+    assert b.text == "4 3\nb\n2.0 2\n"
+    let assert .Some(c) = dispatch(mut s, "printf 'MemTotal: 10 kB\\nX: 1\\n' | awk '/^Mem/ {print $$2; exit}'; awk 'BEGIN{print 1/3, 2*3+1, \"a\" \"b\", length(\"abc\"), substr(\"hello\",2,3), toupper(\"x\")}'")
+    assert c.text == "10\n0.333333 7 ab 3 ell X\n"
+    let assert .Some(d) = dispatch(mut s, "echo 'a-b-c' | awk '{gsub(/-/,\"+\"); print}'; echo 5 | awk '{if ($$1>3) print \"big\"; else print \"small\"}'; echo x | awk '{print'")
+    assert d.text.starts_with("a+b+c\nbig\nmawk: ") && d.status == 2
+}

@@ -145,8 +145,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "pkill" | "pgrep" | "killall" | "pidof" => .Some(process_query(mut s, words))
         "fgrep" | "egrep" => {
             let args = words.clone()
-            args[0] = "grep"
-            .Some(line_filter(s.fs, args, input))
+            .Some(grep_command(s.fs, args, input))
         }
         "top" => .Some(top_command(mut s, words))
         "yes" => {
@@ -156,7 +155,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             .Some(Reply { text })
         }
         "enable" => .Some(enable_command(words))
-        "chown" | "chgrp" | "killall5" | "do" | "done" | "jobs" | "alias" | "umask" => .Some(Reply {})
+        "chown" | "chgrp" | "killall5" | "do" | "done" | "jobs" | "alias" | "umask" | "trap" => .Some(Reply {})
         "ulimit" => .Some(Reply { text: if n == 2 && words[1] == "-c" { "0\n" } else { "" } })
         "history" => {
             if n == 2 && words[1] == "-c" { s.history.clear(); return .Some(Reply {}) }
@@ -218,8 +217,13 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "cat" => .Some(cat_command(s.fs, words, input))
         "wc" => .Some(wc_command(s.fs, words, input))
         "tr" => .Some(transform(words, input))
-        "cut" | "awk" => .Some(select_fields(s.fs, words, input))
-        "grep" | "uniq" | "sort" | "base64" => .Some(line_filter(s.fs, words, input))
+        "cut" => .Some(cut_command(s.fs, words, input))
+        "awk" | "mawk" => .Some(awk_command(mut s, words, input))
+        "grep" => .Some(grep_command(s.fs, words, input))
+        "sort" => .Some(sort_command(mut s, words, input))
+        "seq" => .Some(sequence_command(words))
+        "sed" => .Some(stream_editor(mut s, words, input))
+        "uniq" | "base64" => .Some(line_filter(s.fs, words, input))
         "printf" => .Some(print_format(mut s, words))
         "basename" | "dirname" => .Some(path_command(words))
         "tee" => {
@@ -302,6 +306,28 @@ priv fn parameter(s: Session, token: str) -> str {
         let a = if longest { k+2 } else { k+1 }
         return trim_pattern(variable(s, expr[..k]), expr[a..], suffix, longest)
     }
+    if k > 0 && k < expr.len() && expr.byte(k) == 47 {
+        let value = variable(s, expr[..k])
+        let all = k+1 < expr.len() && expr.byte(k+1) == 47
+        let parts = std.text.splitn(expr[if all { k+2 } else { k+1 }..].clone(), "/", 2)
+        if parts[0].is_empty() { return value }
+        return replace_matches(value, parts[0], if parts.len() == 2 { parts[1].clone() } else { "" }, all)
+    }
+    if k > 0 && k+1 < expr.len() && expr.byte(k) == 58 && (expr.byte(k+1) == 32 || (expr.byte(k+1) >= 48 && expr.byte(k+1) <= 57)) {
+        let parts = std.text.splitn(expr[k+1..].clone(), ":", 2)
+        let chars: Vec<str> = []
+        for c in variable(s, expr[..k]).chars() { let one = ""; std.text.push_scalar(mut one, c); chars.push(one) }
+        let size = chars.len().to_i64()
+        let from = std.num.parse_i64(std.text.trim(parts[0])) ?? 0
+        if from < 0 { from += size; if from < 0 { return "" } }
+        let end = size
+        if parts.len() == 2 {
+            let count = std.num.parse_i64(std.text.trim(parts[1])) ?? 0
+            end = if count < 0 { size+count } else { std.num.min(size, from+count) }
+        }
+        if from >= end { return "" }
+        return std.text.join(chars.slice(from.to_u64(), end.to_u64()), "")
+    }
     for op in [":-", ":+", "-", "+"] {
         let parts = std.text.splitn(expr, op, 2)
         if parts.len() != 2 { continue }
@@ -338,7 +364,7 @@ priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
 }
 
 priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
-    session.budget = 256
+    session.budget = 4096
     session.delay_ms = 0
     session.shared = .None
     session.pending = .None
@@ -489,7 +515,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             session.fs.process = ProcessView { comm: if session.dash { "sh" } else { "bash" }, pid: session.shell_pid, parent: session.fs.caller.pid, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             session.fs.shell = session.fs.process.clone()
             session.fs.shell.args = if session.dash { "sh" } else { "-bash" }
-            let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
+            let read = if st.body_ready { Reply { text: document_text(session, st) } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
                 read = error_reply("bash: $dest: Permission denied", 1)
@@ -640,7 +666,7 @@ test "generated parser and canonical path invariants" {
                 let line = "$a$b$c"
                 if parse_line(line) is .Some(stages) {
                     parsed += 1
-                    assert stages.len() <= 32
+                    assert stages.len() <= 256
                     for stage in stages { assert !stage.words.is_empty() && stage.words.len() <= 128 }
                 }
                 let path = vfs_path("/tmp", line)
