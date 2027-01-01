@@ -95,7 +95,8 @@ priv fn wrapped_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
         return error_reply("${w[0]}: failed to run command '${w[i]}': No such file or directory", 127)
 }
 
-priv fn link_target(fs: Vfs, w: Vec<str>) -> Reply {
+priv fn link_target(s: Session, w: Vec<str>) -> Reply {
+    let fs = s.fs
     let full = w[0] == "realpath"
     let out = ""
     let status: u8 = 0
@@ -103,6 +104,15 @@ priv fn link_target(fs: Vfs, w: Vec<str>) -> Reply {
         if w[i].starts_with("-") { if w[i].contains("f") || w[i].contains("e") || w[i].contains("m") { full = true }; continue }
         let path = vfs_path(fs.cwd, w[i])
         if path == "/proc/self/exe" { out.push("/usr/bin/${w[0]}\n"); continue }
+        let proc = path.split("/")
+        if proc.len() == 4 && proc[1] == "proc" && proc[3] == "exe" {
+            if s.user.uid != "0" { status = 1; continue }
+            let view = proc_view(fs, proc[2]) ?? { status = 1; continue }
+            if view.pid == 1 { out.push("/usr/lib/systemd/systemd\n") }
+            else if view.args.starts_with("/") { out.push("${first_word(view.args)}\n") }
+            else { status = 1 }
+            continue
+        }
         if path == "/usr/bin/sh" || path == "/bin/sh" { out.push(if full { "/usr/bin/dash\n" } else { "dash\n" }); continue }
         if full {
             let parent = vfs_parent(path)

@@ -4,6 +4,7 @@ namespace cowrie
 priv struct Reply { binary: Vec<u8> = [], archive: Option<ArchiveIndex> = .None, text: str = "", diagnostic: str = "", status: u8 = 0, stop: bool = false }
 priv struct Session {
     cleared_rules: bool = false
+    remembered: str = ""
     local_text: str = "192.0.2.20"
     peer_port: str = "49152"
     ssh_version: str = "OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018"
@@ -226,7 +227,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "md5sum" | "sha1sum" | "sha256sum" => .Some(checksum_command(s.fs, words, input))
         "xargs" => .Some(xargs_command(mut s, words, input))
         "timeout" | "nice" | "ionice" | "stdbuf" => .Some(wrapped_command(mut s, words, input))
-        "readlink" | "realpath" => .Some(link_target(s.fs, words))
+        "readlink" | "realpath" => .Some(link_target(s, words))
         "rev" | "tac" => .Some(reverse_lines(s.fs, words, input))
         "paste" => .Some(paste_command(s.fs, words, input))
         "expr" => .Some(number_expression(s, words))
@@ -462,7 +463,9 @@ priv fn expand_tokens(mut session: Session, tokens: Vec<str>, depth: u64, mut va
     for token in tokens {
         let value = ""
         if token.starts_with(r"$((") {
-            let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
+            let inner = token[3..token.len()-2].clone()
+            if inner.contains("$$(") || inner.contains("$${") || inner.contains("$$?") || inner.contains("$$#") { inner = expand_line(mut session, inner) }
+            let result = arithmetic(session, inner) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
             value = "$result"
         } else if token.byte(0) == 96 || token.byte(1) == 40 {
             if depth >= RUN_DEPTH || session.budget == 0 { return .Some(Reply { status: 2 }) }
@@ -474,7 +477,13 @@ priv fn expand_tokens(mut session: Session, tokens: Vec<str>, depth: u64, mut va
                 return .Some(missing_command(child, first_word(token[a..token.len()-1])))
             }
             session.budget = child.budget
-            session.fs.ended = child.fs.ended.clone()
+            session.delay_ms = child.delay_ms
+            child.fs.cwd = session.fs.cwd.clone()
+            child.fs.previous = session.fs.previous.clone()
+            child.fs.caller = session.fs.caller.clone()
+            child.fs.shell = session.fs.shell.clone()
+            child.fs.process = session.fs.process.clone()
+            session.fs = child.fs.clone()
             let end = reply.text.len()
             while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
             value = reply.text[..end].clone()

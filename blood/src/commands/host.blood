@@ -42,7 +42,7 @@ priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
         "/proc/sys/kernel/ostype" => return .Some("Linux\n"),
         "/proc/sys/kernel/version" => return .Some("${h.build}\n"),
         "/proc/version" => return .Some("Linux version ${h.release} (debian-kernel@lists.debian.org) ${h.build}\n"),
-        "/proc/uptime" => return .Some("${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00\n"),
+        "/proc/uptime" => return .Some("${h.uptime+h.elapsed}.${10 + fs.shell.pid % 89} ${(h.uptime+h.elapsed) * 97 / 100}.${10 + fs.shell.pid % 83}\n"),
         _ => {}
     }
     let parts = path.split("/")
@@ -54,7 +54,14 @@ priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
     let state = if p.pid == fs.process.pid && p.pid != 1 { "R" } else { "S" }
     if name == "stat" {
         let text = "${p.pid} (${p.comm}) $state ${p.parent} ${p.pid} ${p.parent} 34816 ${p.pid} 4194304"
-        for _ in 0..43 { text.push(" 0") }
+        // Busy time, start time and memory. Every process showing zero gives a simulation away.
+        let up = (h.uptime+h.elapsed) * 100
+        let kernel = p.parent == 2 || p.pid == 2
+        let start = if p.pid < 1000 { p.pid * 3 % 900 + 1 } else { std.num.max(1000u64, up) - 1000 }
+        let busy = if p.pid == 1 { 700u64 } else if p.pid >= 1000 { 1u64 } else if kernel { p.pid * 7 % 40 } else { p.pid * 37 % 900 + up / 200000 }
+        let pages: u64 = if kernel { 0 } else { 1280 }
+        text.push(" ${pages * 2} 0 0 0 ${busy * 2 / 3} ${busy - busy * 2 / 3} 0 0 20 0 1 0 $start ${pages * 52428} $pages 18446744073709551615")
+        for _ in 0..27 { text.push(" 0") }
         text.push("\n")
         return .Some(text)
     }
