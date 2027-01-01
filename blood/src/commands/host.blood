@@ -42,7 +42,7 @@ priv fn proc_data(fs: Vfs, path: str) -> Option<str> {
         "/proc/sys/kernel/ostype" => return .Some("Linux\n"),
         "/proc/sys/kernel/version" => return .Some("${h.build}\n"),
         "/proc/version" => return .Some("Linux version ${h.release} (debian-kernel@lists.debian.org) ${h.build}\n"),
-        "/proc/uptime" => return .Some("${h.uptime+h.elapsed}.${10 + fs.shell.pid % 89} ${(h.uptime+h.elapsed) * 97 / 100}.${10 + fs.shell.pid % 83}\n"),
+        "/proc/uptime" => return .Some("${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00\n"),
         _ => {}
     }
     let parts = path.split("/")
