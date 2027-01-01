@@ -93,6 +93,7 @@ priv fn pattern_atom(p: str, mut st: PatternParse, depth: u64) -> Vec<Step> {
     if c == 46 { invert_set(mut set); return [Step { op: 99, set }] }
     if c == 92 && st.at < p.len() {
         let e = p.byte(st.at)
+        if e >= 128 { return pattern_atom(p, mut st, depth) }
         st.at += 1
         if e == 98 || e == 60 || e == 62 { return [Step { op: 98 }] }
         if e == 100 || e == 68 { set_range(mut set, 48, 57) }
