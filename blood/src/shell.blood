@@ -88,7 +88,7 @@ test "paths distinguish missing files and directories" {
 }
 
 priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
-    if s.budget == 0 { return .Some(error_reply("bash: command limit", 2)) }
+    if s.budget == 0 { return .Some(Reply { status: 2 }) }
     s.budget -= 1
     let cmd = words[0]
     let n = words.len()
@@ -108,6 +108,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             return builtin(mut s, args, input)
         }
     }
+    if cmd.contains("/") { if run_file(mut s, words, input) is .Some(r) { return .Some(r) } }
     if cmd == "type" && n == 2 && !words[1].starts_with("-") {
         let name = words[1]
         let found = command_paths(s.fs, ["command", "-v", name.clone()])
@@ -145,8 +146,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "pkill" | "pgrep" | "killall" | "pidof" => .Some(process_query(mut s, words))
         "fgrep" | "egrep" => {
             let args = words.clone()
-            args[0] = "grep"
-            .Some(line_filter(s.fs, args, input))
+            .Some(grep_command(s.fs, args, input))
         }
         "top" => .Some(top_command(mut s, words))
         "yes" => {
@@ -156,7 +156,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             .Some(Reply { text })
         }
         "enable" => .Some(enable_command(words))
-        "chown" | "chgrp" | "killall5" | "do" | "done" | "jobs" | "alias" | "umask" => .Some(Reply {})
+        "chown" | "chgrp" | "killall5" | "do" | "done" | "jobs" | "alias" | "umask" | "trap" => .Some(Reply {})
         "ulimit" => .Some(Reply { text: if n == 2 && words[1] == "-c" { "0\n" } else { "" } })
         "history" => {
             if n == 2 && words[1] == "-c" { s.history.clear(); return .Some(Reply {}) }
@@ -218,8 +218,24 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "cat" => .Some(cat_command(s.fs, words, input))
         "wc" => .Some(wc_command(s.fs, words, input))
         "tr" => .Some(transform(words, input))
-        "cut" | "awk" => .Some(select_fields(s.fs, words, input))
-        "grep" | "uniq" | "sort" | "base64" => .Some(line_filter(s.fs, words, input))
+        "cut" => .Some(cut_command(s.fs, words, input))
+        "awk" | "mawk" => .Some(awk_command(mut s, words, input))
+        "grep" => .Some(grep_command(s.fs, words, input))
+        "sort" => .Some(sort_command(mut s, words, input))
+        "seq" => .Some(sequence_command(words))
+        "md5sum" | "sha1sum" | "sha256sum" => .Some(checksum_command(s.fs, words, input))
+        "xargs" => .Some(xargs_command(mut s, words, input))
+        "timeout" | "nice" | "ionice" | "stdbuf" => .Some(wrapped_command(mut s, words, input))
+        "readlink" | "realpath" => .Some(link_target(s.fs, words))
+        "rev" | "tac" => .Some(reverse_lines(s.fs, words, input))
+        "paste" => .Some(paste_command(s.fs, words, input))
+        "expr" => .Some(number_expression(s, words))
+        "let" => .Some(let_command(mut s, words))
+        "local" | "declare" | "typeset" | "readonly" => .Some(declare_command(mut s, words))
+        "." | "source" => .Some(source_file(mut s, words))
+        "head" | "tail" if line_window(s.fs, words, input).is_some() => line_window(s.fs, words, input)
+        "sed" => .Some(stream_editor(mut s, words, input))
+        "uniq" | "base64" => .Some(line_filter(s.fs, words, input))
         "printf" => .Some(print_format(mut s, words))
         "basename" | "dirname" => .Some(path_command(words))
         "tee" => {
@@ -254,7 +270,7 @@ priv fn assign_vars(mut s: Session, words: Vec<str>, start: u64) -> Reply {
         if key.is_empty() || key.len() > 128 { return error_reply("invalid assignment", 1) }
         for j in 0..key.len() { if !name_byte(key.byte(j)) { return error_reply("invalid assignment", 1) } }
         s.vars.retain(|v| v.path != key)
-        if s.vars.len() >= 64 { return error_reply("environment limit", 1) }
+        if s.vars.len() >= 64 { return Reply { status: 1 } }
         s.vars.push(VFile { path: key, data: words[i][pos+1..].clone() })
     }
     Reply {}
@@ -302,6 +318,30 @@ priv fn parameter(s: Session, token: str) -> str {
         let a = if longest { k+2 } else { k+1 }
         return trim_pattern(variable(s, expr[..k]), expr[a..], suffix, longest)
     }
+    if k > 0 && expr[k..] == "^^" { return std.text.ascii_upper_str(variable(s, expr[..k])) }
+    if k > 0 && expr[k..] == ",," { return std.text.lower(variable(s, expr[..k])) }
+    if k > 0 && k < expr.len() && expr.byte(k) == 47 {
+        let value = variable(s, expr[..k])
+        let all = k+1 < expr.len() && expr.byte(k+1) == 47
+        let parts = std.text.splitn(expr[if all { k+2 } else { k+1 }..].clone(), "/", 2)
+        if parts[0].is_empty() { return value }
+        return replace_matches(value, parts[0], if parts.len() == 2 { parts[1].clone() } else { "" }, all)
+    }
+    if k > 0 && k+1 < expr.len() && expr.byte(k) == 58 && (expr.byte(k+1) == 32 || (expr.byte(k+1) >= 48 && expr.byte(k+1) <= 57)) {
+        let parts = std.text.splitn(expr[k+1..].clone(), ":", 2)
+        let chars: Vec<str> = []
+        for c in variable(s, expr[..k]).chars() { let one = ""; std.text.push_scalar(mut one, c); chars.push(one) }
+        let size = chars.len().to_i64()
+        let from = std.num.parse_i64(std.text.trim(parts[0])) ?? 0
+        if from < 0 { from += size; if from < 0 { return "" } }
+        let end = size
+        if parts.len() == 2 {
+            let count = std.num.parse_i64(std.text.trim(parts[1])) ?? 0
+            end = if count < 0 { size+count } else { std.num.min(size, from+count) }
+        }
+        if from >= end { return "" }
+        return std.text.join(chars.slice(from.to_u64(), end.to_u64()), "")
+    }
     for op in [":-", ":+", "-", "+"] {
         let parts = std.text.splitn(expr, op, 2)
         if parts.len() != 2 { continue }
@@ -338,7 +378,7 @@ priv fn expanded(word: str, values: Vec<str>) -> Option<str> {
 }
 
 priv fn dispatch(mut session: Session, line: str) -> Option<Reply> {
-    session.budget = 256
+    session.budget = 4096
     session.delay_ms = 0
     session.shared = .None
     session.pending = .None
@@ -381,9 +421,9 @@ priv fn record_context(mut session: Session, line: str) {
 // None is reserved for a single unsupported, side-effect-free dispatch.
 // Never replay an already partially executed compound line via the model.
 priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
-    let .Some(stages) = parse_line(line) else {
+    let .Some(stages) = parse_line(brace_expand(line)) else {
         session.status = 2
-        return .Some(error_reply("syntax error or input limit", 2))
+        return .Some(error_reply("bash: syntax error: unexpected end of file", 2))
     }
     for i in 0..stages.len() {
         if stages[i].document {
@@ -410,15 +450,44 @@ priv fn resume_list(mut s: Session, result: Reply) -> Reply {
     s.status = result.status
     if result.stop || tail.is_empty() { return result.clone() }
     let next = run_list(mut s, tail, 0, "", run) ?? missing_command(s, tail[0].words[0])
-    if result.text.len() + next.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+    if result.text.len() + next.text.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
     let text = result.text.clone()
     text.push(next.text)
     s.status = next.status
     Reply { text, status: next.status, stop: next.stop }
 }
 
+priv fn expand_tokens(mut session: Session, tokens: Vec<str>, depth: u64, mut values: Vec<str>) -> Option<Reply> {
+    let size: u64 = 0
+    for token in tokens {
+        let value = ""
+        if token.starts_with(r"$((") {
+            let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
+            value = "$result"
+        } else if token.byte(0) == 96 || token.byte(1) == 40 {
+            if depth >= RUN_DEPTH || session.budget == 0 { return .Some(Reply { status: 2 }) }
+            let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
+            session.budget -= 1
+            let child = session.clone()
+            child.capture = true
+            let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
+                return .Some(missing_command(child, first_word(token[a..token.len()-1])))
+            }
+            session.budget = child.budget
+            session.fs.ended = child.fs.ended.clone()
+            let end = reply.text.len()
+            while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
+            value = reply.text[..end].clone()
+        } else { value = parameter(session, token) }
+        size += value.len()
+        if size > LINE_LIMIT { return .Some(Reply { status: 2 }) }
+        values.push(move value)
+    }
+    .None
+}
+
 priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: str, initial: bool) -> Option<Reply> {
-    if depth > 12 { return .Some(error_reply("nesting limit", 2)) }
+    if depth > RUN_DEPTH { return .Some(Reply { status: 2 }) }
     for index in 0..stages.len() {
         if opens_block(stages[index]) { return .Some(control(mut session, stages, index, depth)) }
     }
@@ -436,40 +505,17 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
         let st = stages[stage_index]
         if run {
             let values: Vec<str> = []
-            let size: u64 = 0
-            for token in st.substitutions {
-                let value = ""
-                if token.starts_with(r"$((") {
-                    let result = arithmetic(session, token[3..token.len()-2]) ?? return .Some(error_reply("bash: arithmetic syntax error", 1))
-                    value = "$result"
-                } else if token.byte(0) == 96 || token.byte(1) == 40 {
-                    if depth >= 4 { return .Some(error_reply("nesting limit", 2)) }
-                    let a: u64 = if token.byte(0) == 96 { 1 } else { 2 }
-                    let child = session.clone()
-                    child.capture = true
-                    let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
-                        return .Some(missing_command(child, first_word(token[a..token.len()-1])))
-                    }
-                    session.budget = child.budget
-                    session.fs.ended = child.fs.ended.clone()
-                    let end = reply.text.len()
-                    while end > 0 && reply.text.byte(end-1) == 10 { end -= 1 }
-                    value = reply.text[..end].clone()
-                } else { value = parameter(session, token) }
-                size += value.len()
-                if size > LINE_LIMIT { return .Some(error_reply("expansion limit", 2)) }
-                values.push(move value)
-            }
+            if expand_tokens(mut session, st.substitutions, depth, mut values) is .Some(err) { return .Some(err) }
             let words: Vec<str> = []
             for index in 0..st.words.len() {
                 let w = st.words[index]
-                let value = expanded(w, values) ?? return .Some(error_reply("expansion limit", 2))
-                if st.globs.contains(index) {
-                    if !expand_glob(session.fs, value, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                let value = expanded(w, values) ?? return .Some(Reply { status: 2 })
+                if st.globs.contains(index) && st.words[0] != "[[" {
+                    if !expand_glob(session.fs, value, mut words) { return .Some(Reply { status: 2 }) }
                 } else if !values.is_empty() && (w.contains("\x01") || w.contains("\x02")) && !w.contains("=") {
-                    if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(error_reply("expansion limit", 2)) }
+                    if !split_expansion(w, values, st.substitutions, session.positional, mut words) { return .Some(Reply { status: 2 }) }
                 } else { words.push(move value) }
-                if words.len() > 128 { return .Some(error_reply("expansion limit", 2)) }
+                if words.len() > 128 { return .Some(Reply { status: 2 }) }
             }
             if !piped { invert = false }
             while st.literal_head && !words.is_empty() && words[0] == "!" {
@@ -477,13 +523,13 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 words = words.slice(1, words.len())
             }
             if words.is_empty() { words.push(":") }
-            let dest = expanded(st.redirect, values) ?? return .Some(error_reply("expansion limit", 2))
-            let err = expanded(st.error_path, values) ?? return .Some(error_reply("expansion limit", 2))
-            let source = expanded(st.source, values) ?? return .Some(error_reply("expansion limit", 2))
+            let dest = expanded(st.redirect, values) ?? return .Some(Reply { status: 2 })
+            let err = expanded(st.error_path, values) ?? return .Some(Reply { status: 2 })
+            let source = expanded(st.source, values) ?? return .Some(Reply { status: 2 })
             session.fs.process = ProcessView { comm: if session.dash { "sh" } else { "bash" }, pid: session.shell_pid, parent: session.fs.caller.pid, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             session.fs.shell = session.fs.process.clone()
             session.fs.shell.args = if session.dash { "sh" } else { "-bash" }
-            let read = if st.body_ready { Reply { text: st.body.clone() } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
+            let read = if st.body_ready { Reply { text: document_text(mut session, st) } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
                 read = error_reply("bash: $dest: Permission denied", 1)
@@ -541,6 +587,11 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 r.diagnostic = r.text.clone()
                 r.text = ""
             }
+            if st.to_error {
+                r.text.push(r.diagnostic)
+                r.diagnostic = r.text.clone()
+                r.text = ""
+            }
             if st.merge_error && (!st.merge_before || st.redirect.is_empty()) {
                 r.text.push(r.diagnostic)
                 r.diagnostic = ""
@@ -563,12 +614,12 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             else {
                 if out.len() + r.text.len() > OUTPUT_LIMIT {
                     session.status = 1
-                    return .Some(error_reply("output limit", 1))
+                    return .Some(Reply { status: 1 })
                 }
                 out.push(r.text)
             }
             if !session.capture && !r.diagnostic.is_empty() {
-                if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(error_reply("output limit", 1)) }
+                if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(Reply { status: 1 }) }
                 out.push(r.diagnostic)
             }
             if !session.prompt.step.is_empty() {
@@ -634,7 +685,7 @@ test "generated parser and canonical path invariants" {
                 let line = "$a$b$c"
                 if parse_line(line) is .Some(stages) {
                     parsed += 1
-                    assert stages.len() <= 32
+                    assert stages.len() <= 256
                     for stage in stages { assert !stage.words.is_empty() && stage.words.len() <= 128 }
                 }
                 let path = vfs_path("/tmp", line)

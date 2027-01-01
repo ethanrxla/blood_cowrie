@@ -50,7 +50,7 @@ priv fn read_assign(mut s: Session, spec: ReadSpec, data: str, shared: bool) -> 
     let consumed: u64 = 0
     let fields = read_fields(spec, data, mut consumed)
     if shared { s.shared = .Some(data[consumed..].clone()) }
-    if consumed > LINE_LIMIT+1 { return error_reply("input limit", 1) }
+    if consumed > LINE_LIMIT+1 { return Reply { status: 1 } }
     let assignments: Vec<str> = []
     for i in 0..fields.len() {
         let name = if spec.names.is_empty() { "REPLY" } else { spec.names[i].clone() }

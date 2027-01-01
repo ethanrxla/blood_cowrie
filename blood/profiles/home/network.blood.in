@@ -1,0 +1,14 @@
+priv fn home_address(address: str) -> str {
+    if address.starts_with("10.0.0.") {
+        let last = std.num.parse_u64(address[7..]) ?? 0
+        if last > 1 && last < 255 { return address.clone() }
+    }
+    return "10.0.0.42"
+}
+
+priv fn home_command(s: Session, key: str) -> Option<str> {
+    if image_command(key) is .Some(text) {
+        return .Some(std.text.replace(text, "@LAN@", s.local_text))
+    }
+    .None
+}

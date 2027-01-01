@@ -1,6 +1,6 @@
 """Installed profile tools and the virtual PCI bus."""
 TOOLS = {
-    "systemd": "systemctl journalctl systemd-analyze loginctl timedatectl hostnamectl systemd-detect-virt",
+    "file": "file", "systemd": "systemctl journalctl systemd-analyze loginctl timedatectl hostnamectl systemd-detect-virt",
     "iproute2": "ss ip", "net-tools": "netstat ifconfig", "python3": "python3",
     "python-is-python3": "python", "dpkg": "dpkg dpkg-query", "apt": "apt apt-cache apt-mark",
     "procps": "sysctl free uptime", "kmod": "lsmod modinfo", "udev": "udevadm",

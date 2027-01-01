@@ -29,7 +29,7 @@ priv fn case_close(line: str, i: u64) -> bool {
 }
 
 priv fn parse_case(line: str, start: u64, depth: u64) -> Option<Selection> {
-    if depth >= 4 { return .None }
+    if depth >= PARSE_DEPTH { return .None }
     let a = skip_space(line, start+4)
     let b = case_boundary(line, a, " \t\n", depth) ?? return .None
     let word = parse_depth(line[a..b], depth+1) ?? return .None
@@ -45,7 +45,7 @@ priv fn parse_case(line: str, start: u64, depth: u64) -> Option<Selection> {
         let patterns: Vec<str> = []
         while i < line.len() {
             let close = case_boundary(line, i, "|)", depth) ?? return .None
-            let item = parse_depth(line[i..close], depth+1) ?? return .None
+            let item = parse_words(line[i..close], depth+1, true) ?? return .None
             if item.len() != 1 || item[0].words.len() != 1 || !item[0].substitutions.is_empty() { return .None }
             patterns.push(item[0].words[0].clone())
             i = skip_space(line, close+1)
@@ -68,14 +68,11 @@ priv fn parse_case(line: str, start: u64, depth: u64) -> Option<Selection> {
 }
 
 priv fn case_run(mut s: Session, choice: Selection, depth: u64) -> Reply {
-    if s.budget == 0 || depth >= 12 { return error_reply("bash: command limit", 2) }
+    if s.budget == 0 || depth >= RUN_DEPTH { return Reply { status: 2 } }
     s.budget -= 1
     let values: Vec<str> = []
-    for token in choice.values {
-        if token.starts_with(r"$(") || token.byte(0) == 96 { return error_reply("bash: unsupported case expression", 2) }
-        values.push(parameter(s, token))
-    }
-    let value = expanded(choice.raw, values) ?? return error_reply("expansion limit", 2)
+    if expand_tokens(mut s, choice.values, depth, mut values) is .Some(err) { return err }
+    let value = expanded(choice.raw, values) ?? return Reply { status: 2 }
     for arm in choice.arms {
         for pattern in arm.patterns {
             if filename_matches(value, pattern) {

@@ -58,7 +58,7 @@ priv fn archive_command(mut fs: Vfs, w: Vec<str>) -> Reply {
                 text.push("${w[0]}: ${item.name}: Cannot open: File exists\n")
             }
         }
-        if text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if text.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
     }
     if !zipped && status != 0 { text.push("tar: Exiting with failure status due to previous errors\n") }
     Reply { text, status }

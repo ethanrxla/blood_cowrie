@@ -911,7 +911,7 @@ async fn main() -> Result<()> {
         total @ 1..=256,
         per_ip @ 1..=256,
         playback @ 0..=1,
-        line_bytes @ 1..=4096,
+        line_bytes @ 1..=32768,
         proxied @ 0..=1,
     ] = values[..]
     else {

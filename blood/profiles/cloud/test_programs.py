@@ -4,6 +4,7 @@ from inventory import PATHS, TOOLS
 
 # Common invocation and a required fragment of its result.
 CASES = {
+    "file": ("/dev/null", "character special"),
     "vi": ("--version", "VIM"), "vim": ("--version", "VIM"), "nano": ("--version", "nano"),
     "bash": ("--version", "5.2"), "perl": ("-v", "v5.40"), "hostname": ("-I", "192.0.2.20"),
     "nproc": ("--all", "1"), "uname": ("-m", "x86_64"),
@@ -37,7 +38,19 @@ CASES = {
 }
 
 
-def programs(exchange, run):
+def programs(exchange, run, home, ip):
+    if home:
+        for name in TOOLS.pop("cloud-init").split():
+            del CASES[name], PATHS[name]
+        CASES.update({
+            "hostname": ("-I", ip), "nproc": ("--all", "4"), "journalctl": ("-n 1", "pantry"),
+            "hostnamectl": ("--static", "pantry"), "systemd-detect-virt": ("--vm", "none"),
+            "sysctl": ("-a", "pantry"), "free": ("-m", "7872"), "modinfo": ("ahci", "ahci.ko"),
+            "lsblk": ("-f", "sda1"), "blkid": ("/dev/sda1", "ext4"), "findmnt": ("/", "sda1"),
+            "dmesg": ("-T", "NUC6CAYH"), "mount": ("-t ext4", "/dev/sda1"), "df": ("-h /", "sda1"),
+            "lspci": ("-nn", "8086:5a85"), "dmidecode": ("-s system-product-name", "NUC6CAYH"),
+            "crontab": ("-l", "archive-recipes"),
+        })
     assert CASES.keys() == PATHS.keys(), CASES.keys() ^ PATHS.keys()
     check_owners(exchange)
     check_services(run)
@@ -55,7 +68,7 @@ def programs(exchange, run):
                 text, end = exchange(cmd)
                 status = end["status"]
                 if (status == 127 or re.search("command not found|PHP 5|NVIDIA|upstart|raspberry|svr04", text, re.I)
-                    or args == " "+option and (status or expected.lower() not in text.lower())
+                    or args == " "+option and (status != int(home and name == "systemd-detect-virt") or expected.lower() not in text.lower())
                     or args == " --bad-option" and (not status or "bad-option" not in text)):
                     errors.append((cmd, status, text[:120]))
     assert not errors, errors
@@ -65,17 +78,21 @@ def programs(exchange, run):
     run("dpkg -l bash | tail -1", "ii  bash")
     assert len(run("journalctl -n 1").splitlines()) == 1
     run("journalctl --no-pager -u nginx -n 1", "nginx.service")
-    run("sysctl -n kernel.hostname", "web-01")
+    run("sysctl -n kernel.hostname", "pantry" if home else "web-01")
     run("python3 -c 'print(47)'", "47")
-    print(f"{len(CASES)} cloud programs passed discovery, package and invocation checks")
+    print(f"{len(CASES)} programs passed discovery, package and invocation checks")
 
 
-def devices(exchange, run):
+def devices(exchange, run, home, ip):
+    import socket
+    gateway = "10.0.0.1" if home else "192.0.2.1"
+    def hex_ip(addr):
+        return socket.inet_aton(addr)[::-1].hex().upper()
     run('echo "$SSH_CONNECTION|$SSH_CLIENT|$SSH_TTY"',
-        "198.51.100.27 49380 192.0.2.20 22|198.51.100.27 49380 22|/dev/pts/0")
+        f"198.51.100.27 49380 {ip} 22|198.51.100.27 49380 22|/dev/pts/0")
     assert run("tty") == "/dev/pts/0"
     for tool in ("ss", "netstat"):
-        run(tool+" -nt", "198.51.100.27:49380", "192.0.2.20:22")
+        run(tool+" -nt", "198.51.100.27:49380", ip+":22")
         for flags in ("-lnt", "-tln", "-t -l -n", "--tcp --listening --numeric"):
             text = run(tool+" "+flags, "[::]:22", "0.0.0.0:22", "0.0.0.0:80", "127.0.0.1:5432", "127.0.0.1:8000")
             assert "unix" not in text.lower() and "ssh" not in text and "49380" not in text
@@ -94,25 +111,25 @@ def devices(exchange, run):
         if row.startswith("u_str"):
             path, inode = row.split()[4:6]
             assert f" {inode} {path}" in sockets
-    run("ip route", "192.0.2.1", "192.0.2.20")
-    run("cat /proc/net/route", "010200C0", "eth0")
-    run("cat /proc/net/arp", "192.0.2.1", "eth0")
+    run("ip route", gateway, ip)
+    run("cat /proc/net/route", hex_ip(gateway), "eth0")
+    run("cat /proc/net/arp", gateway, "eth0")
     run("cat /proc/net/dev", "eth0:", "lo:")
-    run("cat /proc/net/tcp", "140200C0:0016", f"1B6433C6:{49380:04X}", ":0050", ":1F40", ":1538")
+    run("cat /proc/net/tcp", hex_ip(ip)+":0016", f"1B6433C6:{49380:04X}", ":0050", ":1F40", ":1538")
     run("cat /proc/net/tcp6", ":0016")
-    run("uname -s -v -n -r -m", "Linux web-01", "amd64", "x86_64")
-    assert run("nproc") == "1"
+    run("uname -s -v -n -r -m", "Linux pantry" if home else "Linux web-01", "amd64", "x86_64")
+    assert run("nproc") == ("4" if home else "1")
     text, end = exchange("lspci | egrep VGA && lspci | grep 3D")
     assert text.count("VGA") == 1 and end["status"] == 1, (text, end)
     assert run("uname -m") == "x86_64"
-    pci = run("lspci", "Virtio network", "Virtio block")
+    pci = run("lspci", "Realtek", "SATA") if home else run("lspci", "Virtio network", "Virtio block")
     assert pci.count("VGA") == 1 and "NVIDIA" not in pci
-    detailed = run("lspci -nnk", "Kernel driver in use: virtio-pci", "1234:1111")
+    detailed = run("lspci -nnk", "i915", "8086:5a85") if home else run("lspci -nnk", "Kernel driver in use: virtio-pci", "1234:1111")
     for row in pci.splitlines():
         slot = row.split()[0]
         assert run("lspci -s "+slot) == row
         assert run("lspci -nnk -s "+slot) in detailed
-    assert run("lspci -s 00:02.0 -nnk", "VGA", "bochs-drm").count("controller") == 1
+    assert run("lspci -s 00:02.0 -nnk", "VGA", "i915" if home else "bochs-drm").count("controller") == 1
     assert not run("lspci -s 00:1f.0")
     slots = {"0000:"+row.split()[0] for row in pci.splitlines()}
     proc = {int(r.split()[0], 16): r.split()[1] for r in run("cat /proc/bus/pci/devices").splitlines()}
@@ -125,7 +142,7 @@ def devices(exchange, run):
             assert proc[int(slot[8:10], 16)*8] == ids
     run("cat /etc/modules", "modules")
     up, idle = map(float, run("cat /proc/uptime").split())
-    assert 0 < idle < up
+    assert 0 < idle < up * (4 if home else 1)
     assert abs(int(run("cat /proc/stat").split()[4])/100-idle) < 3
     print("Network, PCI and idle time checks passed")
 

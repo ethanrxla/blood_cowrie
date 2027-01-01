@@ -272,10 +272,10 @@ priv fn print_format(mut s: Session, w: Vec<str>) -> Reply {
             pos += 1
             if pos < fmt.len() && fmt.byte(pos) == 37 { out.push("%"); pos += 1; continue }
             let field = format_field(fmt, mut pos, w, mut a) ?? return Reply { text: "${a.diagnostic}$out", status: 1 }
-            if out.len()+field.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len()+field.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
             out.push(field)
         }
-        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
         if a.stop || before == a.at || a.at >= w.len() { break }
     }
     if at == 3 {

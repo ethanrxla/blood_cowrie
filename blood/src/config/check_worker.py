@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as directory:
                               capture_output=True, timeout=5)
         assert auth.returncode == code, (code, auth)
     assert len(json.loads(state.read_text())["peers"]) == 3
-    profile.write_text(sample.replace("4096", "4097"))
+    profile.write_text(sample.replace("4096", "32769"))
     invalid = run(profile, b"pwd\n")
     assert invalid.returncode == 2 and not invalid.stdout
     print("worker configuration, framing, credentials and command logging passed")

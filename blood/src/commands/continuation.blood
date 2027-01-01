@@ -72,6 +72,68 @@ priv fn document_line(s: Session, line: str) -> Option<str> {
     .Some(out)
 }
 
+priv fn document_text(mut s: Session, st: Stage) -> str {
+    if st.literal_doc || !st.inline_doc { return st.body.clone() }
+    let out = ""
+    for line in st.body.lines() {
+        let from: u64 = 0
+        let i: u64 = 0
+        while i+2 < line.len() {
+            if line.byte(i) == 92 { i += 2; continue }
+            if line.byte(i) != 36 || line.byte(i+1) != 40 { i += 1; continue }
+            let close = if line.byte(i+2) == 40 { arithmetic_end(line, i+3) } else { sub_end(line, i+2, 41, 1) }
+            let .Some(end) = close else { break }
+            let values: Vec<str> = []
+            if expand_tokens(mut s, [line[i..end+1].clone()], 0, mut values).is_some() || values.is_empty() { break }
+            let before = line[from..i].clone()
+            out.push(document_line(s, before) ?? before)
+            out.push(values[0])
+            i = end+1
+            from = i
+        }
+        let rest = line[from..].clone()
+        out.push("${document_line(s, rest) ?? rest}\n")
+    }
+    out
+}
+
+// Take the body of every pending here-document from the lines after this one.
+priv fn document_bodies(line: str, start: u64, mut stages: Vec<Stage>, mut part: Stage) -> Option<u64> {
+    let i = start
+    for k in 0..stages.len()+1 {
+        let last = k == stages.len()
+        let waiting = if last { part.document } else { stages[k].document }
+        if !waiting { continue }
+        let st = if last { part.clone() } else { stages[k].clone() }
+        let closed = false
+        while i < line.len() {
+            let found: Option<u64> = try std.text.find_from(line, "\n", i)
+            let end = found ?? line.len()
+            let row = line[i..end].clone()
+            i = std.num.min(end+1, line.len())
+            if st.strip_tabs { while row.starts_with("\t") { row = row[1..].clone() } }
+            if row == st.source { closed = true; break }
+            st.body.push("$row\n")
+            if st.body.len() > VFS_BYTES { return .None }
+        }
+        if !closed && st.body.is_empty() { return .Some(start) }
+        st.document = false
+        st.body_ready = true
+        st.inline_doc = true
+        st.source = ""
+        if last { part = st } else { stages[k] = st }
+    }
+    .Some(i)
+}
+
+test "here-documents pasted with their body run at once" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "N=x; cat <<EOF | wc -l\na $$N\nb\nEOF\necho after")
+    assert a.text == "2\nafter\n"
+    let assert .Some(b) = dispatch(mut s, "cat > f <<'EOF'\n$$N\nEOF\ncat f; cat <<END\n$$N\nEND")
+    assert b.text == "$$N\nx\n"
+}
+
 priv fn document_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
     let p = prompt.clone()
     let i = p.retries
@@ -94,8 +156,8 @@ priv fn document_answer(mut s: Session, prompt: Dialogue, line: str) -> Reply {
         return r
     }
     let text = if p.stages[i].literal_doc { raw.clone() }
-        else { document_line(s, raw) ?? return error_reply("here-document expansion limit", 2) }
-    if p.consumed + text.len() + 1 > VFS_BYTES { return error_reply("here-document input limit", 2) }
+        else { document_line(s, raw) ?? return Reply { status: 2 } }
+    if p.consumed + text.len() + 1 > VFS_BYTES { return Reply { status: 2 } }
     p.consumed += text.len()+1
     p.stages[i].body.push("$text\n")
     s.prompt = move p

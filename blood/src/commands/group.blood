@@ -38,17 +38,20 @@ priv fn compound_at(line: str, start: u64, depth: u64) -> Option<Compound> {
     if !child && (line.byte(i) != 123 || skip_space(line, i+1) == i+1) { return .None }
     let end = sub_end(line, i+1, if child { 41 } else { 125 }, depth+1) ?? return .None
     let body = line[i+1..end].clone()
+    if child && name.is_empty() && body.starts_with("(") && body.ends_with(")") && !body.contains("'") {
+        return .Some(Compound { body: "let '${body[1..body.len()-1]}'", end })
+    }
     let parsed = parse_depth(body, depth+1) ?? return .None
     if parsed.is_empty() { return .None }
     .Some(Compound { body, name, child, end })
 }
 
 priv fn group_run(mut s: Session, g: Compound, input: str, depth: u64) -> Reply {
-    if depth >= 12 || s.nesting >= 8 || s.budget == 0 { return error_reply("bash: nesting limit", 2) }
+    if depth >= RUN_DEPTH || s.nesting >= SHELL_DEPTH || s.budget == 0 { return Reply { status: 2 } }
     s.budget -= 1
     if !g.name.is_empty() {
         s.functions.retain(|item| item.name != g.name)
-        if s.functions.len() >= 32 { return error_reply("bash: function limit", 2) }
+        if s.functions.len() >= 32 { return Reply { status: 2 } }
         s.functions.push(g.clone())
         return Reply {}
     }

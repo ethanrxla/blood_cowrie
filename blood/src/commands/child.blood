@@ -4,7 +4,7 @@ namespace cowrie
 // Child shells see a snapshot. Only simulated file changes and elapsed
 // time survive. No host interpreter or downloaded bytes are accessible.
 priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
-    if s.nesting >= 4 || s.parents.len() >= 8 { return error_reply("bash: nesting limit", 2) }
+    if s.nesting >= SHELL_DEPTH || s.parents.len() >= 8 { return Reply { status: 2 } }
     let script = ""
     let name = w[0].clone()
     let args: Vec<str> = []
@@ -41,10 +41,10 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     if script.len() <= LINE_LIMIT && parse_line(script).is_some() { rows.push(script.clone()) }
     else { for row in script.lines() { rows.push(row.clone()) } }
     for row in rows {
-        if child.budget == 0 { return error_reply("bash: command limit", 2) }
+        if child.budget == 0 { s.budget = 0; return Reply { status: 2 } }
         child.budget -= 1
         let reply = execute(mut child, row, 0) ?? missing_command(child, first_word(row))
-        if out.len() + reply.text.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if out.len() + reply.text.len() > OUTPUT_LIMIT { s.budget = child.budget; return Reply { status: 1 } }
         out.push(reply.text)
         code = reply.status
         if reply.stop || !child.prompt.step.is_empty() { break }
