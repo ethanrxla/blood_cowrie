@@ -108,6 +108,7 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
             return builtin(mut s, args, input)
         }
     }
+    if cmd.contains("/") { if run_file(mut s, words, input) is .Some(r) { return .Some(r) } }
     if cmd == "type" && n == 2 && !words[1].starts_with("-") {
         let name = words[1]
         let found = command_paths(s.fs, ["command", "-v", name.clone()])
@@ -222,6 +223,17 @@ priv fn builtin(mut s: Session, words: Vec<str>, input: str) -> Option<Reply> {
         "grep" => .Some(grep_command(s.fs, words, input))
         "sort" => .Some(sort_command(mut s, words, input))
         "seq" => .Some(sequence_command(words))
+        "md5sum" | "sha1sum" | "sha256sum" => .Some(checksum_command(s.fs, words, input))
+        "xargs" => .Some(xargs_command(mut s, words, input))
+        "timeout" | "nice" | "ionice" | "stdbuf" => .Some(wrapped_command(mut s, words, input))
+        "readlink" | "realpath" => .Some(link_target(s.fs, words))
+        "rev" | "tac" => .Some(reverse_lines(s.fs, words, input))
+        "paste" => .Some(paste_command(s.fs, words, input))
+        "expr" => .Some(number_expression(s, words))
+        "let" => .Some(let_command(mut s, words))
+        "local" | "declare" | "typeset" | "readonly" => .Some(declare_command(mut s, words))
+        "." | "source" => .Some(source_file(mut s, words))
+        "head" | "tail" if line_window(s.fs, words, input).is_some() => line_window(s.fs, words, input)
         "sed" => .Some(stream_editor(mut s, words, input))
         "uniq" | "base64" => .Some(line_filter(s.fs, words, input))
         "printf" => .Some(print_format(mut s, words))
@@ -306,6 +318,8 @@ priv fn parameter(s: Session, token: str) -> str {
         let a = if longest { k+2 } else { k+1 }
         return trim_pattern(variable(s, expr[..k]), expr[a..], suffix, longest)
     }
+    if k > 0 && expr[k..] == "^^" { return std.text.ascii_upper_str(variable(s, expr[..k])) }
+    if k > 0 && expr[k..] == ",," { return std.text.lower(variable(s, expr[..k])) }
     if k > 0 && k < expr.len() && expr.byte(k) == 47 {
         let value = variable(s, expr[..k])
         let all = k+1 < expr.len() && expr.byte(k+1) == 47
@@ -407,7 +421,7 @@ priv fn record_context(mut session: Session, line: str) {
 // None is reserved for a single unsupported, side-effect-free dispatch.
 // Never replay an already partially executed compound line via the model.
 priv fn execute(mut session: Session, line: str, depth: u64) -> Option<Reply> {
-    let .Some(stages) = parse_line(line) else {
+    let .Some(stages) = parse_line(brace_expand(line)) else {
         session.status = 2
         return .Some(error_reply("bash: syntax error: unexpected end of file", 2))
     }
@@ -515,7 +529,7 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
             session.fs.process = ProcessView { comm: if session.dash { "sh" } else { "bash" }, pid: session.shell_pid, parent: session.fs.caller.pid, uid: session.user.uid.clone(), gid: session.user.gid.clone() }
             session.fs.shell = session.fs.process.clone()
             session.fs.shell.args = if session.dash { "sh" } else { "-bash" }
-            let read = if st.body_ready { Reply { text: document_text(session, st) } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
+            let read = if st.body_ready { Reply { text: document_text(mut session, st) } } else if st.here { Reply { text: "$source\n" } } else if st.source.is_empty() { Reply { text: pipe.clone() } }
                 else { vfs_read(session.fs, ["cat", source.clone()], "") }
             if read.status == 0 && !st.redirect.is_empty() && !vfs_redirect(mut session.fs, dest, "", st.append) {
                 read = error_reply("bash: $dest: Permission denied", 1)

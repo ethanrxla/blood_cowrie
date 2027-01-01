@@ -38,6 +38,9 @@ priv fn compound_at(line: str, start: u64, depth: u64) -> Option<Compound> {
     if !child && (line.byte(i) != 123 || skip_space(line, i+1) == i+1) { return .None }
     let end = sub_end(line, i+1, if child { 41 } else { 125 }, depth+1) ?? return .None
     let body = line[i+1..end].clone()
+    if child && name.is_empty() && body.starts_with("(") && body.ends_with(")") && !body.contains("'") {
+        return .Some(Compound { body: "let '${body[1..body.len()-1]}'", end })
+    }
     let parsed = parse_depth(body, depth+1) ?? return .None
     if parsed.is_empty() { return .None }
     .Some(Compound { body, name, child, end })

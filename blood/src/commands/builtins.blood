@@ -10,6 +10,20 @@ priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
         if n < 2 || w[n-1] != "]" { return error_reply("bash: [: missing ']'", 2) }
         n -= 1
     }
+    if w[0] != "[[" {
+        for op in ["-o", "-a"] {
+            for k in 2..n {
+                if w[k] != op || k+1 >= n { continue }
+                let left: Vec<str> = ["test"]
+                for j in 1..k { left.push(w[j].clone()) }
+                let right: Vec<str> = ["test"]
+                for j in k+1..n { right.push(w[j].clone()) }
+                let a = condition(fs, left)
+                if a.status > 1 || (a.status == 0) == (op == "-o") { return a }
+                return condition(fs, right)
+            }
+        }
+    }
     let i: u64 = 1
     let invert = false
     while i + 1 < n && w[i] == "!" { invert = !invert; i += 1 }

@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+priv fn checksum(name: str, data: str) -> str {
+    let bytes = std.bytes.of_str(data)
+    let out = ""
+    if name == "md5sum" { for b in std.crypto.md5(bytes.view_of()) { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) } }
+    else if name == "sha1sum" { for b in std.crypto.sha1(bytes.view_of()) { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) } }
+    else { for b in std.crypto.sha256(bytes.view_of()) { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) } }
+    out
+}
+
+priv fn checksum_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let out = ""
+    let errors = ""
+    let names: Vec<str> = []
+    for i in 1..w.len() { if !w[i].starts_with("-") || w[i] == "-" { names.push(w[i].clone()) } }
+    if names.is_empty() { names.push("-") }
+    for name in names {
+        let data = input.clone()
+        if name != "-" {
+            if is_dir(fs, vfs_path(fs.cwd, name)) { errors.push("${w[0]}: $name: Is a directory\n"); continue }
+            let r = vfs_read(fs, ["cat", name.clone()], "")
+            if r.status != 0 { errors.push("${w[0]}: $name: No such file or directory\n"); continue }
+            data = r.text
+        }
+        out.push("${checksum(w[0], data)}  $name\n")
+    }
+    Reply { text: out, diagnostic: errors.clone(), status: if errors.is_empty() { 0 } else { 1 } }
+}
+
+priv fn xargs_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let count: u64 = 128
+    let mark = ""
+    let skip = false
+    let sep = ""
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") {
+        let arg = w[i]
+        i += 1
+        if arg == "-r" || arg == "--no-run-if-empty" { skip = true; continue }
+        if arg == "-0" { sep = "\x00"; continue }
+        if arg == "-t" { continue }
+        if arg.len() < 2 { break }
+        let flag = arg[..2].clone()
+        let value = arg[2..].clone()
+        if value.is_empty() && i < w.len() { value = w[i].clone(); i += 1 }
+        if flag == "-n" { count = std.num.max(1u64, std.num.min(128, std.num.parse_u64(value) ?? 128)) }
+        else if flag == "-I" || flag == "-i" { mark = value; count = 1 }
+        else if flag == "-d" { sep = if value == "\\n" { "\n" } else { value } }
+        else if flag != "-P" && flag != "-L" && flag != "-s" { return usage("xargs", "invalid option -- '${arg[1..]}'") }
+    }
+    let base: Vec<str> = ["echo"]
+    if i < w.len() { base = w.slice(i, w.len()) }
+    let items: Vec<str> = []
+    if !mark.is_empty() { for line in input.lines() { if !line.is_empty() { items.push(std.text.trim(line).clone()) } } }
+    else if sep.is_empty() { for word in std.text.split_whitespace(std.text.replace(std.text.replace(input, "\"", ""), "'", "")) { items.push(word.clone()) } }
+    else { for word in input.split(sep) { if !word.is_empty() { items.push(word.clone()) } } }
+    if items.is_empty() && (skip || !mark.is_empty()) { return Reply {} }
+    let out = Reply {}
+    let at: u64 = 0
+    while true {
+        let words: Vec<str> = []
+        if !mark.is_empty() { for b in base { words.push(std.text.replace(b, mark, items[at])) }; at += 1 }
+        else {
+            for b in base { words.push(b.clone()) }
+            let used: u64 = 0
+            while at < items.len() && used < count && words.len() < 128 { words.push(items[at].clone()); at += 1; used += 1 }
+        }
+        let r = builtin(mut s, words, "") ?? Reply { text: "xargs: ${words[0]}: No such file or directory\n", status: 127 }
+        if out.text.len()+r.text.len() > OUTPUT_LIMIT || s.budget == 0 { return Reply { status: 1 } }
+        out.text.push(r.text)
+        out.text.push(r.diagnostic)
+        if r.status == 127 { out.status = 127; break }
+        if r.status != 0 { out.status = 123 }
+        if at >= items.len() { break }
+    }
+    out
+}
+
+// timeout, nice and similar tools only run the command that follows them.
+priv fn wrapped_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") {
+        let arg = w[i]
+        i += 1
+        if arg == "-n" || arg == "-c" || arg == "-k" || arg == "-s" || arg == "-p" { i += 1 }
+    }
+    if w[0] == "timeout" { i += 1 }
+    if i >= w.len() {
+        if w[0] == "nice" { return Reply { text: "0\n" } }
+        return Reply { text: "${w[0]}: missing operand\nTry '${w[0]} --help' for more information.\n", status: 125 }
+    }
+    builtin(mut s, w.slice(i, w.len()), input) ??
+        return error_reply("${w[0]}: failed to run command '${w[i]}': No such file or directory", 127)
+}
+
+priv fn link_target(fs: Vfs, w: Vec<str>) -> Reply {
+    let full = w[0] == "realpath"
+    let out = ""
+    let status: u8 = 0
+    for i in 1..w.len() {
+        if w[i].starts_with("-") { if w[i].contains("f") || w[i].contains("e") || w[i].contains("m") { full = true }; continue }
+        let path = vfs_path(fs.cwd, w[i])
+        if path == "/proc/self/exe" { out.push("/usr/bin/${w[0]}\n"); continue }
+        if path == "/usr/bin/sh" || path == "/bin/sh" { out.push(if full { "/usr/bin/dash\n" } else { "dash\n" }); continue }
+        if full {
+            let parent = vfs_parent(path)
+            if !is_dir(fs, if parent.is_empty() { "/" } else { parent }) { status = 1; continue }
+            out.push("$path\n")
+        } else if image_link(w[i]) is .Some(target) { out.push("$target\n") }
+        else { status = 1 }
+    }
+    if w.len() == 1 { return usage(w[0], "missing operand") }
+    Reply { text: out, status }
+}
+
+priv fn reverse_lines(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let args = w.clone()
+    args[0] = "cat"
+    let r = vfs_read(fs, args, input)
+    if r.status != 0 { return r }
+    let out = ""
+    let lines = r.text.lines()
+    for i in 0..lines.len() {
+        if w[0] == "rev" { out.push("${reverse_scalars(lines[i])}\n") } else { out.push("${lines[lines.len()-1-i]}\n") }
+    }
+    Reply { text: out }
+}
+
+priv fn paste_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let sep = "\t"
+    let serial = false
+    let names: Vec<str> = []
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if !arg.starts_with("-") || arg == "-" { names.push(arg.clone()); continue }
+        let rest = arg[1..].clone()
+        if rest.starts_with("s") { serial = true; rest = rest[1..].clone() }
+        if rest.starts_with("d") {
+            sep = rest[1..].clone()
+            if sep.is_empty() && i < w.len() { sep = w[i].clone(); i += 1 }
+            if sep == "\\n" { sep = "\n" } else if sep == "\\t" { sep = "\t" }
+        }
+    }
+    if names.is_empty() { names.push("-") }
+    let columns: Vec<Vec<str>> = []
+    let most: u64 = 0
+    for name in names {
+        let r = vfs_read(fs, ["cat", name.clone()], input)
+        if r.status != 0 { return error_reply("paste: $name: No such file or directory", 1) }
+        let rows: Vec<str> = []
+        for line in r.text.lines() { rows.push(line.clone()) }
+        most = std.num.max(most, rows.len())
+        columns.push(rows)
+    }
+    let out = ""
+    if serial { for rows in columns { out.push("${std.text.join(rows, sep)}\n") } }
+    else {
+        for k in 0..most {
+            for j in 0..columns.len() {
+                if j > 0 { out.push(sep) }
+                if k < columns[j].len() { out.push(columns[j][k]) }
+            }
+            out.push("\n")
+        }
+    }
+    if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+    Reply { text: out }
+}
+
+priv fn number_expression(s: Session, w: Vec<str>) -> Reply {
+    if w.len() == 1 { return usage("expr", "missing operand") }
+    let n = w.len()
+    if n == 3 && w[1] == "length" { return Reply { text: "${scalar_count(w[2])}\n", status: if w[2].is_empty() { 1 } else { 0 } } }
+    if n == 5 && w[1] == "substr" {
+        let chars: Vec<str> = []
+        for c in w[2].chars() { let one = ""; std.text.push_scalar(mut one, c); chars.push(one) }
+        let from = std.num.parse_u64(w[3]) ?? 0
+        let size = std.num.parse_u64(w[4]) ?? 0
+        if from == 0 || from > chars.len() { return Reply { text: "\n", status: 1 } }
+        return Reply { text: "${std.text.join(chars.slice(from-1, std.num.min(chars.len(), from-1+std.num.min(size, 65536))), "")}\n" }
+    }
+    if n == 2 { return Reply { text: "${w[1]}\n", status: if w[1].is_empty() || w[1] == "0" { 1 } else { 0 } } }
+    if n == 4 && (w[2] == "=" || w[2] == "!=") {
+        let same = w[1] == w[3]
+        return Reply { text: if same == (w[2] == "=") { "1\n" } else { "0\n" }, status: if same == (w[2] == "=") { 0 } else { 1 } }
+    }
+    if n == 4 && w[2] == ":" {
+        let .Some(code) = compile_pattern(extended_pattern("^${w[3]}"), false) else { return error_reply("expr: Invalid regular expression", 2) }
+        let size: u64 = if find_pattern(code, w[1], 0) is .Some(m) { m.end } else { 0 }
+        return Reply { text: "$size\n", status: if size == 0 { 1 } else { 0 } }
+    }
+    let line = ""
+    for i in 1..n {
+        if i % 2 == 1 {
+            let value: Option<i64> = try std.num.parse_i64(w[i])
+            if value.is_none() && w[i] != "(" && w[i] != ")" { return error_reply("expr: non-integer argument", 2) }
+        }
+        line.push("${w[i]} ")
+    }
+    let value = arithmetic(s, line) ?? return error_reply(if line.contains("/ 0") || line.contains("% 0") { "expr: division by zero" } else { "expr: syntax error: unexpected argument '${w[n-1]}'" }, 2)
+    Reply { text: "$value\n", status: if value == 0 { 1 } else { 0 } }
+}
+
+priv fn let_command(mut s: Session, w: Vec<str>) -> Reply {
+    let last: i64 = 0
+    for i in 1..w.len() {
+        let text = std.text.trim(w[i]).clone()
+        let k: u64 = 0
+        while k < text.len() && name_byte(text.byte(k)) { k += 1 }
+        let name = text[..k].clone()
+        let rest = std.text.trim(text[k..]).clone()
+        let problem = error_reply("bash: $text: syntax error: operand expected", 1)
+        if text.starts_with("++") || text.starts_with("--") {
+            name = std.text.trim(text[2..]).clone()
+            last = arithmetic(s, "$name ${text[..1]} 1") ?? return problem
+        } else if !name.is_empty() && (rest == "++" || rest == "--") {
+            last = arithmetic(s, name) ?? return problem
+            let next = arithmetic(s, "$name ${rest[..1]} 1") ?? return problem
+            let r = assign_vars(mut s, ["$name=$next"], 0)
+            if r.status != 0 { return r }
+            continue
+        } else if !name.is_empty() && rest.starts_with("=") && !rest.starts_with("==") { last = arithmetic(s, rest[1..].clone()) ?? return problem }
+        else if !name.is_empty() && rest.len() > 2 && rest.byte(1) == 61 && "+-*/%&|^".contains(rest[..1]) {
+            last = arithmetic(s, "$name ${rest[..1]} (${rest[2..]})") ?? return problem
+        } else { last = arithmetic(s, text) ?? return problem; continue }
+        let r = assign_vars(mut s, ["$name=$last"], 0)
+        if r.status != 0 { return r }
+    }
+    Reply { status: if last == 0 { 1 } else { 0 } }
+}
+
+priv fn declare_command(mut s: Session, w: Vec<str>) -> Reply {
+    let args: Vec<str> = [w[0].clone()]
+    for i in 1..w.len() { if !w[i].starts_with("-") { args.push(w[i].clone()) } }
+    assign_vars(mut s, args, 1)
+}
+
+priv fn run_file(mut s: Session, w: Vec<str>, input: str) -> Option<Reply> {
+    let path = vfs_path(s.fs.cwd, w[0])
+    if path.starts_with("/usr/") || path.starts_with("/bin/") || path.starts_with("/sbin/") || is_dir(s.fs, path) { return .None }
+    let data = file_data(s.fs, path) ?? return .None
+    if !metadata(s.fs, path).mode.contains("x") { return .Some(error_reply("bash: line 1: ${w[0]}: Permission denied", 126)) }
+    let first = if data.starts_with("#!") { first_line(data) } else { "sh" }
+    if !first.contains("sh") || data.is_empty() { return .Some(Reply {}) }
+    let words: Vec<str> = [if first.contains("bash") || first == "sh" { "bash" } else { "sh" }]
+    for item in w { words.push(item.clone()) }
+    .Some(child_shell(mut s, words, input))
+}
+
+priv fn first_line(data: str) -> str {
+    for line in data.lines() { return line.clone() }
+    ""
+}
+
+priv fn source_file(mut s: Session, w: Vec<str>) -> Reply {
+    if w.len() < 2 { return error_reply("bash: line 1: ${w[0]}: filename argument required\n${w[0]}: usage: ${w[0]} filename [arguments]", 2) }
+    let data = file_data(s.fs, vfs_path(s.fs.cwd, w[1])) ?? return error_reply("bash: line 1: ${w[1]}: No such file or directory", 1)
+    if data.len() > LINE_LIMIT || s.nesting >= SHELL_DEPTH { return Reply {} }
+    s.nesting += 1
+    let r = execute(mut s, data, 1) ?? missing_command(s, first_word(data))
+    s.nesting -= 1
+    r
+}
+
+// Only the forms the plain reader can't do: all but the last lines, or from a line on.
+priv fn line_window(fs: Vfs, w: Vec<str>, input: str) -> Option<Reply> {
+    if w.len() < 2 { return .None }
+    let value = w[1].clone()
+    let at: u64 = 2
+    if value == "-n" && w.len() > 2 { value = w[2].clone(); at = 3 }
+    else if value.starts_with("-n") { value = value[2..].clone() }
+    else if !value.starts_with("+") { return .None }
+    let head = w[0] == "head"
+    let from = !head && value.starts_with("+")
+    if !from && !(head && value.starts_with("-")) {
+        if !w[1].starts_with("-n") || w[1] == "-n" { return .None }
+        let words: Vec<str> = [w[0].clone(), "-n", value]
+        for i in at..w.len() { words.push(w[i].clone()) }
+        return .Some(vfs_read(fs, words, input))
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(value[1..])
+    let .Some(count) = parsed else { return .None }
+    let args: Vec<str> = ["cat"]
+    for i in at..w.len() { args.push(w[i].clone()) }
+    let r = vfs_read(fs, args, input)
+    if r.status != 0 { return .Some(r) }
+    let lines = r.text.lines()
+    let a = if head { 0u64 } else { std.num.min(lines.len(), if count == 0 { 0u64 } else { count-1 }) }
+    let b = if head { if lines.len() > count { lines.len()-count } else { 0u64 } } else { lines.len() }
+    let out = ""
+    for k in a..b { out.push("${lines[k]}\n") }
+    .Some(Reply { text: out })
+}
+
+priv fn brace_items(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.contains(",") {
+        for item in text.split(",") { out.push(item.clone()) }
+        return out
+    }
+    let ends = std.text.splitn(text, "..", 2)
+    if ends.len() != 2 { return out }
+    let lo: Option<i64> = try std.num.parse_i64(ends[0])
+    let hi: Option<i64> = try std.num.parse_i64(ends[1])
+    if lo is .Some(a) {
+        let .Some(b) = hi else { return out }
+        if a-b > 1024 || b-a > 1024 { return out }
+        let x = a
+        while true {
+            out.push("$x")
+            if x == b { break }
+            x += if a < b { 1 } else { -1 }
+        }
+    } else if ends[0].len() == 1 && ends[1].len() == 1 && name_byte(ends[0].byte(0)) && name_byte(ends[1].byte(0)) {
+        let x = ends[0].byte(0).to_u64()
+        let b = ends[1].byte(0).to_u64()
+        while x <= b { let one = ""; std.text.push_scalar(mut one, x.to_u32()); out.push(one); x += 1 }
+    }
+    out
+}
+
+priv fn word_break(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 59 || c == 124 || c == 38 || c == 60 || c == 62 || c == 40 || c == 41 }
+
+// Expand {a,b} and {1..3} in unquoted words, as bash does before anything else.
+priv fn brace_expand(source: str) -> str {
+    let line = source.clone()
+    if !line.contains("{") || line.contains("<<") || line.contains("case ") { return line }
+    for _ in 0..64 {
+        let quote: u8 = 0
+        let start: u64 = 0
+        let i: u64 = 0
+        let changed = false
+        while i < line.len() {
+            let c = line.byte(i)
+            if c == 92 && quote != 39 { i += 2; continue }
+            if quote != 0 { if c == quote { quote = 0 }; i += 1; continue }
+            if c == 34 || c == 39 || c == 96 { quote = c; i += 1; continue }
+            if word_break(c) { start = i+1; i += 1; continue }
+            if c == 123 && i > 0 && line.byte(i-1) == 36 {
+                while i < line.len() && line.byte(i) != 125 { i += 1 }
+                continue
+            }
+            if c == 123 {
+                let end = i+1
+                while end < line.len() && line.byte(end) != 125 && line.byte(end) != 123 && !word_break(line.byte(end)) && line.byte(end) != 34 && line.byte(end) != 39 { end += 1 }
+                if end < line.len() && line.byte(end) == 125 {
+                    let items = brace_items(line[i+1..end].clone())
+                    if items.len() > 1 {
+                        let stop = end+1
+                        while stop < line.len() && !word_break(line.byte(stop)) && line.byte(stop) != 34 && line.byte(stop) != 39 { stop += 1 }
+                        let parts: Vec<str> = []
+                        for item in items { parts.push("${line[start..i]}$item${line[end+1..stop]}") }
+                        let next = "${line[..start]}${std.text.join(parts, " ")}${line[stop..]}"
+                        if next.len() > LINE_LIMIT { return source.clone() }
+                        line = next
+                        changed = true
+                        break
+                    }
+                }
+            }
+            i += 1
+        }
+        if !changed { break }
+    }
+    line
+}
+
+test "helpers run, hash, count and expand like their originals" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "echo abc | md5sum; echo 'a b' | xargs -n1 echo; printf 'x\\ny\\n' | xargs -I{} echo '<{}>'; echo abc | rev; seq 3 | paste -sd,; timeout 2 echo t")
+    assert a.text == "0bee89b07a248e27c83fc3d5951213c1  -\na\nb\n<x>\n<y>\ncba\n1,2,3\nt\n"
+    let assert .Some(b) = dispatch(mut s, "expr 3 + 4; expr 2 '*' 5; let x=5+1; echo $$x; ((x++)); echo $$x; ((x>3)) && echo big; echo {1..3} {a,b}c x{1,2}")
+    assert b.text == "7\n10\n6\n7\nbig\n1 2 3 ac bc x1 x2\n"
+    let assert .Some(c) = dispatch(mut s, "echo 'echo hi $$1' > r.sh; ./r.sh; chmod +x r.sh; ./r.sh you; f(){ local v=$$1; echo v=$$v; }; f 9; seq 5 | tail -n +4; seq 3 | head -n -1; [ 3 -gt 2 -a 1 -lt 2 ] && echo both")
+    assert c.text == "bash: line 1: ./r.sh: Permission denied\nhi you\nv=9\n4\n5\n1\n2\nboth\n"
+    let assert .Some(d) = dispatch(mut s, "find . -name '{a,b}' -exec echo {} ';' ; echo \"{a,b}\" $${HOME}")
+    assert d.text.ends_with("{a,b} /home/guest\n")
+}

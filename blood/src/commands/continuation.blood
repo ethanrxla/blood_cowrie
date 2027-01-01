@@ -72,10 +72,28 @@ priv fn document_line(s: Session, line: str) -> Option<str> {
     .Some(out)
 }
 
-priv fn document_text(s: Session, st: Stage) -> str {
+priv fn document_text(mut s: Session, st: Stage) -> str {
     if st.literal_doc || !st.inline_doc { return st.body.clone() }
     let out = ""
-    for line in st.body.lines() { out.push("${document_line(s, line) ?? line}\n") }
+    for line in st.body.lines() {
+        let from: u64 = 0
+        let i: u64 = 0
+        while i+2 < line.len() {
+            if line.byte(i) == 92 { i += 2; continue }
+            if line.byte(i) != 36 || line.byte(i+1) != 40 { i += 1; continue }
+            let close = if line.byte(i+2) == 40 { arithmetic_end(line, i+3) } else { sub_end(line, i+2, 41, 1) }
+            let .Some(end) = close else { break }
+            let values: Vec<str> = []
+            if expand_tokens(mut s, [line[i..end+1].clone()], 0, mut values).is_some() || values.is_empty() { break }
+            let before = line[from..i].clone()
+            out.push(document_line(s, before) ?? before)
+            out.push(values[0])
+            i = end+1
+            from = i
+        }
+        let rest = line[from..].clone()
+        out.push("${document_line(s, rest) ?? rest}\n")
+    }
     out
 }
 
