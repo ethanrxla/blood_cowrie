@@ -491,7 +491,7 @@ def integrate(root, home):
         }
         return .Some(text)
     }''')
-    replace(cmds/"host.blood", '${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00', '$seconds.00 $idle.00')
+    replace(cmds/"host.blood", '${h.uptime+h.elapsed}.00 ${h.uptime+h.elapsed}.00', '$seconds.${10 + fs.process.pid % 89} $idle.${10 + fs.process.pid % 83}')
     # Only the droplet has a fixed address behind a relay.
     if not home:
         replace(src/"main.blood", 's.local_text = policy.local_address.clone()', f's.local_text = "{IP}"')

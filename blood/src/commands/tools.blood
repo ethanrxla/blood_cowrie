@@ -261,6 +261,19 @@ priv fn run_file(mut s: Session, w: Vec<str>, input: str) -> Option<Reply> {
     .Some(child_shell(mut s, words, input))
 }
 
+// Lines with their ending, so text without a final newline stays that way.
+priv fn whole_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let found: Option<u64> = try std.text.find_from(text, "\n", start)
+        let end = if found is .Some(at) { at+1 } else { text.len() }
+        out.push(text[start..end].clone())
+        start = end
+    }
+    out
+}
+
 priv fn first_line(data: str) -> str {
     for line in data.lines() { return line.clone() }
     ""

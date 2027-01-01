@@ -34,6 +34,8 @@ priv fn expand_glob(fs: Vfs, value: str, mut words: Vec<str>) -> bool {
             if names.status != 0 { return false }
             for name in names.text.lines() {
                 if name == "." || name == ".." || !filename_matches(name, pattern) { continue }
+                // The last command has ended by the time the next pattern expands.
+                if dir == "/proc" && name == "${fs.process.pid}" && fs.process.pid != fs.shell.pid && name != "1" { continue }
                 if k < last && !is_dir(fs, vfs_path(dir, name)) { continue }
                 if next.len() >= WORD_LIMIT { return false }
                 next.push("$join$name")
@@ -119,6 +121,6 @@ test "bounded find and sed stay in the simulated tree" {
 
 test "patterns may appear in any part of a path" {
     let s = Session {}
-    let assert .Some(a) = dispatch(mut s, "mkdir -p g/a1/x g/a2 g/b; touch g/a1/f g/a2/f g/b/f; echo g/a*/f; echo g/[ab]?/; echo g/*/x; echo g/z*/f; ls -d /proc/[0-9]* | wc -l | grep -c '^0'")
-    assert a.text == "g/a1/f g/a2/f\ng/a1/ g/a2/\ng/a1/x\ng/z*/f\n0\n"
+    let assert .Some(a) = dispatch(mut s, "mkdir -p g/a1/x g/a2 g/b; touch g/a1/f g/a2/f g/b/f; echo g/a*/f; echo g/[ab]?/; echo g/*/x; echo g/z*/f; ls -d /proc/[0-9]* | wc -l | grep -c '^0'; echo ok > y; cat y nofile 2>/dev/null | wc -l; x=$$(ls y nofile 2>/dev/null); echo $$x")
+    assert a.text == "g/a1/f g/a2/f\ng/a1/ g/a2/\ng/a1/x\ng/z*/f\n0\n1\ny\n"
 }
