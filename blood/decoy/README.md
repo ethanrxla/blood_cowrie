@@ -43,7 +43,8 @@ the local answer stands. No model key belongs in the decoy.
 
 The agent should tail `/log/cowrie.json`. The image filters events to the IDs
 recognized by the agent. It logs blocked wget and curl attempts without
-creating a download request. SCP and SFTP uploads have a 10 MiB limit.
+creating a download request. Each destination gets its own event with the
+expanded arguments, up to 64 events per command line. SCP and SFTP uploads have a 10 MiB limit.
 The worker records the name, byte count and SHA-256, then discards the bytes
 without writing the payload to disk.
 
@@ -87,6 +88,7 @@ writer during a short append.
 
 ```sh
 python3 blood/tests/check_decoy_log.py /path/to/cowrie-bridge /path/to/cowrie
+python3 blood/tests/check_decoy_urls.py /path/to/cowrie /path/to/xynprize/agent/xynprize_agent/normalize.py
 ```
 
 For the existing regressions, run `tests/check_review.py` with the bridge
