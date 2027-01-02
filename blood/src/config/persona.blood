@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+@derive(std.Json)
+priv struct PersonaFile { path: str, data: str }
+
+// Only this path comes from the operator. Names inside the manifest are
+// simulated paths, never passed to host filesystem operations.
+priv fn persona_seed(policy: LocalPolicy) -> Option<Vfs> needs { std.sys.Fs } {
+    if policy.persona.is_empty() { return .Some(Vfs {}) }
+    let info = std.sys.Fs.stat(policy.persona) ?? return .None
+    if info.len == 0 || info.len > 65536 { return .None }
+    let raw = std.sys.Fs.read_text(policy.persona) ?? return .None
+    let fs = parse_persona(raw) ?? return .None
+    if !policy.hostname.is_empty() { fs.host.name = policy.hostname.clone() }
+    .Some(fs)
+}
+
+priv fn parse_persona(raw: str) -> Option<Vfs> {
+    if raw.len() > 65536 { return .None }
+    let .Ok(files) = try std.json.decode<Vec<PersonaFile>>(raw) else { return .None }
+    if files.len() > 32 { return .None }
+    let fs = Vfs { owner: "root" }
+    let seen: Vec<str> = []
+    for file in files {
+        let path = file.path
+        if path.is_empty() || vfs_path("/", path) != path || seen.contains(path) { return .None }
+        // Host identity comes from the profile. Keep protected files and
+        // kernel trees out of the overlay, including the /dev/null sink.
+        if path == "/etc/hostname" || path == "/etc/hosts" || path == "/etc/shadow" ||
+            path.starts_with("/dev/") || !vfs_writable(fs, path) { return .None }
+        let dir = vfs_parent(path)
+        let parent = dir.clone()
+        while !is_dir(fs, parent) {
+            if file_data(fs, parent).is_some() || parent == "/etc/shadow" { return .None }
+            parent = vfs_parent(parent)
+        }
+        if !vfs_mkdir(mut fs, dir, true) || !vfs_write(mut fs, path, file.data, false) { return .None }
+        seen.push(path.clone())
+    }
+    fs.owner = "guest"
+    .Some(fs)
+}
+
+test "persona files override the seed, create directories and stay session local" {
+    let entries: Vec<PersonaFile> = [
+        PersonaFile { path: "/etc/os-release", data: "NAME=Sample\n" },
+        PersonaFile { path: "/var/demo/info", data: "demo\n" },
+    ]
+    let assert .Some(seed) = parse_persona(std.json.encode(entries))
+    let fs = seed.clone()
+    assert file_data(fs, "/etc/os-release") == .Some("NAME=Sample\n")
+    assert vfs_listing(fs, "/var/demo", false).text == "info\n"
+    assert !vfs_write(mut fs, "/var/demo/info", "changed", false)
+    fs.owner = "root"
+    assert vfs_write(mut fs, "/var/demo/info", "changed", false)
+    assert (file_data(seed, "/var/demo/info") ?? "") == "demo\n"
+}
+
+test "invalid persona files reject the whole manifest" {
+    for path in ["relative", "/a/../b", "/proc/x", "/dev/null", "/dev/shm/x", "/etc/hostname", "/etc/hosts", "/etc/shadow", "/etc/hostname/x", "/tmp"] {
+        let entries: Vec<PersonaFile> = [PersonaFile { path: path.clone(), data: "x" }]
+        assert parse_persona(std.json.encode(entries)).is_none()
+    }
+    let entries: Vec<PersonaFile> = []
+    for i in 0..33 { entries.push(PersonaFile { path: "/var/demo/$i", data: "x" }) }
+    assert parse_persona(std.json.encode(entries)).is_none()
+    let data = ""
+    for _ in 0..1025 { data.push("12345678") }
+    let big: Vec<PersonaFile> = [PersonaFile { path: "/etc/motd", data }]
+    assert parse_persona(std.json.encode(big)).is_none()
+}

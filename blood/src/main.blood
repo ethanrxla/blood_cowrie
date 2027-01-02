@@ -9,6 +9,7 @@ priv fn options(args: Vec<str>, policy: LocalPolicy) -> Option<Config> {
         match args[i] {
             "--frames" => cfg.frames = true,
             "--ollama" if i + 1 < args.len() => {
+                if policy.relay { return .None }
                 i += 1
                 cfg.model = args[i].clone()
                 if cfg.model.is_empty() || cfg.model.len() > 128 { return .None }
@@ -46,7 +47,8 @@ priv fn begin_shell(mut s: Session, login: str, policy: LocalPolicy) needs { std
     s.interactive = s.terminal
     s.login_shell = s.terminal
     if s.login_shell { s.argv0 = "-bash" }
-    s.transfer_lists = !policy.quarantine_dir.is_empty()
+    s.block_transfers = policy.xynprize
+    s.transfer_lists = !policy.xynprize && !policy.quarantine_dir.is_empty()
     s.peer_text = policy.peer.clone()
     s.local_text = policy.local_address.clone()
     if !policy.hostname.is_empty() { s.fs.host.name = policy.hostname.clone() }
@@ -135,7 +137,7 @@ priv fn shell_input(p: Dialogue) -> bool {
 }
 
 priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str, invalid: bool) -> bool
-    needs { Pause, Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
+    needs { std.os.Libc, Pause, Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let out = Output { frames: config.frames, start: std.sys.Clock.now() }
     set_clock(mut s, std.time.wall_ns())
     if invalid && !s.prompt.step.is_empty() { let _ = abort_prompt(mut s) }
@@ -143,6 +145,7 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     s.applets.clear()
     s.password_targets.clear()
     s.pending = .None
+    s.blocked.clear()
     s.artifact = ""
     s.delay_ms = 0
     let verifying = s.prompt.step == "verify"
@@ -172,12 +175,29 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
         // Left to the model below.
     } else {
         result = dispatch(mut s, line)
+        // None is a single unsupported command. Never relay a prompt answer,
+        // a transfer, or a partially executed compound command.
+        if command && policy.relay && result.is_none() && s.pending.is_none() && s.blocked.is_empty() {
+            if relay_answer(mut s, policy.session, line) is .Some(response) {
+                s.lookup_failures.clear()
+                out.source = "relay"
+                tier = "CLOUD_SYNC"
+                result = .Some(response.clone())
+            }
+        }
         if command && !config.model.is_empty() && model_answers(s, line) {
             s.lookup_failures.clear()
             result = .None
         }
     }
-    if !invalid && s.pending is .Some(request) {
+    for request in s.blocked {
+        let event = policy.clone()
+        event.download_url = request.url.clone()
+        event.download_tool = request.tool.clone()
+        event.download_args = request.args.clone()
+        record_local(event, "cowrie.session.file_download", s.command_sequence, if request.tool == "curl" { 7 } else { 1 })
+    }
+    if !invalid && !policy.xynprize && s.pending is .Some(request) {
         let event = policy.clone()
         event.download_url = printable(request.url)
         if s.transfer_lists {
@@ -257,8 +277,9 @@ priv fn run_line(mut s: Session, config: Config, policy: LocalPolicy, line: str,
     !stop
 }
 
-priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock } {
-    let s = Session {}
+priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { std.os.Libc, Pause, Transfers, std.sys.Fs, http.Client, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let seed = persona_seed(policy) ?? return 2
+    let s = Session { fs: seed.clone(), block_transfers: policy.xynprize }
     if policy.protocol == "ssh" {
         s.terminal = policy.command != "exec"
         begin_shell(mut s, policy.username, policy)
@@ -307,7 +328,7 @@ priv fn serve(config: Config, policy: LocalPolicy) -> u8 needs { Pause, Transfer
                 if command && invalid_input { record_command(policy, "cowrie.command.failed", line, sequence, s.status) }
                 if !more || eof { return s.status }
                 if policy.protocol == "ssh" && policy.command == "exec" {
-                    s = Session { terminal: false }
+                    s = Session { terminal: false, fs: seed.clone() }
                     begin_shell(mut s, policy.username, policy)
                 }
                 line.clear()
@@ -326,6 +347,10 @@ pub fn main() -> u8 {
         if args.len() >= 2 && args[0] == "--config" {
             let text = std.sys.Fs.read_text(args[1]) ?? return 2
             policy = local_policy(text) ?? return 2
+            if policy.xynprize && !policy.json_file.is_empty() {
+                policy.journal = "${args[1]}.events"
+                std.sys.Fs.make_dir_all(policy.journal) ?? return 2
+            }
             args = args.slice(2, args.len())
         }
         policy.session = "${std.time.wall_ns()}"
@@ -347,15 +372,31 @@ pub fn main() -> u8 {
             policy.peer_port = std.num.parse_u16(std.sys.Env.var("COWRIE_PEER_PORT") ?? return 2) ?? return 2
             policy.local_port = std.num.parse_u16(std.sys.Env.var("COWRIE_LOCAL_PORT") ?? return 2) ?? return 2
         }
+        if args.len() == 1 && args[0] == "--log-health" {
+            if policy.journal.is_empty() || !drain_events(policy) { return 1 }
+            // Opening an existing lock does not prove state can stage a row.
+            let probe = "${policy.journal}/health-${policy.session}"
+            std.sys.Fs.write_atomic(probe, b"1") ?? return 1
+            std.sys.Fs.remove(probe) ?? return 1
+            return 0
+        }
         if args.len() == 1 && args[0] == "--transport-events" { return transport_events(policy) }
-        if args.len() == 1 && args[0] == "--upload" { return receive_upload(policy) }
+        if args.len() == 1 && args[0] == "--upload" {
+            if policy.xynprize { policy.upload_name = std.sys.Env.var("COWRIE_UPLOAD_FILENAME") ?? "" }
+            return receive_upload(policy)
+        }
         if args.len() == 1 && args[0] == "--ssh-settings" {
             if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
+            if persona_seed(policy).is_none() { std.sys.Stdio.eprintln("invalid persona file"); return 2 }
             if !sinks_ready(policy) { return 2 }
-            let cap = if policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
+            if !policy.journal.is_empty() {
+                while !drain_events(policy) { std.sys.Clock.sleep(std.time.millis(250)) }
+            }
+            let cap = if !policy.xynprize && policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
             let proxied = if policy.proxy_protocol { 1u64 } else { 0u64 }
             let playback = if policy.tty_dir.is_empty() { 0u64 } else { 1u64 }
             std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds} ${policy.max_connections} ${policy.per_ip} $playback ${policy.line_bytes} $proxied\n${policy.ssh_version}\n${policy.host_key}\n${policy.ssh_address}\n") ?? return 2
+            if !policy.journal.is_empty() { std.sys.Stdio.write_out("journal\n") ?? return 2 }
             return 0
         }
         if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }
@@ -400,7 +441,7 @@ pub fn main() -> u8 {
                 let started = std.sys.Clock.now()
                 policy.tty_started = started
                 tty_record(policy, 1, "")
-                let status = provide { PlainPause } { serve(cfg, policy) }
+                let status = provide { std.os.Libc, PlainPause } { serve(cfg, policy) }
                 tty_record(policy, 2, "")
                 if policy.protocol != "ssh" {
                     write_event(policy, "cowrie.session.closed", 0, status, "", 0, (std.sys.Clock.now() - started) / 1000000)

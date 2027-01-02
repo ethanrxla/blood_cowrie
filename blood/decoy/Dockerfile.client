@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+RUN pip install --no-cache-dir paramiko==3.5.1
+COPY client.py /
+ENTRYPOINT ["python", "-Bu", "/client.py"]

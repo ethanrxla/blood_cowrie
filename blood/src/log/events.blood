@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
+// Keep escaped copies within the agent's 64 KiB line budget even when
+// the standalone parser permits longer expansions.
+priv const DECOY_FIELD_BYTES: u64 = 4096
+
 @derive(std.Json)
 priv struct ChannelMetadata {
     dst_ip: str = ""
@@ -47,6 +51,10 @@ priv struct LocalEvent {
     name: str = ""
     value: str = ""
     url: str = ""
+    tool: str = ""
+    args: Vec<str> = []
+    outcome: str = ""
+    filename: str = ""
     outfile: str = ""
     shasum: str = ""
     size: u64 = 0
@@ -71,14 +79,15 @@ priv struct LocalEvent {
 priv fn without_empty(row: str, eventid: str) -> str {
     let out = row.clone()
     for key in ["option_name","command","version","fingerprint","hassh","hasshAlgorithms","kexalg","arch","dst_ip",
-        "orig_ip","name","value","url","outfile","shasum","ttylog","cve","realm","input","message"] {
+        "orig_ip","name","value","url","tool","outcome","filename","outfile","shasum","ttylog","cve","realm","input","message"] {
         out = std.text.replace(out, ",\"$key\":\"\"", "")
     }
     if !eventid.starts_with("cowrie.login.") {
         for key in ["username", "password"] { out = std.text.replace(out, ",\"$key\":\"\"", "") }
     }
-    for key in ["kexAlgs","keyAlgs","encCS","macCS","compCS","langCS"] { out = std.text.replace(out, ",\"$key\":[]", "") }
-    for key in ["option_byte","width","height","messagenum","datalen","orig_port","size"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
+    for key in ["kexAlgs","keyAlgs","encCS","macCS","compCS","langCS","args"] { out = std.text.replace(out, ",\"$key\":[]", "") }
+    for key in ["option_byte","width","height","messagenum","datalen","orig_port"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
+    if eventid != "cowrie.session.file_upload" { out = std.text.replace(out, ",\"size\":0,", ",") }
     if eventid != "cowrie.session.closed" && eventid != "cowrie.log.closed" {
         for key in ["duration", "duration_ms"] { out = std.text.replace(out, ",\"$key\":0,", ",") }
     }
@@ -182,6 +191,7 @@ priv fn event_message(e: LocalEvent) -> str {
         "cowrie.command.failed" if e.status == 127 => "Command not found: ${e.input}",
         "cowrie.command.failed" => "Command failed: ${e.input}",
         "cowrie.direct-tcpip.request" => "Direct TCP forwarding refused",
+        "cowrie.session.file_upload" if e.outfile.is_empty() => "Upload discarded (${e.shasum})",
         "cowrie.session.file_upload" => "Upload quarantined (${e.shasum})",
         _ => e.eventid.clone(),
     }
@@ -202,8 +212,19 @@ priv fn client_hassh(text: str) -> str {
     encoded.to_str() ?? ""
 }
 
+// The agent tails one file and maps exactly these Cowrie IDs. Keep SSH
+// diagnostics and other engine-only records out of the forwarding queue.
+priv fn forwarded_event(eventid: str) -> bool {
+    match eventid {
+        "cowrie.session.connect" | "cowrie.session.closed" | "cowrie.login.failed" | "cowrie.login.success" |
+        "cowrie.command.input" | "cowrie.command.failed" | "cowrie.session.file_upload" | "cowrie.session.file_download" => true,
+        _ => false,
+    }
+}
+
 priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8,
     digest: str, size: u64, duration_ms: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if policy.xynprize && !forwarded_event(eventid) { return }
     if policy.json_stderr || policy.discord || !policy.json_file.is_empty() {
         let stamp = std.time.Timestamp { ns: std.time.wall_ns() }
         let event = LocalEvent { eventid: eventid.clone(), sequence, status,
@@ -220,7 +241,19 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             username: policy.username.clone(), password: policy.password.clone(), realm: policy.realm.clone(), input: policy.input.clone(),
             src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
         event.url = policy.download_url.clone()
-        if (eventid == "cowrie.session.file_download" || eventid == "cowrie.session.file_upload") && !digest.is_empty() { event.outfile = "${policy.quarantine_dir}/$digest" }
+        if policy.xynprize {
+            // Printable command text is ASCII. Limit expanded words before
+            // duplicating them into message so even hostile lines normalize.
+            if event.input.len() > DECOY_FIELD_BYTES { event.input = portion(event.input, 0, DECOY_FIELD_BYTES) }
+            if eventid == "cowrie.session.file_download" {
+                event.tool = policy.download_tool.clone()
+                event.args = policy.download_args.clone()
+                event.outcome = "blocked"
+            }
+            if eventid == "cowrie.session.file_upload" { event.filename = policy.upload_name.clone() }
+        } else if (eventid == "cowrie.session.file_download" || eventid == "cowrie.session.file_upload") && !digest.is_empty() {
+            event.outfile = "${policy.quarantine_dir}/$digest"
+        }
         if eventid == "cowrie.direct-tcpip.request" {
             event.dst_ip = policy.metadata.dst_ip.clone()
             event.dst_port = policy.metadata.dst_port
@@ -256,7 +289,14 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
         event.message = event_message(event)
         let encoded = std.json.encode(event)
         if policy.omit_empty { encoded = without_empty(encoded, eventid) }
-        if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
+        else if !policy.xynprize {
+            // Keep the original fixed schema for existing log consumers.
+            for key in ["tool","outcome","filename"] { encoded = std.text.replace(encoded, ",\"$key\":\"\"", "") }
+            encoded = std.text.replace(encoded, ",\"args\":[]", "")
+        }
+        if !policy.journal.is_empty() {
+            journal_event(policy, encoded, stamp.ns, eventid, sequence)
+        } else if !policy.json_file.is_empty() && !append_event(policy.json_file, encoded) {
             std.sys.Stdio.eprintln("JSON log append failed")
             if !policy.json_stderr { std.sys.Stdio.eprintln(encoded) }
         }
@@ -313,7 +353,9 @@ priv fn transport_events(policy: LocalPolicy) -> u8 needs { std.sys.Fs, std.sys.
     let start = std.sys.Clock.now()
     // The bridge drops the visitor when this process ends.
     if !sinks_ready(policy) { return 1 }
+    if !policy.journal.is_empty() && !drain_events(policy) { return 1 }
     record_local(policy, "cowrie.session.connect", 0, 0)
+    if !policy.journal.is_empty() { std.sys.Stdio.write_out("1") ?? return 1 }
     let status = read_transport_events(policy, mut playback, mut opened)
     if opened { tty_record(playback, 2, "") }
     write_event(policy, "cowrie.session.closed", 0, status, "", 0, (std.sys.Clock.now() - start) / 1000000)

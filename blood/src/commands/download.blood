@@ -4,6 +4,116 @@ namespace cowrie
 priv struct Download { tool: str, url: str, dest: str, remote: str = "", quiet: bool = false }
 priv const DOWNLOAD_LIMIT: u64 = 1048576
 
+// Capture attempted transfers before list or pipeline handling. This path
+// never creates a pending network request, even with a quarantine configured.
+priv struct BlockedDownload { tool: str, url: str, args: Vec<str> }
+
+// Take the next word only for options requiring a separate argument.
+// A value can itself look like a URL, a flag, or the option terminator.
+priv fn download_value(curl: bool, option: str) -> bool {
+    if curl {
+        return match option {
+            "abstract-unix-socket" | "alt-svc" | "aws-sigv4" | "cacert" | "capath" | "cert" | "cert-type" |
+            "ciphers" | "config" | "connect-timeout" | "connect-to" | "continue-at" | "cookie" | "cookie-jar" |
+            "create-file-mode" | "crlfile" | "curves" | "data" | "data-ascii" | "data-binary" | "data-raw" |
+            "data-urlencode" | "delegation" | "dns-interface" | "dns-ipv4-addr" | "dns-ipv6-addr" | "dns-servers" |
+            "doh-url" | "dump-header" | "ech" | "egd-file" | "engine" | "etag-compare" | "etag-save" |
+            "expect100-timeout" | "form" | "form-string" | "ftp-account" | "ftp-alternative-to-user" |
+            "ftp-method" | "ftp-port" | "ftp-ssl-ccc-mode" | "happy-eyeballs-timeout-ms" | "haproxy-clientip" |
+            "header" | "hostpubmd5" | "hostpubsha256" | "hsts" | "interface" | "ip-tos" | "ipfs-gateway" | "json" |
+            "keepalive-cnt" | "keepalive-time" | "key" | "key-type" | "krb" | "libcurl" | "limit-rate" |
+            "local-port" | "login-options" | "mail-auth" | "mail-from" | "mail-rcpt" | "max-filesize" |
+            "max-redirs" | "max-time" | "netrc-file" | "noproxy" | "oauth2-bearer" | "output" | "output-dir" |
+            "parallel-max" | "parallel-max-host" | "pass" | "pinnedpubkey" | "preproxy" | "proto" |
+            "proto-default" | "proto-redir" | "proxy" | "proxy-cacert" | "proxy-capath" | "proxy-cert" |
+            "proxy-cert-type" | "proxy-ciphers" | "proxy-crlfile" | "proxy-header" | "proxy-key" |
+            "proxy-key-type" | "proxy-pass" | "proxy-pinnedpubkey" | "proxy-service-name" | "proxy-tls13-ciphers" |
+            "proxy-tlsauthtype" | "proxy-tlspassword" | "proxy-tlsuser" | "proxy-user" | "proxy1.0" | "pubkey" |
+            "quote" | "random-file" | "range" | "rate" | "referer" | "request" | "request-target" | "resolve" |
+            "retry" | "retry-delay" | "retry-max-time" | "sasl-authzid" | "service-name" | "sigalgs" | "socks4" |
+            "socks4a" | "socks5" | "socks5-gssapi-service" | "socks5-hostname" | "speed-limit" | "speed-time" |
+            "ssl-sessions" | "stderr" | "telnet-option" | "tftp-blksize" | "time-cond" | "tls-max" |
+            "tls13-ciphers" | "tlsauthtype" | "tlspassword" | "tlsuser" | "trace" | "trace-ascii" |
+            "trace-config" | "unix-socket" | "upload-file" | "upload-flags" | "url-query" | "user" | "user-agent" |
+            "variable" | "vlan-priority" | "write-out" => true,
+            _ => false,
+        }
+    }
+    match option {
+        "accept" | "accept-regex" | "append-output" | "backups" | "base" | "bind-address" |
+        "bind-dns-address" | "body-data" | "body-file" | "ca-certificate" | "ca-directory" | "certificate" |
+        "certificate-type" | "ciphers" | "compression" | "config" | "connect-timeout" | "crl-file" |
+        "cut-dirs" | "default-page" | "directory-prefix" | "dns-servers" | "dns-timeout" | "domains" |
+        "exclude-directories" | "exclude-domains" | "execute" | "follow-tags" | "ftp-password" | "ftp-user" |
+        "header" | "hsts-file" | "http-password" | "http-user" | "ignore-tags" | "include-directories" |
+        "input-file" | "level" | "limit-rate" | "load-cookies" | "local-encoding" | "max-redirect" | "method" |
+        "output-document" | "output-file" | "password" | "pinnedpubkey" | "post-data" | "post-file" |
+        "prefer-family" | "private-key" | "private-key-type" | "progress" | "proxy-password" | "proxy-user" |
+        "quota" | "random-file" | "read-timeout" | "referer" | "regex-type" | "reject" | "reject-regex" |
+        "rejected-log" | "remote-encoding" | "report-speed" | "restrict-file-names" | "retry-on-http-error" |
+        "save-cookies" | "secure-protocol" | "start-pos" | "timeout" | "tries" | "use-askpass" | "user" |
+        "user-agent" | "wait" | "waitretry" | "warc-dedup" | "warc-file" | "warc-header" | "warc-max-size" |
+        "warc-tempdir" => true,
+        _ => false,
+    }
+}
+
+priv fn block_download(mut s: Session, words: Vec<str>) -> Reply {
+    let tool = words[0]
+    let curl = tool == "curl"
+    if !curl && tool != "wget" { return error_reply("$tool: transfer failed", 1) }
+    let takes_value = if curl { "AbcCdDeEFHKmoPQrTtUuwxXyYz" } else { "aABDeIilOoPQRtTUwX" }
+    let urls: Vec<str> = []
+    let quiet = false
+    let options = true
+    let i: u64 = 1
+    while i < words.len() {
+        let arg = words[i]
+        i += 1
+        if options && arg == "--" { options = false; continue }
+        if options && arg.starts_with("--") {
+            let long = arg[2..].clone()
+            let parts = std.text.splitn(long, "=", 2)
+            let key = parts[0]
+            if key == "help" || key == "version" { return Reply {} }
+            if key == "quiet" || key == "silent" { quiet = true }
+            if curl && key == "url" {
+                if parts.len() == 2 { urls.push(parts[1].clone()) }
+                else if i < words.len() { urls.push(words[i].clone()); i += 1 }
+            } else if parts.len() == 1 && download_value(curl, key) { i += 1 }
+        } else if options && arg.starts_with("-") {
+            // In -fsSm5 the 5 is attached to -m. In -fsSm 5 it is separate.
+            for j in 1..arg.len() {
+                let c = arg.byte(j)
+                if c >= 128 { break }
+                if c == 'h' || c == 'V' { return Reply {} }
+                if (curl && c == 's') || (!curl && c == 'q') { quiet = true }
+                if takes_value.contains(arg[j..j+1]) {
+                    if j + 1 == arg.len() { i += 1 }
+                    break
+                }
+            }
+        } else { urls.push(std.text.trim(arg)) }
+    }
+
+    // Bound expanded arguments once, then retain the same argv for each URL.
+    let end: u64 = 1
+    let size: u64 = 0
+    while end < words.len() && size + words[end].len() <= DECOY_FIELD_BYTES {
+        size += words[end].len()
+        end += 1
+    }
+    for value in urls {
+        if s.blocked.len() >= 64 { break }
+        if value.is_empty() || value.len() > DECOY_FIELD_BYTES { continue }
+        let url = if value.contains("://") { value.clone() } else { "http://$value" }
+        s.blocked.push(BlockedDownload { tool: tool.clone(), url, args: words.slice(1, end) })
+    }
+    let status: u8 = if curl { 7 } else { 1 }
+    if quiet { return Reply { status } }
+    error_reply("$tool: Network is unreachable", status)
+}
+
 priv fn download_request(w: Vec<str>) -> Option<Download> {
     let tool = w[0]
     let tftp = tool == "tftp"

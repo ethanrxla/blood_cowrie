@@ -57,6 +57,7 @@ priv fn child_shell(mut s: Session, w: Vec<str>, input: str) -> Reply {
     s.delay_ms = std.num.min(86400000u64, s.delay_ms + child.delay_ms)
     s.next_pid = child.next_pid
     s.budget = child.budget
+    s.blocked = std.mem.take(mut child.blocked)
     Reply { text: out, status: code }
 }
 

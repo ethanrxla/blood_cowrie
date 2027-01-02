@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory() as directory:
                           "src_ip", "src_port", "dst_ip", "dst_port", "size", "url", "outfile", "shasum", "duration", "width", "height", "version", "arch",
                           "command", "option_byte", "option_name", "duration_ms", "sensor", "message", "fingerprint", "ttylog",
                           "orig_ip", "orig_port", "name", "value", "hassh", "hasshAlgorithms",
+                          "username_bytes", "password_bytes", "username_truncated", "password_truncated",
                           "username", "password", "cve", "realm", "input", "kexAlgs", "keyAlgs", "encCS", "macCS", "compCS", "langCS", "messagenum", "datalen", "kexalg"} for e in events)
     assert len({e["session"] for e in events}) == 1
     assert all(e["protocol"] == "stdio" and e["timestamp"].endswith("Z") for e in events)
