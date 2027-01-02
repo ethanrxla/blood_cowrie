@@ -10,15 +10,15 @@ import subprocess
 CASES = Path(__file__).with_name("shell-probes.txt").read_text().splitlines()
 
 
-def reference(docker, mode):
+def reference(docker, mode, cases=CASES):
     shell = "exec -a -bash /bin/bash --noprofile --norc -ic" if mode == "shell" else "exec -a bash /bin/bash -c"
     script = "cd /root\nexport SHELL=/bin/bash LC_ALL=C\n"
-    for line in CASES:
+    for line in cases:
         script += f"({shell} {shlex.quote(line)}) </dev/null 2>&1\nprintf '\\036%s\\037' $?\n"
     result = subprocess.run([docker, "run", "--rm", "--network=none", "-i", "debian:13-slim", "bash"],
                             input=script.encode(), stdout=subprocess.PIPE, check=True, timeout=90)
     rows = result.stdout.decode().split("\x1f")
-    assert len(rows) == len(CASES) + 1, result.stdout[:150]
+    assert len(rows) == len(cases) + 1, result.stdout[:150]
     for row in rows[:-1]:
         out, status = row.rsplit("\x1e", 1)
         if mode == "shell":

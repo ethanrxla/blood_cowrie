@@ -98,10 +98,21 @@ priv fn wrapped_command(mut s: Session, w: Vec<str>, input: str) -> Reply {
 priv fn link_target(s: Session, w: Vec<str>) -> Reply {
     let fs = s.fs
     let full = w[0] == "realpath"
+    let missing = false
+    let existing = false
+    let newline = true
     let out = ""
     let status: u8 = 0
     for i in 1..w.len() {
-        if w[i].starts_with("-") { if w[i].contains("f") || w[i].contains("e") || w[i].contains("m") { full = true }; continue }
+        if w[i].starts_with("-") {
+            if w[i].contains("n") { newline = false }
+            if w[i].contains("f") || w[i].contains("e") || w[i].contains("m") {
+                full = true
+                missing = w[i].contains("m")
+                existing = w[i].contains("e")
+            }
+            continue
+        }
         let path = vfs_path(fs.cwd, w[i])
         if path == "/proc/self/exe" { out.push("/usr/bin/${w[0]}\n"); continue }
         let proc = path.split("/")
@@ -116,12 +127,14 @@ priv fn link_target(s: Session, w: Vec<str>) -> Reply {
         if path == "/usr/bin/sh" || path == "/bin/sh" { out.push(if full { "/usr/bin/dash\n" } else { "dash\n" }); continue }
         if full {
             let parent = vfs_parent(path)
-            if !is_dir(fs, if parent.is_empty() { "/" } else { parent }) { status = 1; continue }
+            if existing && !is_dir(fs, path) && file_data(fs, path).is_none() { status = 1; continue }
+            if !missing && !is_dir(fs, if parent.is_empty() { "/" } else { parent }) { status = 1; continue }
             out.push("$path\n")
         } else if image_link(w[i]) is .Some(target) { out.push("$target\n") }
         else { status = 1 }
     }
     if w.len() == 1 { return usage(w[0], "missing operand") }
+    if !newline && out.ends_with("\n") { out = out[..out.len()-1].clone() }
     Reply { text: out, status }
 }
 
