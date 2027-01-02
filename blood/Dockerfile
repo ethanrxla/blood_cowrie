@@ -33,4 +33,5 @@ COPY --from=build /image/ /
 USER 10001:10001
 ENV TOKIO_WORKER_THREADS=2
 EXPOSE 2322
+HEALTHCHECK --interval=5s --timeout=3s --retries=1 CMD ["/bin/cowrie", "--config", "/state/cowrie.toml", "--log-health"]
 ENTRYPOINT ["/bin/cowrie-bridge", "--decoy", "/state/cowrie.toml"]

@@ -946,6 +946,7 @@ async fn main() -> Result<()> {
         config.keys.push(russh::keys::load_secret_key(path, None)?);
     }
     let address: std::net::Ipv4Addr = lines.next().ok_or("missing listen address")?.parse()?;
+    let journal = lines.next() == Some("journal");
     config.preferred = debian_algorithms();
     config.max_auth_attempts = 6;
     config.methods = login_methods();
@@ -999,6 +1000,11 @@ async fn main() -> Result<()> {
         let Ok(mut logger) = connection.spawn("--transport-events") else {
             continue;
         };
+        // Wait for the recorded connection before sending even the SSH banner.
+        // Backpressure here also bounds the number of queued logger processes.
+        if journal && !matches!(logger.stdout.take().unwrap().read_u8().await, Ok(b'1')) {
+            continue;
+        }
         let mut pipe = logger.stdin.take().unwrap();
         let (events, mut reader) = tokio::io::duplex(8192);
         let (hello_tx, hello_rx) = oneshot::channel();

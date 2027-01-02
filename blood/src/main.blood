@@ -347,6 +347,10 @@ pub fn main() -> u8 {
         if args.len() >= 2 && args[0] == "--config" {
             let text = std.sys.Fs.read_text(args[1]) ?? return 2
             policy = local_policy(text) ?? return 2
+            if policy.xynprize && !policy.json_file.is_empty() {
+                policy.journal = "${args[1]}.events"
+                std.sys.Fs.make_dir_all(policy.journal) ?? return 2
+            }
             args = args.slice(2, args.len())
         }
         policy.session = "${std.time.wall_ns()}"
@@ -368,6 +372,14 @@ pub fn main() -> u8 {
             policy.peer_port = std.num.parse_u16(std.sys.Env.var("COWRIE_PEER_PORT") ?? return 2) ?? return 2
             policy.local_port = std.num.parse_u16(std.sys.Env.var("COWRIE_LOCAL_PORT") ?? return 2) ?? return 2
         }
+        if args.len() == 1 && args[0] == "--log-health" {
+            if policy.journal.is_empty() || !drain_events(policy) { return 1 }
+            // Opening an existing lock does not prove state can stage a row.
+            let probe = "${policy.journal}/health-${policy.session}"
+            std.sys.Fs.write_atomic(probe, b"1") ?? return 1
+            std.sys.Fs.remove(probe) ?? return 1
+            return 0
+        }
         if args.len() == 1 && args[0] == "--transport-events" { return transport_events(policy) }
         if args.len() == 1 && args[0] == "--upload" {
             if policy.xynprize { policy.upload_name = std.sys.Env.var("COWRIE_UPLOAD_FILENAME") ?? "" }
@@ -377,10 +389,14 @@ pub fn main() -> u8 {
             if !policy.ssh_enabled || (!policy.random_auth && policy.userdb.is_empty()) { return 2 }
             if persona_seed(policy).is_none() { std.sys.Stdio.eprintln("invalid persona file"); return 2 }
             if !sinks_ready(policy) { return 2 }
+            if !policy.journal.is_empty() {
+                while !drain_events(policy) { std.sys.Clock.sleep(std.time.millis(250)) }
+            }
             let cap = if !policy.xynprize && policy.quarantine_dir.is_empty() { 0u64 } else { policy.upload_bytes }
             let proxied = if policy.proxy_protocol { 1u64 } else { 0u64 }
             let playback = if policy.tty_dir.is_empty() { 0u64 } else { 1u64 }
             std.sys.Stdio.write_out("${policy.ssh_port} ${policy.auth_seconds} ${policy.idle_seconds} $cap ${policy.upload_seconds} ${policy.max_connections} ${policy.per_ip} $playback ${policy.line_bytes} $proxied\n${policy.ssh_version}\n${policy.host_key}\n${policy.ssh_address}\n") ?? return 2
+            if !policy.journal.is_empty() { std.sys.Stdio.write_out("journal\n") ?? return 2 }
             return 0
         }
         if args.len() == 1 && args[0] == "--auth" { return authenticate(policy) }

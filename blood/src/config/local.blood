@@ -4,6 +4,7 @@ namespace cowrie
 priv struct LocalPolicy {
     site: SiteSettings = SiteSettings {}
     xynprize: bool = false
+    journal: str = ""
     download_tool: str = ""
     download_args: Vec<str> = []
     upload_name: str = ""

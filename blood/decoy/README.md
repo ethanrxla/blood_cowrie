@@ -47,6 +47,14 @@ creating a download request. SCP and SFTP uploads have a 10 MiB limit.
 The worker records the name, byte count and SHA-256, then discards the bytes
 without writing the payload to disk.
 
+Keep both volumes private. Each worker stages one pending event next to the
+profile in `/state/cowrie.toml.events`. A failed write holds the worker and
+prevents new SSH banners. Docker checks the journal every five seconds.
+Free space or restore write access to resume. Recovery removes an incomplete
+last line and replays the pending record before accepting new work. Preserve
+the matching state and log volumes across restarts. A torn line from an
+older image has no journal copy and cannot be reconstructed.
+
 ## Reproduce the checks
 
 Use a local Xynprize checkout at `f2c777c` for the reference Python modules.
@@ -72,6 +80,14 @@ The Blood run also checks login rules, host key persistence, private mounts,
 session isolation, the agent relay with a fixture provider, local fallback
 and a loopback download trap. It verifies a small SFTP upload and rejects
 the first write above 10 MiB. Every line must pass the agent normalizer.
+
+On Linux, run the log fault test with absolute paths to the bridge and worker.
+It caps only its own processes, checks admission and health, and kills a
+writer during a short append.
+
+```sh
+python3 blood/tests/check_decoy_log.py /path/to/cowrie-bridge /path/to/cowrie
+```
 
 For the existing regressions, run `tests/check_review.py` with the bridge
 and full worker from the image. Run the SSH and Telnet model fixtures in

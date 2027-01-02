@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Private state is separate from /log. Each worker stages at most one line
+// before waiting for it to commit. Even a worker whose visitor disconnects
+// while another writer is stuck on a full disk can leave its event behind.
+priv fn journal_event(policy: LocalPolicy, encoded: str, stamp: i64, id: str, sequence: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let name = "${policy.journal}/$stamp-${policy.session}-$sequence-$id.pending"
+    let line = std.bytes.Bytes.new()
+    line.push_str_range(encoded, 0, encoded.len())
+    line.push_byte(10)
+    let staged = false
+    let warned = false
+    while true {
+        if !staged { staged = (try std.sys.Fs.write_atomic(name, line.view_of())) is .Ok }
+        if staged && drain_events(policy) { break }
+        if !warned {
+            std.sys.Stdio.eprintln("JSON log unavailable; holding session until the write succeeds")
+            warned = true
+        }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}
+
+// Look backwards in chunks so a torn tail never requires reading the whole log.
+priv fn repair_tail(path: str, recovering: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) ?? return false
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let size = std.sys.Fs.size(fd) ?? return false
+    let end = size
+    let buf = std.bytes.Bytes.new()
+    let chunk = 1u64
+    while end > 0 {
+        let n = std.num.min(end, chunk)
+        buf.clear()
+        let read = std.sys.Fs.read_at(fd, end - n, n, mut buf) ?? return false
+        if read != n { return false }
+        let i = n
+        while i > 0 && buf.view_of()[i-1] != 10 { i -= 1 }
+        end = end - n + i
+        if i > 0 { break }
+        chunk = 4096
+    }
+    if end < size {
+        std.sys.Fs.truncate(fd, end) ?? return false
+        if !recovering { std.sys.Stdio.eprintln("Removed incomplete JSON log tail without a journal entry") }
+    }
+    true
+}
+
+// A worker can die after the final newline but before unlinking active.
+// No other entry can advance the log during that window.
+priv fn commit_active(path: str, active: str, recovering: bool) -> bool needs { std.sys.Fs } {
+    let line = std.sys.Fs.read(active) ?? return false
+    if line.is_empty() || line[line.len()-1] != 10 { return false }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) ?? return false
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let size = std.sys.Fs.size(fd) ?? return false
+    let committed = false
+    if recovering && size >= line.len() {
+        let buf = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, size - line.len(), line.len(), mut buf) ?? return false
+        if n != line.len() { return false }
+        committed = true
+        for i in 0..n {
+            if buf.view_of()[i] != line[i] { committed = false; break }
+        }
+    }
+    if !committed {
+        let n = std.sys.Fs.write_at(fd, size, line.view_of()) ?? return false
+        if n != line.len() { return false }
+    }
+    std.sys.Fs.sync(fd, .Ordered) ?? return false
+    std.sys.Fs.remove(active) ?? return false
+    true
+}
+
+priv fn drain_events(policy: LocalPolicy) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let dir = policy.journal
+    let path = policy.json_file
+    let lock = std.sys.Fs.open("$dir/lock", .Append) ?? return false
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .Exclusive) ?? return false
+    let active = "$dir/active"
+    let present = std.sys.Fs.exists(active) ?? return false
+    if !repair_tail(path, present) { return false }
+    if present && !commit_active(path, active, true) { return false }
+    let entries = std.sys.Fs.list(dir) ?? return false
+    for entry in entries {
+        if !entry.name.ends_with(".pending") { continue }
+        rotate_log(path, ROTATE_BYTES)
+        std.sys.Fs.rename("$dir/${entry.name}", active) ?? return false
+        if !commit_active(path, active, false) { return false }
+    }
+    true
+}
