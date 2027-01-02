@@ -49,7 +49,14 @@ def cpu_serial(text):
     return re.sub(r"(?m)^(Serial[ \t]*:[ \t]*)0{16}(?=\r?$)", r"\g<1>10000000a6c8d34e", text)
 
 
+def listing_stamp(seconds, now):
+    date = datetime.fromtimestamp(seconds, timezone.utc)
+    suffix = date.strftime("%H:%M" if 0 <= now - seconds < 15778476 else " %Y")
+    return f"{date:%b} {date.day:2} {suffix}"
+
+
 def main():
+    now = datetime.now(timezone.utc).timestamp()
     parser = argparse.ArgumentParser()
     parser.add_argument("--honeyfs", type=Path)
     parser.add_argument("--full", action="store_true", help="include large and site-specific fixtures locally")
@@ -67,7 +74,7 @@ def main():
             parent = parent.replace("/home/phil", "/home/guest") or "/"
             if parent == "/home" and name == "phil":
                 name = "guest"
-            stamp = datetime.fromtimestamp(node[6], timezone.utc).strftime("%b %d  %Y")
+            stamp = listing_stamp(node[6], now)
             metadata.setdefault(parent, []).append(
                 f"{name}\t{stat.filemode(node[5])}\t{node[2]}\t{node[3]}\t{node[4]}\t{stamp}")
 
@@ -132,7 +139,7 @@ def main():
                 mode, uid, gid = old.split("\t")[1:4]
                 rows.remove(old)
             size = 4096 if f.is_dir() else f.stat().st_size
-            stamp = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).strftime("%b %d  %Y")
+            stamp = listing_stamp(f.stat().st_mtime, now)
             rows.append(f"{name}\t{mode}\t{uid}\t{gid}\t{size}\t{stamp}")
 
         # A supplied home replaces the seed account's one.

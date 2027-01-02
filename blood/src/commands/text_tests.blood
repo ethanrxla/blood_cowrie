@@ -67,9 +67,20 @@ test "transport display fields and bounded stream diagnostics" {
     let assert .Some(a) = dispatch(mut s, "uptime; last; ifconfig")
     assert a.text.starts_with("12:34:56") && a.text.contains("Monday") && a.text.ends_with("Sunday\nlo\n")
     let assert .Some(b) = dispatch(mut s, r"echo $(echo abc | dd bs=1 count=2)")
-    assert b.text == "ab\n"
+    assert b.text.starts_with("2+0 records in\n2+0 records out\n2 bytes copied, ") && b.text.ends_with("\nab\n")
+    let assert .Some(quiet) = dispatch(mut s, r"echo $(echo abc | dd bs=1 count=2 2>/dev/null)")
+    assert quiet.text == "ab\n"
     let assert .Some(c) = dispatch(mut s, "history -c; history")
     assert s.history.is_empty() && c.text.is_empty()
     let assert .Some(d) = dispatch(mut s, "service --status-all")
     assert d.text.contains("acpid")
+}
+
+test "timing preserves status and resolver follows virtual configuration" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "time false")
+    assert a.status == 1 && a.text.contains("\nreal\t") && a.text.contains("\nsys\t")
+    s.fs.files.push(VFile { path: "/etc/resolv.conf", data: "# local\nnameserver 192.0.2.91\n", changed: true })
+    let assert .Some(b) = dispatch(mut s, "dig test.invalid")
+    assert b.text.contains("SERVER: 192.0.2.91#53(192.0.2.91)")
 }

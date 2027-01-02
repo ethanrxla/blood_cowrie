@@ -134,6 +134,18 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "netstat" if arg == "-V" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-V" { "netstat --version" } else { "netstat --help" }) ?? "" })
         "netstat" | "ss" => .Some(netstat_display(s, w))
         "python" | "perl" => {
+            if cmd == "perl" && arg == "-e" && n == 3 && w[2].starts_with("print ") {
+                let expr = w[2][6..].trim()
+                if expr.ends_with(";") { expr = expr[..expr.len()-1].clone() }
+                let valid = expr.len() <= 128
+                for c in expr.chars() {
+                    if (c >= 48 && c <= 57) || c == 32 || c == 43 || c == 45 || c == 42 || c == 40 || c == 41 { continue }
+                    valid = false
+                }
+                if valid {
+                    if arithmetic(s, expr) is .Some(value) { return .Some(Reply { text: "$value" }) }
+                }
+            }
             if arg == "-h" { return .Some(Reply { text: image_command("$cmd --help") ?? "" }) }
             if n == 1 || arg.starts_with("-") || file_data(s.fs, vfs_path(s.fs.cwd, arg)).is_some() { return .Some(Reply {}) }
             if cmd == "python" { return .Some(Reply { text: "python: can't open file '$arg': [Errno 2] No such file or directory\n" }) }
@@ -166,6 +178,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
 // Model only the bounded text stream. A byte boundary inside a Unicode scalar
 // cannot be represented by the shell's str response.
 priv fn dd_command(mut fs: Vfs, w: Vec<str>, input: str) -> Reply {
+    let quiet = false
     let block: u64 = 512
     let count = OUTPUT_LIMIT
     let source = ""
@@ -175,6 +188,7 @@ priv fn dd_command(mut fs: Vfs, w: Vec<str>, input: str) -> Reply {
         let key = pair[0]
         if pair.len() != 2 { return error_reply("dd: unrecognized operand '$key'", 1) }
         let value = pair[1]
+        if key == "status" && value == "none" { quiet = true; continue }
         if key == "if" { source = value.clone() }
         else if key == "bs" || key == "count" {
             let size = std.num.parse_u64(value) ?? return error_reply("dd: invalid number: '$value'", 1)
@@ -193,7 +207,14 @@ priv fn dd_command(mut fs: Vfs, w: Vec<str>, input: str) -> Reply {
     let end = std.num.min(data.len(), block * count)
     while end > 0 && end < data.len() && data.byte(end) >= 128 && data.byte(end) < 192 { end -= 1 }
     if !dest.is_empty() && !vfs_redirect(mut fs, dest, data[..end].clone(), false) { return vfs_error("dd", dest, "Permission denied") }
-    Reply { text: if dest.is_empty() { data[..end].clone() } else { "" }, diagnostic: "0+0 records in\n0+0 records out\n0 bytes transferred in 0.695821 secs (0 bytes/sec)\n" }
+    let records = "${end/block}+"
+    records.push(if end%block == 0 { "0" } else { "1" })
+    let report = ""
+    if !quiet {
+        let unit = if end == 1 { "byte" } else { "bytes" }
+        report = "$records records in\n$records records out\n$end $unit copied, 0.001 s, ${end*1000} B/s\n"
+    }
+    Reply { text: if dest.is_empty() { data[..end].clone() } else { "" }, diagnostic: report }
 }
 
 priv fn account_command(fs: Vfs, cmd: str, user: str) -> Option<Reply> {

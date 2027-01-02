@@ -14,6 +14,8 @@ priv struct Session {
     interactive: bool = false
     shared: Option<str> = .None
     capture: bool = false
+    capture_errors: str = ""
+    substitution_status: u8 = 0
     functions: Vec<Compound> = []
     function_level: u64 = 0
     loop_level: u64 = 0
@@ -473,11 +475,15 @@ priv fn expand_tokens(mut session: Session, tokens: Vec<str>, depth: u64, mut va
             session.budget -= 1
             let child = session.clone()
             child.capture = true
+            child.capture_errors = ""
             let .Some(reply) = execute(mut child, token[a..token.len()-1], depth + 1) else {
                 return .Some(missing_command(child, first_word(token[a..token.len()-1])))
             }
             session.budget = child.budget
             session.delay_ms = child.delay_ms
+            session.substitution_status = reply.status
+            if session.capture_errors.len() + child.capture_errors.len() > OUTPUT_LIMIT { return .Some(Reply { status: 1 }) }
+            session.capture_errors.push(child.capture_errors)
             child.fs.cwd = session.fs.cwd.clone()
             child.fs.previous = session.fs.previous.clone()
             child.fs.caller = session.fs.caller.clone()
@@ -514,7 +520,14 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
         let st = stages[stage_index]
         if run {
             let values: Vec<str> = []
+            session.substitution_status = 0
             if expand_tokens(mut session, st.substitutions, depth, mut values) is .Some(err) { return .Some(err) }
+            let substitution_status = session.substitution_status
+            if !session.capture && !session.capture_errors.is_empty() {
+                if out.len() + session.capture_errors.len() > OUTPUT_LIMIT { return .Some(Reply { status: 1 }) }
+                out.push(session.capture_errors)
+                session.capture_errors = ""
+            }
             let words: Vec<str> = []
             for index in 0..st.words.len() {
                 let w = st.words[index]
@@ -531,6 +544,9 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 invert = !invert
                 words = words.slice(1, words.len())
             }
+            let timed = st.literal_head && !session.dash && !words.is_empty() && words[0] == "time"
+            let started = session.delay_ms
+            if timed { words = words.slice(1, words.len()) }
             if words.is_empty() { words.push(":") }
             let dest = expanded(st.redirect, values) ?? return .Some(Reply { status: 2 })
             let err = expanded(st.error_path, values) ?? return .Some(Reply { status: 2 })
@@ -623,6 +639,14 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 }
                 else { r = error_reply("$dest: cannot write", 1) }
             }
+            if r.status == 0 && words.len() == 1 && words[0].contains("=") && !st.substitutions.is_empty() {
+                r.status = substitution_status
+            }
+            if timed {
+                let ms = if session.delay_ms > started { session.delay_ms - started } else { 0 }
+                let frac = if ms%1000 < 10 { "00" } else if ms%1000 < 100 { "0" } else { "" }
+                r.diagnostic.push("\nreal\t${ms/60000}m${ms/1000%60}.$frac${ms%1000}s\nuser\t0m0.000s\nsys\t0m0.000s\n")
+            }
             if invert && st.after != "|" { r.status = if r.status == 0 { 1 } else { 0 } }
             session.status = r.status
             if st.after == "|" && !r.stop {
@@ -636,7 +660,10 @@ priv fn run_list(mut session: Session, stages: Vec<Stage>, depth: u64, input: st
                 }
                 out.push(r.text)
             }
-            if !session.capture && !r.diagnostic.is_empty() {
+            if session.capture && !r.diagnostic.is_empty() {
+                if session.capture_errors.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(Reply { status: 1 }) }
+                session.capture_errors.push(r.diagnostic)
+            } else if !r.diagnostic.is_empty() {
                 if out.len() + r.diagnostic.len() > OUTPUT_LIMIT { return .Some(Reply { status: 1 }) }
                 out.push(r.diagnostic)
             }

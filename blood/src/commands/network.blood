@@ -41,7 +41,13 @@ priv fn dig_command(mut s: Session, w: Vec<str>) -> Reply {
     out.push(";; OPT PSEUDOSECTION:\n; EDNS: version: 0, flags:; udp: 512\n;; QUESTION SECTION:\n;$name.\t\tIN\tA\n\n;; ANSWER SECTION:\n")
     if valid { out.push("$name.\t\t34\tIN\tA\t${fake_address(s, name)}\n\n") }
     else { out.push("help.\t\t585\tIN\tSOA\tns0.centralnic.net. hostmaster.centralnic.net. 1743974120 900 1800 6048000 3600\n\n") }
-    out.push(";; Query time: $ms msec\n;; SERVER: 192.0.2.53#53(192.0.2.53)\n")
+    let resolver = "127.0.0.1"
+    let config = file_data(s.fs, "/etc/resolv.conf") ?? ""
+    for line in config.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() >= 2 && fields[0] == "nameserver" { resolver = fields[1].clone(); break }
+    }
+    out.push(";; Query time: $ms msec\n;; SERVER: $resolver#53($resolver)\n")
     out.push(";; WHEN: ${date_command(s, ["date"]).text};; MSG SIZE  rcvd: ${seed % 207 + 50}\n")
     s.delay_ms = std.num.min(86400000u64, s.delay_ms + ms)
     Reply { text: out }
