@@ -19,6 +19,18 @@ priv fn owner_name(id: str) -> str {
     if id == "1000" { "guest" } else { id.clone() }
 }
 
+priv fn device_info(path: str) -> Option<Vec<str>> {
+    if !path.starts_with("/dev/") { return .None }
+    let row = image_command("device $path") ?? return .None
+    .Some(row.split(" "))
+}
+
+priv fn node_kind(fs: Vfs, path: str) -> str {
+    if is_dir(fs, path) { return "d" }
+    if device_info(path) is .Some(fields) { return fields[0][..1].clone() }
+    "f"
+}
+
 priv fn metadata(fs: Vfs, path: str) -> Metadata {
     let m = Metadata { stamp: fs.stamp.clone() }
     if is_dir(fs, path) { m.mode = "drwxr-xr-x"; m.size = "4096" }
@@ -40,6 +52,12 @@ priv fn metadata(fs: Vfs, path: str) -> Metadata {
             }
             break
         }
+    }
+    if device_info(path) is .Some(fields) {
+        m.mode = fields[0].clone()
+        m.group = fields[1].clone()
+        m.owner = "root"
+        m.size = "${fields[4]}, ${fields[5]}"
     }
     for item in fs.modes { if item.path == path { m.mode = item.data.clone() } }
     m
@@ -125,7 +143,7 @@ priv fn list_command(fs: Vfs, w: Vec<str>) -> Reply {
                 if image_link(path) is .Some(target) { body.push(" -> $target") }
             } else { body.push(name) }
             body.push("\n")
-            if out.len() + body.len() > VFS_OUTPUT { return error_reply("ls: Output limit exceeded", 1) }
+            if out.len() + body.len() > VFS_OUTPUT { return Reply { status: 1 } }
         }
         if listing && long { out.push("total $blocks\n") }
         out.push(body)

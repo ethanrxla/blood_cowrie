@@ -55,13 +55,15 @@ def check_archives(proc):
 def check(worker):
     with subprocess.Popen([worker, "--frames"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
+        pid = exchange(proc, "echo $$")[0].strip()
+        assert pid.isdecimal()
         for command, expected in [
             ("uname -n; cat /proc/sys/kernel/hostname", "lab\nlab\n"),
             ("ls -ld /tmp", "drwxrwxrwt"),
             ("ps aux", "sshd: guest@pts/0"),
             ("ps -ef", "systemd"),
             ("top -bn1 -p 1", "Tasks:   1 total,   0 running"),
-            ("top -bn1 -u guest", "28104 guest"),
+            ("top -bn1 -u guest", f"{pid} guest"),
             ("top -bn1 -c | grep sshd", "sshd: g+"),
             ("top", "TIME+ COMMAND"),
             ("q", ""),

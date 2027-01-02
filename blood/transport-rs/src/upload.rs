@@ -22,7 +22,7 @@ impl Engine {
             return Err("upload disabled or oversized".into());
         }
         let mut proc = self
-            .command("--upload", "", "")
+            .command("--upload", "", "", false)
             .env("COWRIE_UPLOAD_FILENAME", name)
             .spawn()?;
         timeout(Duration::from_secs(self.seconds), async {

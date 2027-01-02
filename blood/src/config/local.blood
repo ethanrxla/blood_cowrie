@@ -41,12 +41,17 @@ priv struct LocalPolicy {
     version: str = ""
     username: str = ""
     password: str = ""
+    username_bytes: u64 = 0
+    password_bytes: u64 = 0
+    username_truncated: bool = false
+    password_truncated: bool = false
     realm: str = ""
     input: str = ""
     fingerprint: str = ""
     option_name: str = ""
     option_byte: u8 = 0
     command: str = ""
+    ssh_pty: bool = false
     width: u32 = 0
     height: u32 = 0
     arch: str = ""
@@ -299,7 +304,7 @@ test "local policy bounds and explicit output" {
     let tail = "\n[output]\njson_stderr = true\n"
     let assert .Some(p) = local_policy("[limits]\r\nline_bytes = 17$tail")
     assert p.line_bytes == 17 && p.json_stderr
-    for bad in ["0", "4097", "-1", "01", "x", "12\nline_bytes=2"] {
+    for bad in ["0", "32769", "-1", "01", "x", "12\nline_bytes=2"] {
         assert local_policy("[limits]\nline_bytes=$bad$tail").is_none()
     }
     assert local_policy("[limits]\nline_bytes=1").is_none()

@@ -68,13 +68,6 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         flags.push(w[i])
         i += 1
     }
-    let pattern = ""
-    if cmd == "grep" {
-        if i == w.len() { return error_reply("Usage: grep [OPTION]... PATTERNS [FILE]...", 2) }
-        pattern = w[i].clone()
-        if flags.contains("i") { pattern = std.text.lower(pattern) }
-        i += 1
-    }
     let args: Vec<str> = ["cat"]
     while i < w.len() { args.push(w[i].clone()); i += 1 }
     let read = vfs_read(fs, args, stdin)
@@ -92,39 +85,20 @@ priv fn line_filter(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
         return wrapped_base64(encoded, flags.contains("w0"))
     }
     let lines = data.lines()
-    if cmd == "sort" { lines.sort() }
+    let fold = flags.contains("i")
     let out = ""
-    let hits: u64 = 0
     let j: u64 = 0
     while j < lines.len() {
-        let k = if cmd == "sort" && flags.contains("r") { lines.len() - 1 - j } else { j }
-        let line = lines[k]
+        let line = lines[j]
+        let count: u64 = 1
         j += 1
-        if cmd == "grep" {
-            let hay = if flags.contains("i") { std.text.lower(line) } else { line.clone() }
-            if hay.contains(pattern) == flags.contains("v") { continue }
-            hits += 1
-            if flags.contains("q") { return Reply {} }
-            if flags.contains("c") { continue }
-            if flags.contains("n") { out.push("$j:") }
-        } else if cmd == "uniq" || flags.contains("u") {
-            let count: u64 = 1
-            while j < lines.len() {
-                let next = if cmd == "sort" && flags.contains("r") { lines.len() - 1 - j } else { j }
-                if lines[next] != line { break }
-                count += 1
-                j += 1
-            }
-            if cmd == "uniq" {
-                if (flags.contains("d") && count == 1) || (flags.contains("u") && count > 1) { continue }
-                if flags.contains("c") { std.text.push_u64_pad_start(mut out, count, 7, std.text.Char(32)); out.push(" ") }
-            }
-        }
-        if out.len() + line.len() + 1 > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        while j < lines.len() && (lines[j] == line || (fold && std.text.lower(lines[j]) == std.text.lower(line))) { count += 1; j += 1 }
+        if (flags.contains("d") && count == 1) || (flags.contains("u") && count > 1) { continue }
+        if flags.contains("c") { std.text.push_u64_pad_start(mut out, count, 7, std.text.Char(32)); out.push(" ") }
+        if out.len() + line.len() + 1 > OUTPUT_LIMIT { return Reply { status: 1 } }
         out.push("$line\n")
     }
-    if cmd == "grep" && flags.contains("c") { out = "$hits\n" }
-    Reply { text: out, status: if cmd == "grep" && hits == 0 { 1 } else { 0 } }
+    Reply { text: out }
 }
 
 priv fn echo_command(w: Vec<str>) -> Reply {
@@ -200,10 +174,10 @@ priv fn cat_command(fs: Vfs, w: Vec<str>, input: str) -> Reply {
                 }
                 std.text.push_scalar(mut out, c)
                 bol = c == 10
-                if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+                if out.len() > VFS_OUTPUT { return Reply { status: 1 } }
             }
         }
-        if out.len() > VFS_OUTPUT { return error_reply("output limit", 1) }
+        if out.len() > VFS_OUTPUT { return Reply { status: 1 } }
     }
     Reply { text: out, status }
 }
@@ -237,7 +211,7 @@ priv fn byte_filter(w: Vec<str>, raw: Vec<u8>) -> Reply {
         (w.len() == 3 && w[1] == "-w" && w[2] == "0")) {
         return wrapped_base64(std.enc.base64_str(raw.view_of(), .Standard), w.len() > 1)
     }
-    error_reply("$cmd: unsupported binary input", 1)
+    Reply { status: 1 }
 }
 
 test "binary data stays inside bounded pipelines" {
@@ -248,4 +222,12 @@ test "binary data stays inside bounded pipelines" {
     assert b.text == "3\n"
     let assert .Some(c) = dispatch(mut s, "printf '\\xff\\000\\n' | base64")
     assert c.text == "/wAK\n"
+}
+
+test "short shell probes use exported values, byte counts and command paths" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "export TONE=blue; env | grep '^TONE='; echo 92 | grep -c '[0-9]'")
+    assert a.text == "TONE=blue\n1\n"
+    let assert .Some(b) = dispatch(mut s, "type ls; echo abcde | head -c 3")
+    assert b.text == "ls is /usr/bin/ls\nabc"
 }

@@ -7,7 +7,7 @@ priv fn terminal_reader(w: Vec<str>) -> bool {
     match w[0] {
         "php" => w.len() == 1,
         "tee" | "dd" | "chpasswd" => true,
-        "awk" => w.len() == 2,
+        "awk" => awk_waits(w),
         "tr" => w.len() >= 2,
         "base64" | "cat" | "sort" | "uniq" | "wc" => {
             for i in 1..w.len() {
@@ -23,7 +23,7 @@ priv fn terminal_answer(mut s: Session, p: Dialogue, line: str) -> Reply {
     let eof = line == "\x04"
     let stream = p.command == "cat" || p.command == "php"
     if !eof {
-        if p.current.len() + line.len() + 1 > OUTPUT_LIMIT { return error_reply("input limit", 1) }
+        if p.current.len() + line.len() + 1 > OUTPUT_LIMIT { return Reply { status: 1 } }
         s.prompt = p.clone()
         if !stream { s.prompt.current.push("$line\n") }
         if p.command != "cat" { return Reply {} }
@@ -32,7 +32,7 @@ priv fn terminal_answer(mut s: Session, p: Dialogue, line: str) -> Reply {
     s.piped = true
     let reply = builtin(mut s, p.args, data)
     s.piped = false
-    let r = reply ?? return error_reply("command not found", 127)
+    let r = reply ?? return missing_command(s, p.command)
     if !p.destination.is_empty() && !r.text.is_empty() {
         if !vfs_redirect(mut s.fs, p.destination, r.text, true) { return error_reply("cannot write", 1) }
         r.text = ""

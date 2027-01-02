@@ -20,10 +20,10 @@ priv fn clause(stages: Vec<Stage>, start: u64, end: u64) -> Vec<Stage> {
 
 priv fn block_part(mut s: Session, stages: Vec<Stage>, depth: u64, mut result: Reply) -> bool {
     if stages.is_empty() { return true }
-    let r = run_stages(mut s, stages, depth+1) ?? error_reply("${stages[0].words[0]}: command not found", 127)
+    let r = run_stages(mut s, stages, depth+1) ?? missing_command(s, stages[0].words[0])
     s.pending = .None
     if result.text.len() + r.text.len() > OUTPUT_LIMIT {
-        result = error_reply("output limit", 1)
+        result = Reply { status: 1 }
         return false
     }
     result.text.push(r.text)
@@ -101,14 +101,15 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
             if head.words.len() == 2 { entries = s.positional.clone() }
             else {
                 let values: Vec<str> = []
-                for token in head.substitutions {
-                    if token.starts_with(r"$(") || token.starts_with("`") { return error_reply("bash: unsupported list expansion", 2) }
-                    values.push(parameter(s, token))
-                }
+                if expand_tokens(mut s, head.substitutions, depth, mut values) is .Some(err) { return err }
                 for i in 3..head.words.len() {
-                    let item = expanded(head.words[i], values) ?? return error_reply("expansion limit", 2)
+                    let item = expanded(head.words[i], values) ?? return Reply { status: 2 }
                     if head.globs.contains(i) {
-                        if !expand_glob(s.fs, item, mut entries) { return error_reply("expansion limit", 2) }
+                        if !expand_glob(s.fs, item, mut entries) { return Reply { status: 2 } }
+                    } else if head.words[i].contains("\x02") || head.words[i].contains("\x01") {
+                        if !split_expansion(head.words[i], values, head.substitutions, s.positional, mut entries) {
+                            return Reply { status: 2 }
+                        }
                     } else { entries.push(item.clone()) }
                 }
             }
@@ -116,7 +117,7 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
         let last: u8 = 0
         let index: u64 = 0
         while true {
-            if s.budget == 0 { return error_reply("bash: command limit", 2) }
+            if s.budget == 0 { return Reply { status: 2 } }
             s.budget -= 1
             if kind == "for" {
                 if index >= entries.len() { break }
@@ -125,7 +126,7 @@ priv fn control(mut s: Session, stages: Vec<Stage>, start: u64, depth: u64) -> R
                 index += 1
             } else {
                 if !block_part(mut s, test_part, depth, mut result) { return result }
-                if s.budget == 0 { return error_reply("bash: command limit", 2) }
+                if s.budget == 0 { return Reply { status: 2 } }
                 if (result.status == 0) == (kind == "until") { break }
             }
             s.loop_level += 1

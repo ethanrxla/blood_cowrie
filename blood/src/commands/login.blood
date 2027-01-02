@@ -49,7 +49,13 @@ priv fn identity_command(s: Session, w: Vec<str>) -> Reply {
     } else if flag.contains("n") || flag.contains("--name") { name.clone() }
     else if flag.contains("g") || flag.contains("G") { user.gid.clone() }
     else if flag.contains("u") { user.uid.clone() }
-    else { return error_reply("id: unsupported argument", 1) }
+    else if flag == "-Z" || flag == "--context" {
+        return error_reply("id: --context (-Z) works only on an SELinux-enabled kernel", 1)
+    } else {
+        let reason = if flag.starts_with("--") { "unrecognized option '$flag'" }
+            else { "invalid option -- '${flag[1..]}'" }
+        return error_reply("id: $reason\nTry 'id --help' for more information.", 1)
+    }
     Reply { text: "$value\n" }
 }
 
@@ -134,8 +140,8 @@ priv fn answer(mut s: Session, line: str) -> Reply {
     if p.step == "more" {
         let next = p.command.clone()
         next.push("\n$line")
-        if next.len() > LINE_LIMIT { return error_reply("input limit", 2) }
-        return dispatch(mut s, next) ?? error_reply("command not found", 127)
+        if next.len() > LINE_LIMIT { return Reply { status: 2 } }
+        return dispatch(mut s, next) ?? missing_command(s, first_word(next))
     }
     if p.step.starts_with("add-") { return adduser_answer(mut s, p, line) }
     if p.step == "stdin" { return terminal_answer(mut s, p, line) }
@@ -153,7 +159,7 @@ priv fn answer(mut s: Session, line: str) -> Reply {
         if p.login { s.fs.cwd = s.user.home.clone(); s.vars.clear() }
         if p.command.is_empty() { return Reply {} }
         let level = s.parents.len()
-        let r = execute(mut s, p.command, 0) ?? error_reply("command not found", 127)
+        let r = execute(mut s, p.command, 0) ?? missing_command(s, first_word(p.command))
         while s.parents.len() >= level { restore_login(mut s) }
         r.stop = false
         return r

@@ -18,7 +18,7 @@ priv fn task_rows(s: Session) -> Vec<TaskRow> {
         rows.push(TaskRow { pid: f[0].clone(), user: f[1].clone(), name: f[2].clone(), command: f[3].clone(),
             protected: f[0] == "1" || f[3].starts_with("[") })
     }
-    rows.push(TaskRow { pid: "${s.shell_pid-1}", user: "root", name: "sshd", command: "sshd: ${s.user.name}@pts/0", protected: true })
+    rows.push(TaskRow { pid: "${s.fs.caller.pid}", user: "root", name: s.fs.caller.comm.clone(), command: s.fs.caller.args.clone(), protected: true })
     rows.push(TaskRow { pid: "${s.shell_pid}", user: s.user.name.clone(), name: "bash", command: "-bash", protected: true })
     rows
 }
@@ -156,7 +156,7 @@ priv fn process_query(mut s: Session, w: Vec<str>) -> Reply {
             if flags.contains("n") || flags.contains("o") || (pidof && flags.contains("s")) { break }
         }
         if all && count == 0 && !flags.contains("q") { out.text.push("$name: no process found\n") }
-        if out.text.len() > OUTPUT_LIMIT || hits.len() > 1024 { return error_reply("output limit", 1) }
+        if out.text.len() > OUTPUT_LIMIT || hits.len() > 1024 { return Reply { status: 1 } }
     }
     if flags.contains("c") { out.text.push("${hits.len()}\n") }
     else if !kill && !hits.is_empty() { out.text.push("${std.text.join(hits, sep)}\n") }

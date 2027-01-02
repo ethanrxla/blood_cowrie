@@ -60,6 +60,10 @@ priv struct LocalEvent {
     ttylog: str = ""
     username: str = ""
     password: str = ""
+    username_bytes: u64 = 0
+    password_bytes: u64 = 0
+    username_truncated: bool = false
+    password_truncated: bool = false
     cve: str = ""
     realm: str = ""
     input: str = ""
@@ -122,6 +126,10 @@ test "log text escapes control bytes and backslashes" {
 priv fn record_login(policy: LocalPolicy, a: Attempt, accepted: bool)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let event = policy.clone()
+    event.username_bytes = std.num.max(policy.username_bytes, a.user.len())
+    event.password_bytes = std.num.max(policy.password_bytes, a.password.len())
+    event.username_truncated = event.username_bytes > a.user.len()
+    event.password_truncated = event.password_bytes > a.password.len()
     event.username = printable(a.user)
     event.password = printable(a.password)
     if accepted { record_local(event, "cowrie.login.success", 0, 0) }
@@ -224,6 +232,8 @@ priv fn write_event(policy: LocalPolicy, eventid: str, sequence: u64, status: u8
             option_name: policy.option_name.clone(), option_byte: policy.option_byte,
             command: policy.command.clone(), width: policy.width, height: policy.height, version: policy.version.clone(), fingerprint: policy.fingerprint.clone(),
             arch: if eventid == "cowrie.session.params" { policy.arch.clone() } else { "" },
+            username_bytes: policy.username_bytes, password_bytes: policy.password_bytes,
+            username_truncated: policy.username_truncated, password_truncated: policy.password_truncated,
             username: policy.username.clone(), password: policy.password.clone(), realm: policy.realm.clone(), input: policy.input.clone(),
             src_port: policy.peer_port, dst_port: policy.local_port.to_u32() }
         event.url = policy.download_url.clone()

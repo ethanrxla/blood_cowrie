@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace cowrie
 
-priv const LINE_LIMIT: u64 = 4096
+// Parsing and evaluation have separate stacks. Child shells restart
+// evaluation depth but inherit the session nesting and step counters.
+priv const PARSE_DEPTH: u64 = 8
+priv const RUN_DEPTH: u64 = 32
+priv const SHELL_DEPTH: u64 = 24
+priv const LINE_LIMIT: u64 = 32768
 priv const OUTPUT_LIMIT: u64 = 65536
 
 priv struct Stage {
@@ -16,6 +21,7 @@ priv struct Stage {
     literal_doc: bool = false
     strip_tabs: bool = false
     body_ready: bool = false
+    inline_doc: bool = false
     body: str = ""
     substitutions: Vec<str> = []
     redirect: str = ""
@@ -24,6 +30,7 @@ priv struct Stage {
     error_append: bool = false
     merge_error: bool = false
     merge_before: bool = false
+    to_error: bool = false
     after: str = ""
 }
 
@@ -37,7 +44,7 @@ priv fn name_byte(c: u8) -> bool {
 }
 
 priv fn sub_end(line: str, start: u64, close: u8, depth: u64) -> Option<u64> {
-    if depth > 4 { return .None }
+    if depth > PARSE_DEPTH { return .None }
     let i = start
     let q: u8 = 0
     while i < line.len() {
@@ -62,7 +69,21 @@ priv fn sub_end(line: str, start: u64, close: u8, depth: u64) -> Option<u64> {
 }
 
 priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
-    if depth > 4 || line.len() > LINE_LIMIT { return .None }
+    parse_words(line, depth, false)
+}
+
+// Use single-character bracket expressions for quoted pattern operators.
+// Preserve the unquoted portions of mixed words such as 'prefix*'[0-9].
+priv fn pattern_literal(mut word: std.bytes.Bytes, c: u8) {
+    if c == 42 || c == 63 || c == 91 {
+        word.push_byte(91)
+        word.push_byte(c)
+        word.push_byte(93)
+    } else { word.push_byte(c) }
+}
+
+priv fn parse_words(line: str, depth: u64, case_pattern: bool) -> Option<Vec<Stage>> {
+    if depth > PARSE_DEPTH || line.len() > LINE_LIMIT { return .None }
     let has_parens = line.contains("(")
     let result: Vec<Stage> = []
     let part = Stage {}
@@ -96,7 +117,24 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                 continue
             }
         }
+        let pattern = case_pattern || (part.words.len() >= 2 && (part.words[0] == "[[" || part.words[1] == "[[") &&
+            (part.words[part.words.len()-1] == "==" || part.words[part.words.len()-1] == "=" || part.words[part.words.len()-1] == "!="))
         if c == 10 && quote == 0 && !started && part.words.is_empty() && dest == 0 { i += 1; continue }
+        let digit: u64 = if c == 49 { 1 } else { 0 }
+        if !end && !started && quote == 0 && dest == 0 && (c == 49 || c == 62) && i+digit+2 < line.len() && line.byte(i+digit) == 62 &&
+            line.byte(i+digit+1) == 38 && (line.byte(i+digit+2) == 49 || line.byte(i+digit+2) == 50) &&
+            (i+digit+3 == line.len() || word_break(line.byte(i+digit+3))) {
+            if line.byte(i+digit+2) == 50 { part.to_error = true }
+            i += digit+3
+            continue
+        }
+        if !end && quote == 0 && dest == 0 && (c == 38 || c == 124) && i+1 < line.len() && line.byte(i+1) == c && !part.words.is_empty() &&
+            part.words[0] == "[[" && !(started && (word.to_str() ?? "") == "]]") && part.words[part.words.len()-1] != "]]" {
+            if started { part.words.push(word.to_str() ?? return .None); word.clear(); started = false }
+            part.words.push(line[i..i+2].clone())
+            i += 2
+            continue
+        }
         if !end && !started && quote == 0 && dest == 0 && (c == 49 || c == 50) &&
             i + 1 < line.len() && line.byte(i+1) == 62 {
             i += 1
@@ -132,7 +170,7 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
             if quote == 34 && escaped != 36 && escaped != 96 && escaped != 34 && escaped != 92 {
                 word.push_byte(92)
             }
-            word.push_byte(escaped)
+            if pattern { pattern_literal(mut word, escaped) } else { word.push_byte(escaped) }
             started = true
         } else if c == 126 && quote == 0 && (!started || (i > 0 && line.byte(i-1) == 61)) &&
             (i + 1 == line.len() || line.byte(i+1) == 47 || line.byte(i+1) == 32 || line.byte(i+1) == 58 || line.byte(i+1) == 59) {
@@ -213,7 +251,7 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                         (result.is_empty() || result[result.len() - 1].after == ";" || result[result.len() - 1].after == "&") { break }
                     return .None
                 }
-                if result.len() >= 32 { return .None }
+                if result.len() >= 256 { return .None }
                 if !end {
                     let start = i
                     if (c == '&' || c == '|') && i + 1 < line.len() && line.byte(i + 1) == c { i += 1 }
@@ -222,11 +260,15 @@ priv fn parse_depth(line: str, depth: u64) -> Option<Vec<Stage>> {
                 }
                 result.push(move part)
                 part = Stage {}
+                if c == 10 {
+                    i = document_bodies(line, i+1, mut result, mut part) ?? return .None
+                    continue
+                }
             }
         } else {
             if quote == 0 && (c == '<' || c == 96 || c == '(' || c == ')') { return .None }
             if quote == 0 && (c == 42 || c == 63) { glob = true }
-            word.push_byte(c)
+            if pattern && quote != 0 { pattern_literal(mut word, c) } else { word.push_byte(c) }
             started = true
         }
         i += 1

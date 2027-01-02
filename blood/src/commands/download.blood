@@ -194,7 +194,7 @@ priv fn finish_download(mut s: Session, dir: str, limit: u64) -> Reply
     s.transferred = true
     let text = s.transfer_prefix.clone()
     s.transfer_prefix = ""
-    if text.len()+reply.text.len() > OUTPUT_LIMIT { s.tail.clear(); return error_reply("output limit", 1) }
+    if text.len()+reply.text.len() > OUTPUT_LIMIT { s.tail.clear(); return Reply { status: 1 } }
     text.push(reply.text)
     resume_list(mut s, Reply { text, status: reply.status })
 }

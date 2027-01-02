@@ -104,7 +104,7 @@ def check(exe, n):
             assert exchange(p, b"pwd")[0] == "/home/guest\n"
             assert exchange(p, b"echo hello > note; cat note | wc -c")[0] == "6\n"
             assert exchange(p, b"echo 'a;b' | grep a")[0] == "a;b\n"
-            assert exchange(p, b"x" * 4097)[1]["status"] == 2
+            assert exchange(p, b"x" * 32769)[1]["status"] == 2
             assert exchange(p, b"\xff")[1]["status"] == 2
             local = []
             for _ in range(n):

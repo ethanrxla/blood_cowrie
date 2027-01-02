@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: BSD-3-Clause
+namespace cowrie
+
+// Bounded regular expressions for the simulated text tools. Code uses relative
+// jumps, and a set of states replaces backtracking, so input can't blow up time.
+priv struct Step { op: u8 = 0, a: i64 = 0, b: i64 = 0, set: Vec<u64> = [], text: str = "" }
+priv struct PatternParse { at: u64 = 0, ok: bool = true, fold: bool = false }
+priv struct Span2 { start: u64, end: u64 }
+priv const PATTERN_STEPS: u64 = 2048
+priv const PATTERN_WORK: u64 = 2000000
+
+priv fn set_bit(mut set: Vec<u64>, c: u64) {
+    let i = c / 64
+    set[i] = set[i] | (1u64 << (c % 64))
+}
+
+priv fn has_bit(set: Vec<u64>, c: u64) -> bool { (set[c / 64] >> (c % 64)) & 1 == 1 }
+
+priv fn set_range(mut set: Vec<u64>, lo: u64, hi: u64) {
+    let c = lo
+    while c <= hi && c < 256 { set_bit(mut set, c); c += 1 }
+}
+
+priv fn set_class(mut set: Vec<u64>, name: str) -> bool {
+    match name {
+        "digit" => set_range(mut set, 48, 57),
+        "upper" => set_range(mut set, 65, 90),
+        "lower" => set_range(mut set, 97, 122),
+        "alpha" => { set_range(mut set, 65, 90); set_range(mut set, 97, 122) }
+        "alnum" => { set_range(mut set, 48, 57); set_range(mut set, 65, 90); set_range(mut set, 97, 122) }
+        "xdigit" => { set_range(mut set, 48, 57); set_range(mut set, 65, 70); set_range(mut set, 97, 102) }
+        "space" => { set_range(mut set, 9, 13); set_bit(mut set, 32) }
+        "blank" => { set_bit(mut set, 9); set_bit(mut set, 32) }
+        "punct" => { set_range(mut set, 33, 47); set_range(mut set, 58, 64); set_range(mut set, 91, 96); set_range(mut set, 123, 126) }
+        "print" => set_range(mut set, 32, 126),
+        "graph" => set_range(mut set, 33, 126),
+        "cntrl" => { set_range(mut set, 0, 31); set_bit(mut set, 127) }
+        _ => return false,
+    }
+    true
+}
+
+priv fn invert_set(mut set: Vec<u64>) {
+    for i in 0..4 { set[i] = set[i] ^ 18446744073709551615u64 }
+}
+
+priv fn fold_set(mut set: Vec<u64>) {
+    for c in 65..91 {
+        if has_bit(set, c) { set_bit(mut set, c+32) }
+        else if has_bit(set, c+32) { set_bit(mut set, c) }
+    }
+}
+
+priv fn bracket_set(p: str, mut st: PatternParse) -> Vec<u64> {
+    let set: Vec<u64> = [0, 0, 0, 0]
+    let negate = st.at < p.len() && p.byte(st.at) == 94
+    if negate { st.at += 1 }
+    let first = true
+    while true {
+        if st.at >= p.len() { st.ok = false; return set }
+        let c = p.byte(st.at)
+        if c == 93 && !first { st.at += 1; break }
+        first = false
+        if c == 91 && st.at+1 < p.len() && p.byte(st.at+1) == 58 {
+            let close: Option<u64> = try std.text.find_from(p, ":]", st.at+2)
+            if close is .Some(end) {
+                if !set_class(mut set, p[st.at+2..end]) { st.ok = false }
+                st.at = end+2
+                continue
+            }
+        }
+        if st.at+2 < p.len() && p.byte(st.at+1) == 45 && p.byte(st.at+2) != 93 {
+            set_range(mut set, c.to_u64(), p.byte(st.at+2).to_u64())
+            st.at += 3
+        } else { set_bit(mut set, c.to_u64()); st.at += 1 }
+    }
+    if st.fold { fold_set(mut set) }
+    if negate { invert_set(mut set) }
+    set
+}
+
+priv fn pattern_atom(p: str, mut st: PatternParse, depth: u64) -> Vec<Step> {
+    let c = p.byte(st.at)
+    st.at += 1
+    let set: Vec<u64> = [0, 0, 0, 0]
+    if c == 40 {
+        let inner = pattern_choice(p, mut st, depth+1)
+        if st.at < p.len() && p.byte(st.at) == 41 { st.at += 1 } else { st.ok = false }
+        return inner
+    }
+    if c == 91 { return [Step { op: 99, set: bracket_set(p, mut st) }] }
+    if c == 94 || c == 36 { return [Step { op: c }] }
+    if c == 46 { invert_set(mut set); return [Step { op: 99, set }] }
+    if c == 92 && st.at < p.len() {
+        let e = p.byte(st.at)
+        if e >= 128 { return pattern_atom(p, mut st, depth) }
+        st.at += 1
+        if e == 98 || e == 60 || e == 62 { return [Step { op: 98 }] }
+        if e == 100 || e == 68 { set_range(mut set, 48, 57) }
+        else if e == 115 || e == 83 { set_range(mut set, 9, 13); set_bit(mut set, 32) }
+        else if e == 119 || e == 87 { let _ = set_class(mut set, "alnum"); set_bit(mut set, 95) }
+        else if e == 116 { set_bit(mut set, 9) }
+        else if e == 110 { set_bit(mut set, 10) }
+        else { set_bit(mut set, e.to_u64()) }
+        if e == 68 || e == 83 || e == 87 { invert_set(mut set) }
+        return [Step { op: 99, set }]
+    }
+    if c >= 128 {
+        // Compare a whole character, so a match never ends inside one.
+        let start = st.at-1
+        st.at = next_char(p, start)
+        return [Step { op: 99, set, text: p[start..st.at].clone() }]
+    }
+    set_bit(mut set, c.to_u64())
+    if st.fold { fold_set(mut set) }
+    [Step { op: 99, set }]
+}
+
+priv fn next_char(text: str, at: u64) -> u64 {
+    let i = at+1
+    while i < text.len() && text.byte(i) >= 128 && text.byte(i) < 192 { i += 1 }
+    i
+}
+
+priv fn scalar_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn append_steps(mut out: Vec<Step>, part: Vec<Step>) {
+    for s in part { out.push(s.clone()) }
+}
+
+priv fn repeated(part: Vec<Step>, op: u8) -> Vec<Step> {
+    let n = part.len().to_i64()
+    let out: Vec<Step> = []
+    if op == 43 {
+        append_steps(mut out, part)
+        out.push(Step { op: 115, a: -n, b: 1 })
+        return out
+    }
+    out.push(Step { op: 115, a: 1, b: if op == 42 { n+2 } else { n+1 } })
+    append_steps(mut out, part)
+    if op == 42 { out.push(Step { op: 106, a: -(n+1) }) }
+    out
+}
+
+priv fn pattern_sequence(p: str, mut st: PatternParse, depth: u64) -> Vec<Step> {
+    let out: Vec<Step> = []
+    if depth > 16 { st.ok = false; return out }
+    while st.ok && st.at < p.len() {
+        let c = p.byte(st.at)
+        if c == 124 || (c == 41 && depth > 0) { break }
+        let part = if c == 42 && out.is_empty() { st.at += 1; literal_step(42) } else { pattern_atom(p, mut st, depth) }
+        while st.ok && st.at < p.len() {
+            let q = p.byte(st.at)
+            if q == 42 || q == 43 || q == 63 { st.at += 1; part = repeated(part, q) }
+            else if q == 123 {
+                let close: Option<u64> = try std.text.find_from(p, "}", st.at)
+                let .Some(end) = close else { break }
+                let bounds = std.text.splitn(p[st.at+1..end].clone(), ",", 2)
+                let low: Option<u64> = try std.num.parse_u64(bounds[0])
+                let .Some(lo) = low else { break }
+                let open = bounds.len() == 2 && bounds[1].is_empty()
+                let hi = if bounds.len() == 1 || open { lo } else { std.num.parse_u64(bounds[1]) ?? 0 }
+                if hi < lo || hi > 255 { st.ok = false; return out }
+                let all: Vec<Step> = []
+                for _ in 0..lo { append_steps(mut all, part) }
+                if open { append_steps(mut all, repeated(part, 42)) }
+                for _ in lo..hi { append_steps(mut all, repeated(part, 63)) }
+                part = move all
+                st.at = end+1
+            } else { break }
+            if part.len() > PATTERN_STEPS { st.ok = false; return out }
+        }
+        append_steps(mut out, part)
+        if out.len() > PATTERN_STEPS { st.ok = false }
+    }
+    out
+}
+
+priv fn literal_step(c: u64) -> Vec<Step> {
+    let set: Vec<u64> = [0, 0, 0, 0]
+    set_bit(mut set, c)
+    [Step { op: 99, set }]
+}
+
+priv fn pattern_choice(p: str, mut st: PatternParse, depth: u64) -> Vec<Step> {
+    let left = pattern_sequence(p, mut st, depth)
+    while st.ok && st.at < p.len() && p.byte(st.at) == 124 {
+        st.at += 1
+        let right = pattern_sequence(p, mut st, depth)
+        let all: Vec<Step> = [Step { op: 115, a: 1, b: left.len().to_i64()+2 }]
+        append_steps(mut all, left)
+        all.push(Step { op: 106, a: right.len().to_i64()+1 })
+        append_steps(mut all, right)
+        left = move all
+    }
+    left
+}
+
+priv fn compile_pattern(p: str, fold: bool) -> Option<Vec<Step>> {
+    let st = PatternParse { fold }
+    let code = pattern_choice(p, mut st, 0)
+    if !st.ok || st.at != p.len() { return .None }
+    code.push(Step { op: 109 })
+    .Some(code)
+}
+
+// Basic expressions swap which of these characters need a backslash.
+priv fn extended_pattern(p: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == 91 {
+            let end = bracket_end(p, i)
+            if end > i {
+                for j in i..end { out.push_byte(p.byte(j)) }
+                i = end
+                continue
+            }
+        }
+        let special = c == 124 || c == 43 || c == 63 || c == 40 || c == 41 || c == 123 || c == 125
+        if c == 92 && i+1 < p.len() {
+            let e = p.byte(i+1)
+            if !(e == 124 || e == 43 || e == 63 || e == 40 || e == 41 || e == 123 || e == 125) { out.push_byte(92) }
+            out.push_byte(e)
+            i += 2
+            continue
+        }
+        if special { out.push_byte(92) }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? p.clone()
+}
+
+priv fn word_at(h: str, i: u64) -> bool { i < h.len() && name_byte(h.byte(i)) }
+
+// Follow every step that consumes nothing. True when the whole pattern matched.
+priv fn follow(code: Vec<Step>, h: str, at: u64, start: u64, mut mark: Vec<u64>, turn: u64, mut live: Vec<u64>, mut work: u64) -> bool {
+    let stack: Vec<u64> = [start]
+    let done = false
+    while !stack.is_empty() {
+        let pc = stack.pop() ?? return done
+        if mark[pc] == turn { continue }
+        mark[pc] = turn
+        work += 1
+        let op = code[pc].op
+        let here = pc.to_i64()
+        if op == 109 { done = true }
+        else if op == 99 { live.push(pc) }
+        else if op == 106 { stack.push((here+code[pc].a).to_u64()) }
+        else if op == 115 { stack.push((here+code[pc].b).to_u64()); stack.push((here+code[pc].a).to_u64()) }
+        else if op == 94 { if at == 0 { stack.push(pc+1) } }
+        else if op == 36 { if at == h.len() { stack.push(pc+1) } }
+        else if op == 98 {
+            let before = at > 0 && word_at(h, at-1)
+            if before != word_at(h, at) { stack.push(pc+1) }
+        }
+    }
+    done
+}
+
+// Leftmost, longest match at or after from.
+priv fn find_pattern(code: Vec<Step>, h: str, from: u64) -> Option<Span2> {
+    let mark: Vec<u64> = []
+    for _ in 0..code.len() { mark.push(0) }
+    let turn: u64 = 0
+    let work: u64 = 0
+    let start = from
+    while start <= h.len() {
+        turn += 1
+        let live: Vec<u64> = []
+        let end: Option<u64> = if follow(code, h, start, 0, mut mark, turn, mut live, mut work) { .Some(start) } else { .None }
+        let i = start
+        while i < h.len() && !live.is_empty() {
+            if work > PATTERN_WORK { return .None }
+            turn += 1
+            let c = h.byte(i).to_u64()
+            let after = next_char(h, i)
+            let next: Vec<u64> = []
+            let hit = false
+            for pc in live {
+                work += 1
+                let same = if code[pc].text.is_empty() { has_bit(code[pc].set, c) } else { h[i..after] == code[pc].text }
+                if same && follow(code, h, after, pc+1, mut mark, turn, mut next, mut work) { hit = true }
+            }
+            i = after
+            if hit { end = .Some(i) }
+            live = move next
+        }
+        if end is .Some(stop) { return .Some(Span2 { start, end: stop }) }
+        start = next_char(h, start)
+    }
+    .None
+}
+
+priv fn grep_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
+    let flags = ""
+    let patterns: Vec<str> = []
+    let files: Vec<str> = []
+    let limit: u64 = 18446744073709551615
+    let after: u64 = 0
+    let before: u64 = 0
+    let options = true
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        i += 1
+        if !options || !arg.starts_with("-") || arg == "-" { files.push(arg.clone()); continue }
+        if arg == "--" { options = false; continue }
+        if arg.starts_with("--") {
+            match arg {
+                "--ignore-case" => flags.push("i"), "--invert-match" => flags.push("v"), "--count" => flags.push("c"),
+                "--only-matching" => flags.push("o"), "--quiet" | "--silent" => flags.push("q"), "--word-regexp" => flags.push("w"),
+                "--extended-regexp" => flags.push("E"), "--fixed-strings" => flags.push("F"), "--line-number" => flags.push("n"),
+                "--text" => flags.push("a"), "--no-messages" => flags.push("s"),
+                _ => { if !arg.starts_with("--color") { return error_reply("grep: unrecognized option '$arg'\nUsage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.", 2) } }
+            }
+            continue
+        }
+        let j: u64 = 1
+        while j < arg.len() {
+            let c = arg.byte(j)
+            j += 1
+            if c == 101 || c == 109 || c == 65 || c == 66 || c == 67 {
+                let value = arg[j..].clone()
+                if value.is_empty() {
+                    if i >= w.len() { return error_reply("grep: option requires an argument -- '${arg[j-1..j]}'\nUsage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.", 2) }
+                    value = w[i].clone()
+                    i += 1
+                }
+                if c == 101 { patterns.push(value); break }
+                let count = std.num.parse_u64(value) ?? return error_reply("grep: $value: invalid context length argument", 2)
+                if c == 109 { limit = count }
+                if c != 109 && c != 66 { after = count }
+                if c != 109 && c != 65 { before = count }
+                break
+            }
+            if c >= 48 && c <= 57 { continue }
+            if c >= 128 { return error_reply("grep: invalid option\nUsage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.", 2) }
+            flags.push(arg[j-1..j])
+        }
+    }
+    if patterns.is_empty() {
+        if files.is_empty() { return error_reply("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.", 2) }
+        patterns.push(files[0].clone())
+        files = files.slice(1, files.len())
+    }
+    let fold = flags.contains("i") || flags.contains("y")
+    let codes: Vec<Vec<Step>> = []
+    for item in patterns {
+        for row in item.split("\n") {
+            let p = row.clone()
+            if flags.contains("F") || w[0] == "fgrep" {
+                p = ""
+                for c in row.chars() {
+                    if c < 128 && !name_byte(c.to_u64().to_u8()) { p.push("\\") }
+                    std.text.push_scalar(mut p, c)
+                }
+            } else if !flags.contains("E") && !flags.contains("P") && w[0] != "egrep" { p = extended_pattern(p) }
+            if flags.contains("w") { p = "\\b($p)\\b" }
+            if flags.contains("x") { p = "^($p)$$" }
+            codes.push(compile_pattern(p, fold) ?? return error_reply("grep: Invalid regular expression", 2))
+        }
+    }
+    let named = (files.len() > 1 || flags.contains("H")) && !flags.contains("h")
+    if files.is_empty() { files.push("-"); named = false }
+    let out = ""
+    let errors = ""
+    let total: u64 = 0
+    for name in files {
+        let data = stdin.clone()
+        if name != "-" {
+            let path = vfs_path(fs.cwd, name)
+            if is_dir(fs, path) { errors.push("grep: $name: Is a directory\n"); continue }
+            let read = vfs_read(fs, ["cat", name.clone()], "")
+            if read.status != 0 {
+                if !flags.contains("s") { errors.push("grep: $name: No such file or directory\n") }
+                continue
+            }
+            data = read.text
+        }
+        let label = if named { "$name:" } else { "" }
+        let hits: u64 = 0
+        let lines = data.lines()
+        let show: u64 = 0
+        let printed: u64 = 0
+        for k in 0..lines.len() {
+            if hits >= limit { break }
+            let line = lines[k]
+            let found: Option<Span2> = .None
+            let code_index: u64 = 0
+            for n in 0..codes.len() {
+                let m = find_pattern(codes[n], line, 0)
+                if m.is_some() { found = m; code_index = n; break }
+            }
+            let number = if flags.contains("n") { "${k+1}:" } else { "" }
+            if found.is_some() == flags.contains("v") {
+                if show > k && !flags.contains("c") && !flags.contains("o") { out.push("$line\n"); printed = k+1 }
+                continue
+            }
+            hits += 1
+            if flags.contains("q") { return Reply {} }
+            if flags.contains("c") || flags.contains("l") || flags.contains("L") { continue }
+            if flags.contains("o") && !flags.contains("v") {
+                let m = found
+                while m is .Some(span) {
+                    if span.end > span.start { out.push("$label$number${line[span.start..span.end]}\n") }
+                    if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+                    let next = if span.end > span.start { span.end } else { next_char(line, span.end) }
+                    if next > line.len() { break }
+                    m = find_pattern(codes[code_index], line, next)
+                }
+                continue
+            }
+            if before > 0 {
+                let a = if k > before { k-before } else { 0u64 }
+                if a < printed { a = printed }
+                for b in a..k { out.push("${lines[b]}\n") }
+            }
+            out.push("$label$number$line\n")
+            printed = k+1
+            show = k+1+after
+            if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
+        }
+        total += hits
+        if flags.contains("c") { out.push("$label$hits\n") }
+        if flags.contains("l") && hits > 0 { out.push(if name == "-" { "(standard input)\n" } else { "$name\n" }) }
+        if flags.contains("L") && hits == 0 { out.push("$name\n") }
+    }
+    if flags.contains("q") { return Reply { status: 1 } }
+    Reply { text: out, diagnostic: errors.clone(), status: if !errors.is_empty() { 2 } else if total == 0 { 1 } else { 0 } }
+}
+
+test "patterns find the leftmost longest match within bounds" {
+    let assert .Some(a) = compile_pattern("(a|ab)(c|bcd)*[0-9]{2,3}$$", false)
+    let assert .Some(m) = find_pattern(a, "xxabcd123", 0)
+    assert m.start == 2 && m.end == 9
+    let assert .Some(b) = compile_pattern("^[[:alpha:]_]+:", true)
+    assert find_pattern(b, "Root:x", 0).is_some() && find_pattern(b, "1root:", 0).is_none()
+    assert compile_pattern("(a", false).is_none() && compile_pattern("[a", false).is_none()
+    let assert .Some(c) = compile_pattern("(x*)*y", false)
+    assert find_pattern(c, std.text.repeat("x", 3000), 0).is_none()
+    assert extended_pattern("a\\|b+") == "a|b\\+"
+}
+
+test "matches keep characters whole" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "echo 'aé€' | grep -o .; echo é | sed 's/é/e/'; echo 'éa' | sed 's/x*/-/g'; echo è | grep -c é; echo é | awk '{gsub(/z*/,\"-\"); print}'")
+    assert a.text == "a\né\n€\ne\n-é-a-\n0\n-é-\n"
+}
+
+test "grep handles basic and extended patterns, files and counts" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "printf 'miner\\nMiner x\\nshell\\n' | grep '[Mm]iner'; printf 'a1\\nb\\nc22\\n' | grep -oE '[0-9]+'; printf 'x\\ny\\n' | grep -c .")
+    assert a.text == "miner\nMiner x\n1\n22\n2\n"
+    let assert .Some(b) = dispatch(mut s, "printf 'a b\\nab\\n' | grep -w a; printf 'foo\\nbar\\n' | grep 'fo\\|ba'; printf 'a.b\\nacb\\n' | grep -F a.b; echo x | grep -q y || echo no")
+    assert b.text == "a b\nfoo\nbar\na.b\nno\n"
+}

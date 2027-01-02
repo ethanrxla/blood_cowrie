@@ -3,9 +3,40 @@ namespace cowrie
 
 priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
     let n = w.len()
-    if w[0] == "[" {
+    if w[0] == "[[" {
+        if n < 2 || w[n-1] != "]]" { return error_reply("bash: syntax error in conditional expression", 2) }
+        n -= 1
+    } else if w[0] == "[" {
         if n < 2 || w[n-1] != "]" { return error_reply("bash: [: missing ']'", 2) }
         n -= 1
+    }
+    if w[0] == "[[" {
+        for op in ["||", "&&"] {
+            for k in 1..n {
+                if w[k] != op { continue }
+                let left = w.slice(0, k)
+                left.push("]]")
+                let right: Vec<str> = ["[["]
+                for j in k+1..n+1 { right.push(w[j].clone()) }
+                let a = condition(fs, left)
+                if a.status > 1 || (a.status == 0) == (op == "||") { return a }
+                return condition(fs, right)
+            }
+        }
+    }
+    if w[0] != "[[" {
+        for op in ["-o", "-a"] {
+            for k in 2..n {
+                if w[k] != op || k+1 >= n { continue }
+                let left: Vec<str> = ["test"]
+                for j in 1..k { left.push(w[j].clone()) }
+                let right: Vec<str> = ["test"]
+                for j in k+1..n { right.push(w[j].clone()) }
+                let a = condition(fs, left)
+                if a.status > 1 || (a.status == 0) == (op == "-o") { return a }
+                return condition(fs, right)
+            }
+        }
     }
     let i: u64 = 1
     let invert = false
@@ -21,7 +52,7 @@ priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
             "-x" => (is_dir(fs, p) || file_data(fs, p).is_some()) && metadata(fs, p).mode.contains("x"),
             "-w" => vfs_writable(fs, p) && (is_dir(fs, p) || file_data(fs, p).is_some()),
             "-d" => is_dir(fs, p),
-            "-f" => file_data(fs, p).is_some(),
+            "-f" | "-b" | "-c" => file_data(fs, p).is_some() && node_kind(fs, p) == w[i][1..],
             "-s" => !(file_data(fs, p) ?? "").is_empty(),
             "-e" | "-r" => is_dir(fs, p) || file_data(fs, p).is_some(),
             "-L" | "-h" => image_link(p).is_some(),
@@ -31,7 +62,9 @@ priv fn condition(fs: Vfs, w: Vec<str>) -> Reply {
         let a = w[i]
         let b = w[i+2]
         let op = w[i+1]
-        if op == "=" || op == "==" { ok = a == b }
+        if w[0] == "[[" && (op == "=" || op == "==" || op == "!=") {
+            ok = filename_matches(a, b) != (op == "!=")
+        } else if op == "=" || op == "==" { ok = a == b }
         else if op == "!=" { ok = a != b }
         else {
             let x = std.num.parse_i64(a) ?? return error_reply("bash: ${w[0]}: $a: integer expression expected", 2)
@@ -57,22 +90,22 @@ priv fn environment(s: Session, w: Vec<str>) -> Reply {
         for i in 1..w.len() {
             let value = variable(s, w[i])
             if value.is_empty() { status = 1 } else { out.push("$value\n") }
-            if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
         }
     } else {
         let keys: Vec<str> = ["SHELL", "PWD", "LOGNAME", "HOME", "USER", "PATH"]
         for v in s.vars { if !keys.contains(v.path) { keys.push(v.path.clone()) } }
         for key in keys {
             out.push("$key=${variable(s, key)}\n")
-            if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+            if out.len() > OUTPUT_LIMIT { return Reply { status: 1 } }
         }
     }
     Reply { text: out, status }
 }
 
 priv fn command_paths(fs: Vfs, w: Vec<str>) -> Reply {
-    let internals: Vec<str> = ["cd", "pwd", "echo", "false", "true", "export", "unset", "history", "exit", "test", "printf"]
-    let binaries: Vec<str> = ["cat", "ls", "pwd", "echo", "id", "whoami", "bash", "sh", "grep", "uname", "wc", "true", "false"]
+    let internals: Vec<str> = ["cd", "pwd", "echo", "false", "true", "export", "unset", "history", "exit", "test", "printf", "type", "set", "shift", "command"]
+    let binaries: Vec<str> = ["cat", "ls", "pwd", "echo", "id", "whoami", "bash", "sh", "grep", "uname", "wc", "ss", "netstat", "true", "false"]
     let i: u64 = 1
     let all = w.len() > 1 && w[1] == "-a"
     if w.len() > 1 && (w[1] == "-v" || all || w[1] == "--") { i += 1 }
@@ -102,11 +135,36 @@ priv fn command_paths(fs: Vfs, w: Vec<str>) -> Reply {
     Reply { text: out, status }
 }
 
+priv fn set_parameters(mut s: Session, w: Vec<str>) -> Reply {
+    if w.len() == 1 { return environment(s, w) }
+    let i: u64 = 1
+    while i < w.len() {
+        let arg = w[i]
+        if arg == "--" { i += 1; break }
+        if arg.len() < 2 || (!arg.starts_with("-") && !arg.starts_with("+")) { break }
+        if arg == "-e" || arg == "+e" { s.errexit = arg == "-e" }
+        else if arg == "-o" || arg == "+o" { i += 1 }
+        i += 1
+        if i >= w.len() { return Reply {} }
+    }
+    s.positional = w.slice(i, w.len())
+    Reply {}
+}
+
+test "set replaces or clears arguments and preserves quoted fields" {
+    let s = Session {}
+    let assert .Some(a) = dispatch(mut s, "set -- 'two words' '' end; set -e; set +e; set -- \"$$@\"; echo \"$$#:$$1:$$2:$$3\"; shift; echo \"$$#:$$1\"; set --; echo $$#")
+    assert a.text == "3:two words::end\n2:\n0\n"
+    let assert .Some(b) = dispatch(mut s, r"set red blue; (set green; echo $1); echo $# $@")
+    assert b.text == "green\n2 red blue\n"
+}
+
 priv fn shell_commands(mut s: Session, w: Vec<str>, stdin: str) -> Option<Reply> {
     let cmd = w[0]
     match cmd {
-        "[" | "test" => .Some(condition(s.fs, w))
-        "env" | "printenv" | "set" => .Some(environment(s, w))
+        "[[" | "[" | "test" => .Some(condition(s.fs, w))
+        "set" => .Some(set_parameters(mut s, w))
+        "env" | "printenv" => .Some(environment(s, w))
         "unset" => {
             for i in 1..w.len() { s.vars.retain(|v| v.path != w[i]) }
             .Some(Reply {})

@@ -1,0 +1,9 @@
+root:x:0:
+daemon:x:1:
+bin:x:2:
+sys:x:3:
+sudo:x:27:deploy
+www-data:x:33:
+postgres:x:104:
+deploy:x:1000:
+nogroup:x:65534:

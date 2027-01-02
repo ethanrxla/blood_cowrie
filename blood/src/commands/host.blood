@@ -23,7 +23,7 @@ priv fn proc_view(fs: Vfs, key: str) -> Option<ProcessView> {
     if key == "self" || key == "${fs.process.pid}" && key != "1" { return .Some(fs.process.clone()) }
     if key == "${fs.shell.pid}" && key != "1" { return .Some(fs.shell.clone()) }
     if key == "${fs.shell.parent}" && key != "0" {
-        return .Some(ProcessView { pid: fs.shell.parent, parent: 1, comm: "sshd", args: "sshd: session" })
+        return .Some(fs.caller.clone())
     }
     if key == "1" { return .Some(ProcessView {}) }
     if fs.ended.contains(key) || key.len() > 8 { return .None }

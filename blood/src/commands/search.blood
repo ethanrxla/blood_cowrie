@@ -49,7 +49,7 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
         if flag == "-name" { pattern = w[i].clone() }
         else if flag == "-type" {
             kind = w[i].clone()
-            if kind != "f" && kind != "d" { return error_reply("find: unknown argument to -type. Use 'f' or 'd'", 1) }
+            if kind != "f" && kind != "d" && kind != "b" && kind != "c" { return error_reply("find: unknown argument to -type. Use 'f', 'd', 'b' or 'c'", 1) }
         } else { depth = std.num.parse_u64(w[i]) ?? return error_reply("find: maxdepth must be an integer", 1) }
         i += 1
     }
@@ -64,8 +64,8 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
         let item = pending.pop() ?? return error_reply("find: traversal failed", 1)
         visited += 1
         let directory = is_dir(fs, item.path)
-        if (kind.is_empty() || (kind == "d") == directory) && filename_matches(vfs_name(item.label), pattern) {
-            if out.len() + item.label.len() + 1 > OUTPUT_LIMIT { return error_reply("output limit", 1) }
+        if (kind.is_empty() || kind == node_kind(fs, item.path)) && filename_matches(vfs_name(item.label), pattern) {
+            if out.len() + item.label.len() + 1 > OUTPUT_LIMIT { return Reply { status: 1 } }
             out.push("${item.label}\n")
         }
         if !directory || item.depth >= depth || image_link(item.path).is_some() { continue }
@@ -77,43 +77,13 @@ priv fn find_command(fs: Vfs, w: Vec<str>) -> Reply {
             j -= 1
             let name = names[j]
             if name == "." || name == ".." || name.is_empty() { continue }
-            if visited + pending.len() >= 4096 { return error_reply("find: traversal limit", 1) }
+            if visited + pending.len() >= 4096 { return Reply { status: 1 } }
             let child = vfs_path(item.path, name)
             if child.is_empty() { continue }
             let label = if item.label.ends_with("/") { "${item.label}$name" } else { "${item.label}/$name" }
             pending.push(SearchItem { label, path: child, depth: item.depth + 1 })
         }
     }
-    Reply { text: out }
-}
-
-priv fn sed_command(fs: Vfs, w: Vec<str>, stdin: str) -> Reply {
-    if w.len() == 1 { return Reply { text: image_command("sed --help") ?? "", status: 1 } }
-    if w[1] == "--version" { return Reply { text: "sed (GNU sed) 4.9\n" } }
-    let parts = w[1].split("/")
-    if parts.len() != 4 || parts[0] != "s" || parts[1].is_empty() || (parts[3] != "" && parts[3] != "g") {
-        return error_reply("sed: invalid expression", 1)
-    }
-    let args: Vec<str> = ["cat"]
-    for j in 2..w.len() { args.push(w[j].clone()) }
-    let read = vfs_read(fs, args, stdin)
-    if read.status != 0 { return read }
-    let out = ""
-    for line in read.text.lines() {
-        let start: u64 = 0
-        while start < line.len() {
-            let .Ok(pos) = try std.text.find_from(line, parts[1], start) else { break }
-            if out.len() + pos - start + parts[2].len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
-            out.push(line[start..pos])
-            out.push(parts[2])
-            start = pos + parts[1].len()
-            if parts[3].is_empty() { break }
-        }
-        out.push(line[start..])
-        out.push("\n")
-        if out.len() > OUTPUT_LIMIT { return error_reply("output limit", 1) }
-    }
-    if !read.text.ends_with("\n") && !out.is_empty() { out = out[..out.len()-1].clone() }
     Reply { text: out }
 }
 

@@ -100,7 +100,6 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
         "ping" if n > 1 => .Some(ping_command(mut s, w))
         "ping" if n == 1 => .Some(Reply { text: "Usage: ping [-LRUbdfnqrvVaA] [-c count] [-i interval] [-w deadline]\n            [-p pattern] [-s packetsize] [-t ttl] [-I interface or address]\n            [-M mtu discovery hint] [-S sndbuf]\n            [ -T timestamp option ] [ -Q tos ] [hop1 ...] destination\n" })
         "find" => .Some(find_command(s.fs, w))
-        "sed" => .Some(sed_command(s.fs, w, input))
         "free" => .Some(free_command(s.fs, w))
         "nproc" => .Some(cpu_count(s.fs, w))
         "git" if arg == "--version" => .Some(Reply { text: "git version 2.34.1\n" })
@@ -133,7 +132,7 @@ priv fn system_command(mut s: Session, w: Vec<str>, input: str) -> Option<Reply>
             .Some(Reply { text: image_command("ethtool --$key") ?? "" })
         }
         "netstat" if arg == "-V" || arg == "-h" => .Some(Reply { text: image_command(if arg == "-V" { "netstat --version" } else { "netstat --help" }) ?? "" })
-        "netstat" => .Some(netstat_display(s, w))
+        "netstat" | "ss" => .Some(netstat_display(s, w))
         "python" | "perl" => {
             if arg == "-h" { return .Some(Reply { text: image_command("$cmd --help") ?? "" }) }
             if n == 1 || arg.starts_with("-") || file_data(s.fs, vfs_path(s.fs.cwd, arg)).is_some() { return .Some(Reply {}) }
